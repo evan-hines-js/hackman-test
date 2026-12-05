@@ -126,3 +126,33 @@ async fn ask(
     let id = crate::api::dispatch_agent(&s, &org, &key, question, "search", task, &event).await?;
     Ok(Json(json!({"run_id":id})))
 }
+
+/// Earlier guests stored the disposition in the limitations list. Keep the
+/// original narrative available as a draft in the run detail representation.
+pub(crate) fn present_outputs(outputs: &mut std::collections::BTreeMap<String, String>) {
+    let Some(notes) = outputs
+        .get("limitations")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+    else {
+        return;
+    };
+    if !notes.iter().any(|note| {
+        note == "The tool-call budget was exhausted before a fully supported answer was recorded."
+    }) {
+        return;
+    }
+    let Some(draft) = outputs.remove("result") else {
+        return;
+    };
+    let empty = notes.iter().any(|note| {
+        note == "No identifiable records were returned by a source or included in the snapshot."
+    });
+    let message = if empty {
+        "Inconclusive. The lookups returned no identifiable records. They cannot establish whether matching events exist elsewhere."
+    } else {
+        "Inconclusive. The search used its tool-call budget before it could support a complete answer. Review the source reads and model draft."
+    };
+    outputs.insert("draft".into(), draft);
+    outputs.insert("result".into(), message.into());
+    outputs.insert("search_outcome".into(), "inconclusive".into());
+}

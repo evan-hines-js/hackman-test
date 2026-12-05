@@ -78,6 +78,11 @@ def evaluate(case, run_id):
         raise ValueError(job.get("issues") or job.get("log") or run["conclusion"])
     outputs = job["outputs"]
     answer = outputs["result"]
+    if outputs.get("search_outcome") == "inconclusive":
+        if case != "unknown":
+            raise ValueError(answer)
+        # Evaluate the model's own claims, including any unsupported citations.
+        answer = outputs["draft"]
     if case == "unknown":
         used = outputs.get("tool_calls_used")
         if used is None or used != outputs.get("tool_call_limit"):

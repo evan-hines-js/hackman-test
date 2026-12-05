@@ -100,7 +100,7 @@ func list() []tool {
 	for _, t := range operations() {
 		properties := map[string]any{}
 		if t.name != "projects" {
-			properties["project_id"] = map[string]string{"type": "string", "description": "Optional project ID such as PRJ-014"}
+			properties["project_id"] = map[string]string{"type": "string", "description": "Omit to list records across projects. For a single site use an ID returned by field_projects."}
 		}
 		tools = append(tools, tool{t.name, t.description, map[string]any{"type": "object", "properties": properties, "additionalProperties": false}})
 	}
@@ -138,7 +138,7 @@ func call(ctx context.Context, name string, args map[string]string) (string, err
 }
 
 // The connector supplies its native record ID and the reference the search client sees.
-func envelope(toolName, data string) (string, error) {
+func envelope(toolName, project, data string) (string, error) {
 	var records []map[string]any
 	if err := json.Unmarshal([]byte(data), &records); err != nil {
 		return "", err
@@ -157,7 +157,14 @@ func envelope(toolName, data string) (string, error) {
 		}
 		record["ref"] = prefix + "_" + toolName + "/" + id
 	}
-	body, err := json.Marshal(map[string]any{"records": records})
+	result := map[string]any{"records": records}
+	if project != "" {
+		result["project_id"] = project
+		if len(records) == 0 {
+			result["guidance"] = "No records matched this project filter. Omit project_id to search across sites, or call field_projects to discover valid IDs."
+		}
+	}
+	body, err := json.Marshal(result)
 	return string(body), err
 }
 
@@ -193,7 +200,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		text, err := call(ctx, req.Params.Name, req.Params.Arguments)
 		if err == nil {
-			text, err = envelope(req.Params.Name, text)
+			text, err = envelope(req.Params.Name, req.Params.Arguments["project_id"], text)
 		}
 		if err != nil {
 			text = err.Error()

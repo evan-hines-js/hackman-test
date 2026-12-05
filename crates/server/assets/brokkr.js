@@ -111,7 +111,8 @@ function runView(run, bpmn = endpoint + "/bpmn") {
   byId("title").textContent = run.workflow || run.id;
   document.title = byId("title").textContent + " · Hackman";
   const meta = el("div", undefined, "meta");
-  meta.append(badge(run.conclusion || run.status));
+  const searchOutcome = run.jobs.length === 1 && run.jobs[0].outputs?.search_outcome;
+  meta.append(badge(searchOutcome || run.conclusion || run.status));
   for (const value of [run.repository, run.ref, run.sha?.slice(0, 12)]) {
     if (value) meta.append(el("span", value));
   }
@@ -134,7 +135,7 @@ function runView(run, bpmn = endpoint + "/bpmn") {
   run.jobs.forEach((job, j) => {
     const card = el("article");
     const head = el("div", undefined, "job");
-    head.append(el("h2", job.name), badge(job.conclusion || job.status));
+    head.append(el("h2", job.name), badge(job.outputs?.search_outcome || job.conclusion || job.status));
     card.append(head);
     if (job.runner) card.append(el("p", "Runner · " + job.runner, "meta"));
     if (job.agent && job.status === "running" && job.started_ms) {
