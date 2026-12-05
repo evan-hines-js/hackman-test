@@ -1,0 +1,120 @@
+use crate::{
+    Binding,
+    policy::Governance,
+    sandbox::{Fault, Launch, OpenShell},
+};
+use anyhow::{Context, Result, ensure};
+use niro::{
+    engine::{Job, JobOutcome, Worker, Working},
+    model::text::ErrorCode,
+};
+use std::{
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+#[derive(Clone)]
+pub struct Playlet {
+    governance: Arc<Governance>,
+    profile: String,
+    timeout: NonZeroU32,
+    gateway: OpenShell,
+}
+
+impl Playlet {
+    /// Configure one worker from trusted host settings. Niro owns dispatch and retries.
+    pub fn new(
+        governance: Governance,
+        profile: String,
+        timeout: NonZeroU32,
+        openshell: PathBuf,
+    ) -> Result<Self> {
+        governance.validate()?;
+        ensure!(
+            governance.workers.contains_key(&profile),
+            "unknown worker profile"
+        );
+        Ok(Self {
+            governance: Arc::new(governance),
+            profile,
+            timeout,
+            gateway: OpenShell(openshell),
+        })
+    }
+
+    fn prepare(&self, job: &Job) -> Result<(Launch, Binding, Vec<u8>)> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        let launch = Launch::admit(self.governance.admit(&self.profile, now)?, job.job.as_str())?;
+        let (activity, _) = job
+            .task
+            .opened(&job.instance)
+            .context("task does not belong to this instance")?;
+        let binding = Binding::new(activity.node())?;
+        let body = binding.body(job)?;
+        Ok((launch, binding, body))
+    }
+}
+
+impl Worker for Playlet {
+    fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
+        Box::pin(self.run(job))
+    }
+}
+
+impl Playlet {
+    async fn run(&self, job: &Job) -> JobOutcome {
+        let (launch, binding, body) = match self.prepare(job) {
+            Ok(ready) => ready,
+            Err(e) => {
+                eprintln!("task={} admission refused: {e:#}", job.task.as_str());
+                return JobOutcome::Refused;
+            }
+        };
+        let name = format!("pl-{}", Uuid::new_v4().simple());
+        let task = job.task.clone();
+        let seconds = self.timeout.get();
+        let gateway = self.gateway.clone();
+        // Dropping the worker future closes the receiver. The owner of the sandbox
+        // survives long enough to stop the CLI and request deletion.
+        let (mut tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                _ = tx.closed() => None,
+                result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds)) => Some(result),
+            };
+            let removed = gateway.remove(&name).await;
+            if !removed {
+                eprintln!(
+                    "task={} sandbox={name} cleanup unconfirmed; inspect the gateway and remove the sandbox before resolving the incident",
+                    task.as_str()
+                );
+            }
+            let outcome = match (removed, result) {
+                (true, Some(Ok(Ok(report)))) => binding.completed(report),
+                (true, Some(Ok(Err(fault)))) => fault.outcome(task.as_str(), &name),
+                _ => JobOutcome::Uncertain,
+            };
+            let _ = tx.send(outcome);
+        });
+        rx.await.unwrap_or(JobOutcome::Uncertain)
+    }
+}
+impl Fault {
+    fn outcome(self, task: &str, sandbox: &str) -> JobOutcome {
+        let (code, reason) = match self {
+            Self::Provision(e) => ("playlet_provision", e),
+            Self::Execute(e) => ("playlet_execution", e),
+            Self::Output(e) => ("playlet_invalid_output", e),
+        };
+        eprintln!("task={task} sandbox={sandbox} {code}: {reason:#}");
+        JobOutcome::Failed {
+            code: ErrorCode::new(code).expect("fixed BPMN error code"),
+        }
+    }
+}

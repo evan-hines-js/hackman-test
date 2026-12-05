@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: openshell-image-cache, namespace: brokkr-lab}
-spec:
-  accessModes: [ReadWriteOnce]
-  storageClassName: pledge-local
-  resources: {requests: {storage: 12Gi}}

@@ -1,55 +1,12 @@
-.PHONY: check guard stock-runner conformance
+.PHONY: check conformance
 check:
 	cargo fmt --all -- --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace
-	$(MAKE) guard
-	bash -n harness/stock-runner.sh
-	bash -n harness/krun_image.sh
-	bash -n harness/krun_guest.sh
-	sh -n crates/worker/guest/docker
-	node --check crates/worker/guest/job.mjs
-	node --test crates/worker/guest/agent.test.mjs
-	go test deploy/lab/construction/main.go deploy/lab/construction/main_test.go
-	node --check crates/server/assets/policies.js
-	node --check crates/server/assets/search.js
-	python3 -B harness/conformance.py --list > /dev/null
-	python3 -B -m unittest discover -s harness
-	node --check crates/server/assets/brokkr.js
-	node --check crates/server/assets/operator.js
-	node --check crates/server/assets/view.js
-	node --check crates/server/examples/preview.js
-	python3 -B harness/lab_run.py --render > /dev/null
-
-guard:
-	@rg -n 'tokio::|sqlx::|reqwest::|std::(fs|net|time|env)::' crates/engine/src; test $$? -eq 1
-
-stock-runner:
-	./harness/stock-runner.sh
+	node --test crates/hacksman/guest/agent.test.mjs
+	go test examples/northline/main.go examples/northline/main_test.go
+	python3 -B -m unittest discover -s crates/gha/harness
+	python3 -B crates/gha/harness/conformance.py --list > /dev/null
 
 conformance:
-	python3 -B harness/conformance.py $(CASES)
-
-.PHONY: local-up local-test local-down
-local-up:
-	python3 -B harness/local.py up
-
-local-test:
-	python3 -B harness/local.py test $(CASES)
-
-local-down:
-	python3 -B harness/local.py down
-
-.PHONY: local-s3
-local-s3:
-	python3 -B harness/local.py s3
-
-.PHONY: local-view lab-run preview
-local-view:
-	python3 -B harness/local.py view
-
-lab-run:
-	python3 -B harness/lab_run.py
-
-preview:
-	cargo run --locked -p brokkr --example preview
+	python3 -B crates/gha/harness/conformance.py $(CASES)
