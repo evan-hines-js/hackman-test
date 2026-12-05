@@ -128,5 +128,7 @@ test("budget admission caps parallel calls across resumed plugin instances", asy
 
 test("provider and model selection do not change the search contract", () => {
   const turns = [[read("source", ["r"]), text("Yes [source/r].\n[resolved]")]];
-  assert.deepEqual(simulate(turns, {model:"local/small"}), simulate(turns, {model:"hosted/large"}));
+  const local = simulate(turns, {model:"local/small"});
+  assert.equal(local.outcome.kind, "resolved");
+  assert.deepEqual(local, simulate(turns, {model:"hosted/large"}));
 });
