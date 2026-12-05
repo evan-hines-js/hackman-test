@@ -14,7 +14,7 @@ from lab_run import NAMESPACE, kubectl
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
-LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:4493e9465c8569aa07aede074a77beea65cb1a10ae45f4b901bcb439ed220e72"
+LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:69c25439bd1658cf0ee9a23f0027b72aae0e5cae6a941864a500402c48e0c731"
 ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:8cbf4b518055cd330c7de4439b62cb823bbb6abb6aa89a06f7c317d148950a0c"
 GUEST = "/usr/local/share/brokkr/agent-rootfs.tar.gz"
 ENDPOINT = "http://127.0.0.1:17670"

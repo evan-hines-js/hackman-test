@@ -18,7 +18,12 @@ const config = {
 const grounded = process.env.HACKMAN_EVIDENCE_FORMAT === "records-v1";
 const reads = new Map();
 const references = new Set();
-const instructions = "Choose the sources needed for the question. Each record returned by a tool has a ref. Return a JSON object with a findings array. Each finding has text and refs, an array of exact ref strings supporting that finding. If the evidence is insufficient, omit unsupported findings. An empty findings array is valid.";
+const instructions = [
+  "Choose the sources needed for this question. Return one JSON object of this form:",
+  '{"findings":[{"text":"A supported finding","refs":["tool-name/record-id"]}]}',
+  "Use real references from the tool responses. If a record has no ref, use the tool name, a slash, and its id.",
+  'Omit unsupported findings. If none are supported, return {"findings":[]}.',
+].join("\n");
 
 // MCP text content may be delivered as text or as serialized MCP content blocks.
 function recordsFrom(output) {
@@ -60,6 +65,8 @@ function run(message) {
   }
   return text.join("\n").trim();
 }
+class UnknownReference extends Error {}
+
 function formatAnswer(raw) {
   const answer = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,""));
   if (!Array.isArray(answer?.findings)) throw Error("Expected a findings array.");
@@ -68,11 +75,22 @@ function formatAnswer(raw) {
       throw Error("Each finding requires text and supporting refs.");
     }
     for (const ref of finding.refs) {
-      if (!references.has(ref)) throw Error("This ref was not returned by a tool: " + String(ref).slice(0,200));
+      if (!references.has(ref)) throw new UnknownReference("This ref was not returned by a tool: " + String(ref).slice(0,200));
     }
     return finding.text.trim() + " [" + [...new Set(finding.refs)].join(", ") + "]";
   });
   return lines.join("\n\n") || "The available evidence was insufficient to support a finding.";
+}
+function finish(response) {
+  if (grounded) {
+    const evidence = [...reads.values()];
+    if (Buffer.byteLength(JSON.stringify(evidence)) > 65536) {
+      response = {error: "evidence_too_large"};
+    } else {
+      response.evidence = evidence;
+    }
+  }
+  process.stdout.write(JSON.stringify(response));
 }
 let result = run(grounded ? input + "\n\nAnswer format:\n" + instructions : input);
 if (grounded) {
@@ -82,19 +100,16 @@ if (grounded) {
       break;
     } catch (error) {
       if (attempt >= 2 || !session) {
-        process.stdout.write(JSON.stringify({error:"insufficient_source_evidence"}));
-        process.exit(0);
+        finish({error: error instanceof UnknownReference ? "insufficient_source_evidence" : "invalid_answer_format"});
+        result = undefined;
+        break;
       }
       result = run(instructions + "\nThe previous answer could not be published. " + error.message +
         "\nExisting refs: " + [...references.keys()].join(", ") + ". Consult additional sources if needed.");
     }
   }
 }
-if (!result || Buffer.byteLength(result) > 65536) throw Error("Invalid OpenCode result size");
-const response = {result};
-const evidence = [...reads.values()];
-if (grounded) {
-  if (Buffer.byteLength(JSON.stringify(evidence)) > 65536) throw Error("Source evidence exceeds the job output limit");
-  response.evidence=evidence;
+if (result !== undefined) {
+  if (!result || Buffer.byteLength(result) > 65536) throw Error("Invalid OpenCode result size");
+  finish({result});
 }
-process.stdout.write(JSON.stringify(response));

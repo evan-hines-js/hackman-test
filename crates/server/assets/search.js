@@ -158,17 +158,7 @@ async function searchPage() {
         const result=job.outputs?.result;
         if(run.conclusion==="success" && result) {
           status.replaceWith(citedText(result));
-          if(job.outputs.source_reads) {
-            const reads=JSON.parse(job.outputs.source_reads);
-            const section=el("section",undefined,"sheet");
-            section.append(el("h2","Records read by the agent"));
-            for(const read of reads) {
-              const entry=el("details");
-              entry.append(el("summary",read.tool),el("pre",read.output));
-              section.append(entry);
-            }
-            results.prepend(section);
-          } else if(Object.keys(snapshot.tool_sources || {}).length) {
+          if(!job.outputs.source_reads && Object.keys(snapshot.tool_sources || {}).length) {
             answer.append(el("p","This earlier answer has no saved source reads. Its citations are unverified."));
           }
         } else {
@@ -188,6 +178,17 @@ async function searchPage() {
             status.textContent = reason + " Give platform ops run " + id +
               " and the Run details link so they can check the logs" + worker + ".";
           }
+        }
+        if(job.outputs?.source_reads) {
+          const reads=JSON.parse(job.outputs.source_reads);
+          const section=el("section",undefined,"sheet");
+          section.append(el("h2","Records read by the agent"));
+          for(const read of reads) {
+            const entry=el("details");
+            entry.append(el("summary",read.tool),el("pre",read.output));
+            section.append(entry);
+          }
+          if (reads.length) results.prepend(section);
         }
         return;
       }

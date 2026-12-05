@@ -34,27 +34,46 @@ impl Workload {
                 );
                 Ok(response)
             }
-            Self::Agent(_) => {
-                let text = response["result"]
-                    .as_str()
-                    .context("missing agent result")?;
-                ensure!(
-                    !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
-                    "invalid agent result size"
-                );
-                let mut outputs = json!({"result":text});
-                if let Some(reads) = response.get("evidence") {
-                    let encoded = serde_json::to_string(reads)?;
-                    ensure!(
-                        reads.is_array() && encoded.len() <= brokkr_agent::RESULT_LIMIT,
-                        "invalid evidence output"
-                    );
-                    outputs["source_reads"] = json!(encoded);
-                }
-                Ok(json!({"result":"Succeeded","outputs":outputs,"records":[]}))
-            }
+            Self::Agent(_) => agent_result(response),
         }
     }
+}
+
+fn agent_result(response: Value) -> Result<Value> {
+    let mut outputs = json!({});
+    if let Some(reads) = response.get("evidence") {
+        let encoded = serde_json::to_string(reads)?;
+        ensure!(
+            reads.is_array() && encoded.len() <= brokkr_agent::RESULT_LIMIT,
+            "invalid evidence output"
+        );
+        outputs["source_reads"] = json!(encoded);
+    }
+    if let Some(code) = response["error"].as_str() {
+        let message = match code {
+            "insufficient_source_evidence" => {
+                "The answer cited a record outside the tool results. Open the saved source reads to check the citations and review the search skill."
+            }
+            "invalid_answer_format" => {
+                "The model did not return the expected findings format. Check the model’s structured output against the records-v1 profile before retrying."
+            }
+            "evidence_too_large" => {
+                "The tool results exceeded the 64 KiB evidence limit. Narrow the query or configure the source tool to return smaller pages."
+            }
+            _ => anyhow::bail!("unrecognized guest error code"),
+        };
+        return Ok(json!({"result":"Failed","outputs":outputs,"records":[],
+                        "issues":[{"type":"error","message":message}]}));
+    }
+    let text = response["result"]
+        .as_str()
+        .context("missing agent result")?;
+    ensure!(
+        !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
+        "invalid agent result size"
+    );
+    outputs["result"] = json!(text);
+    Ok(json!({"result":"Succeeded","outputs":outputs,"records":[]}))
 }
 
 #[derive(Debug)]
@@ -159,14 +178,6 @@ impl OpenShell {
             .await
             .context(StageError("OpenShell could not remove the sandbox. Ask platform ops to check the gateway and confirm the VM was reaped."))?;
         let response = result?;
-        if matches!(workload, Workload::Agent(_))
-            && response["error"] == "insufficient_source_evidence"
-        {
-            return Err(StageError(
-                "The agent returned unsupported citations. Check the source tools and the search skill, then queue the question again.",
-            )
-            .into());
-        }
         let result = workload.complete(response).context(StageError(
             "The sandbox returned an invalid result. Ask platform ops to check the guest image against the worker result format.",
         ))?;

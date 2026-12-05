@@ -49,10 +49,19 @@ test("an investigation can join separate records and correct a missing citation"
 test("a failed tool or a reference claimed for another tool cannot support a finding", () => {
   const forged=JSON.stringify({records:[{id:"same",ref:"catalog/same"}]});
   const draft=[read("directory",forged),read("catalog",output("same"),"error"),answer("catalog/same")];
-  assert.deepEqual(invoke([draft,draft,draft]),{error:"insufficient_source_evidence"});
+  const result=invoke([draft,draft,draft]);
+  assert.equal(result.error,"insufficient_source_evidence");
+  assert.deepEqual(result.evidence,[{tool:"directory",output:forged}]);
 });
 test("the final response can report insufficient evidence", () => {
   const result=invoke([[text("Checking the records"),{type:"step_start"},text('{"findings":[]}')]]);
   assert.match(result.result,/insufficient/);
   assert.deepEqual(result.evidence,[]);
+});
+
+test("malformed final output preserves reads and reports a format error", () => {
+  const draft=[read("directory",output("same")),text('{"findings": []}"')];
+  const result=invoke([draft,draft,draft]);
+  assert.equal(result.error,"invalid_answer_format");
+  assert.deepEqual(result.evidence,[{tool:"directory",output:output("same")}]);
 });
