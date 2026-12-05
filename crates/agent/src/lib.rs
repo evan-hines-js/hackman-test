@@ -47,10 +47,15 @@ pub struct OutputRef {
 pub struct AgentInput {
     pub prompt: String,
     pub context: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchInput>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchInput {
+    pub live: bool,
     pub snapshot_refs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search_has_live_sources: Option<bool>,
 }
 
 /// Explicitly represents failure to resolve a required predecessor output.

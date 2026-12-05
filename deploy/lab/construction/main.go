@@ -10,7 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,14 +21,17 @@ type tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-type operation struct{ name, description, table string }
+type operation struct{ name, description, table, projectField string }
 
-var tables = []operation{
-	{"projects", "List sites, project IDs, superintendents and upcoming milestones.", "projects"},
-	{"purchase_orders", "Read material, supplier, required, promised and received dates, optionally for one project.", "purchase_orders"},
-	{"inspections", "Read inspection outcomes and follow-up instructions, optionally for one project.", "inspections"},
+type source struct {
+	namespace string
+	register  operation
+	related   []operation
 }
-var projectID = regexp.MustCompile(`^PRJ-[0-9]{3}$`)
+
+func (s source) operations() []operation {
+	return append([]operation{s.register}, s.related...)
+}
 
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -41,45 +44,36 @@ type request struct {
 	} `json:"params"`
 }
 
-func operations() []operation {
+func configuredSource() (source, error) {
 	switch os.Getenv("NORTHLINE_SOURCE") {
 	case "crm":
-		return []operation{{"contacts", "Look up designated customer contacts by project ID.", ""}}
+		return source{"crm", operation{"contacts", "Read designated customer contacts.", "", "project_id"}, nil}, nil
 	case "documents":
-		return []operation{{"contracts", "Read signed contract clauses by project ID.", ""}}
+		return source{"docs", operation{"contracts", "Read signed contract clauses.", "", "project_id"}, nil}, nil
+	case "", "field":
+		return source{"field", operation{"projects", "List sites, project IDs, superintendents and upcoming milestones.", "projects", "id"}, []operation{
+			{"purchase_orders", "Read material, supplier, required, promised and received dates.", "purchase_orders", "project_id"},
+			{"inspections", "Read inspection outcomes and follow-up instructions.", "inspections", "project_id"},
+		}}, nil
 	default:
-		return tables
+		return source{}, fmt.Errorf("configure NORTHLINE_SOURCE as field, crm, or documents")
 	}
 }
 
-func files(name, project string) (string, error) {
+func files(name string) (string, error) {
 	if name == "contacts" {
 		data, err := os.ReadFile("/records/accounts.json")
 		if err != nil {
 			return "", err
 		}
-		var accounts []map[string]string
-		if err = json.Unmarshal(data, &accounts); err != nil {
-			return "", err
-		}
-		selected := []map[string]string{}
-		for _, a := range accounts {
-			if project == "" || a["project_id"] == project {
-				selected = append(selected, a)
-			}
-		}
-		data, err = json.Marshal(selected)
-		return string(data), err
+		return string(data), nil
 	}
-	paths, err := filepath.Glob("/records/PRJ-*.md")
+	paths, err := filepath.Glob("/records/*.md")
 	if err != nil {
 		return "", err
 	}
 	out := []map[string]string{}
 	for _, path := range paths {
-		if project != "" && filepath.Base(path) != project+".md" {
-			continue
-		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", err
@@ -95,80 +89,140 @@ func files(name, project string) (string, error) {
 	return string(data), err
 }
 
-func list() []tool {
-	tools := make([]tool, 0, len(tables))
-	for _, t := range operations() {
-		properties := map[string]any{}
-		if t.name != "projects" {
-			properties["project_id"] = map[string]string{"type": "string", "description": "Omit to list records across projects. For a single site use an ID returned by field_projects."}
-		}
-		tools = append(tools, tool{t.name, t.description, map[string]any{"type": "object", "properties": properties, "additionalProperties": false}})
-	}
-	return tools
+// Each synthetic store owns its keys. The same catalog both describes the
+// optional MCP filter and validates it on dispatch, including direct RPC calls.
+type projectKeys []string
+
+func (keys projectKeys) schema() map[string]any {
+	return map[string]any{"type": "string", "enum": keys, "description": "Omit to compare all projects. Use one listed key to scope this read."}
 }
-func call(ctx context.Context, name string, args map[string]string) (string, error) {
-	for _, t := range operations() {
-		if name != t.name {
+
+func (keys projectKeys) filter(args map[string]string) (string, error) {
+	if len(args) == 0 {
+		return "", nil
+	}
+	key, ok := args["project_id"]
+	if !ok || len(args) != 1 {
+		return "", fmt.Errorf("only project_id is accepted; omit it to list records")
+	}
+	if !slices.Contains(keys, key) {
+		return "", fmt.Errorf("unknown project_id %q for this source; omit the filter or use one of %v", key, keys)
+	}
+	return key, nil
+}
+
+func rows(ctx context.Context, op operation) ([]map[string]any, error) {
+	var data string
+	if op.table == "" {
+		text, err := files(op.name)
+		if err != nil {
+			return nil, err
+		}
+		data = text
+	} else {
+		// Table names are from the fixed operation registry. Model input never enters SQL.
+		stmt := "SELECT COALESCE(json_agg(r ORDER BY id),'[]') FROM operations." + op.table + " r"
+		out, err := exec.CommandContext(ctx, "psql", "-XAtq", "--no-password", "-v", "ON_ERROR_STOP=1", "-c", stmt).Output()
+		if err != nil {
+			return nil, fmt.Errorf("database read failed; check the field connector's PostgreSQL connection")
+		}
+		data = string(out)
+	}
+	var records []map[string]any
+	err := json.Unmarshal([]byte(data), &records)
+	return records, err
+}
+
+func keysFrom(records []map[string]any, field string) (projectKeys, error) {
+	keys := projectKeys{}
+	for _, r := range records {
+		key, ok := r[field].(string)
+		if !ok || key == "" {
+			return nil, fmt.Errorf("source record lacks %s", field)
+		}
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys), nil
+}
+
+func (s source) list(ctx context.Context) ([]tool, error) {
+	records, err := rows(ctx, s.register)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := keysFrom(records, s.register.projectField)
+	if err != nil {
+		return nil, err
+	}
+	tools := []tool{}
+	for _, op := range s.operations() {
+		properties := map[string]any{}
+		if len(keys) > 0 {
+			properties["project_id"] = keys.schema()
+		}
+		tools = append(tools, tool{op.name, op.description, map[string]any{"type": "object", "properties": properties, "additionalProperties": false}})
+	}
+	return tools, nil
+}
+
+func (s source) call(ctx context.Context, name string, args map[string]string) (string, error) {
+	for _, op := range s.operations() {
+		if name != op.name {
 			continue
 		}
-		filter := ""
-		for k, v := range args {
-			if k != "project_id" || name == "projects" || !projectID.MatchString(v) {
-				return "", fmt.Errorf("invalid project filter")
-			}
-			filter = " WHERE project_id = '" + v + "'"
-		}
-		if t.table == "" {
-			text, err := files(t.name, args["project_id"])
-			if err == nil {
-				log.Printf("read tool=%s project=%q", name, args["project_id"])
-			}
-			return text, err
-		}
-		// The table comes from the fixed tool registry. The optional ID has a closed PRJ-NNN grammar.
-		stmt := "SELECT COALESCE(json_agg(r),'[]') FROM (SELECT * FROM operations." + t.table + filter + " ORDER BY id LIMIT 100) r"
-		data, err := exec.CommandContext(ctx, "psql", "-XAtq", "--no-password", "-v", "ON_ERROR_STOP=1", "-c", stmt).Output()
+		records, err := rows(ctx, op)
 		if err != nil {
-			return "", fmt.Errorf("database read failed")
+			return "", err
 		}
-		log.Printf("read tool=%s project=%q", name, args["project_id"])
-		return string(data), nil
+		var keys projectKeys
+		if len(args) > 0 {
+			owner := records
+			if op != s.register {
+				owner, err = rows(ctx, s.register)
+				if err != nil {
+					return "", err
+				}
+			}
+			keys, err = keysFrom(owner, s.register.projectField)
+			if err != nil {
+				return "", err
+			}
+		}
+		project, err := keys.filter(args)
+		if err != nil {
+			return "", err
+		}
+		if project != "" {
+			records = slices.DeleteFunc(records, func(r map[string]any) bool { return r[op.projectField] != project })
+		}
+		log.Printf("read tool=%s project=%q records=%d", name, project, len(records))
+		return envelope(s.namespace+"_"+name, project, records)
 	}
-	return "", fmt.Errorf("unknown tool")
+	return "", fmt.Errorf("unknown tool; consult tools/list")
 }
 
 // The connector supplies its native record ID and the reference the search client sees.
-func envelope(toolName, project, data string) (string, error) {
-	var records []map[string]any
-	if err := json.Unmarshal([]byte(data), &records); err != nil {
-		return "", err
-	}
-	prefix := "field"
-	switch os.Getenv("NORTHLINE_SOURCE") {
-	case "crm":
-		prefix = "crm"
-	case "documents":
-		prefix = "docs"
-	}
+func envelope(toolName, project string, records []map[string]any) (string, error) {
 	for _, record := range records {
 		id, ok := record["id"].(string)
 		if !ok || id == "" {
 			return "", fmt.Errorf("record lacks an identifier")
 		}
-		record["ref"] = prefix + "_" + toolName + "/" + id
+		record["ref"] = toolName + "/" + id
 	}
 	result := map[string]any{"records": records}
 	if project != "" {
 		result["project_id"] = project
 		if len(records) == 0 {
-			result["guidance"] = "No records matched this project filter. Omit project_id to search across sites, or call field_projects to discover valid IDs."
+			result["guidance"] = "This project has no records in this tool. Omit project_id to compare all sites."
 		}
 	}
 	body, err := json.Marshal(result)
 	return string(body), err
 }
 
-func serve(w http.ResponseWriter, r *http.Request) {
+func (s source) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "Use POST", 405)
@@ -194,14 +248,19 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		reply["result"] = map[string]any{}
 	case "tools/list":
-		reply["result"] = map[string]any{"tools": list()}
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		tools, err := s.list(ctx)
+		if err != nil {
+			reply["error"] = map[string]any{"code": -32603, "message": "Cannot list project keys. Check the connector's data source and try again."}
+			log.Print(err)
+		} else {
+			reply["result"] = map[string]any{"tools": tools}
+		}
 	case "tools/call":
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		text, err := call(ctx, req.Params.Name, req.Params.Arguments)
-		if err == nil {
-			text, err = envelope(req.Params.Name, req.Params.Arguments["project_id"], text)
-		}
+		text, err := s.call(ctx, req.Params.Name, req.Params.Arguments)
 		if err != nil {
 			text = err.Error()
 		}
@@ -216,7 +275,11 @@ func serve(w http.ResponseWriter, r *http.Request) {
 }
 func main() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", serve)
+	s, err := configuredSource()
+	if err != nil {
+		log.Fatal(err)
+	}
+	mux.HandleFunc("/mcp", s.serve)
 	server := http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 8 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }

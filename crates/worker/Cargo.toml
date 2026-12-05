@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 brokkr-agent = { path = "../agent" }
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 aws-lc-rs = "1"
 base64 = "0.22"

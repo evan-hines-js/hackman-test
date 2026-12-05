@@ -12,6 +12,7 @@ pub struct Summary {
     pub repository: Option<String>,
     pub status: String,
     pub conclusion: Option<Outcome>,
+    pub search_outcome: Option<String>,
     pub submitted_ms: i64,
     pub finished_ms: Option<i64>,
 }
@@ -53,6 +54,10 @@ pub fn page(
             repository,
             status: run.status().into(),
             conclusion: run.outcome(),
+            search_outcome: match run.jobs.as_slice() {
+                [job] if job.agent => job.outputs.get("search_outcome").cloned(),
+                _ => None,
+            },
             submitted_ms: submitted,
             finished_ms: items.get(State::ENDED, &id).copied(),
             id,

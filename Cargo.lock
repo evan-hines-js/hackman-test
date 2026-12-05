@@ -514,6 +514,7 @@ dependencies = [
  "brando-core",
  "bytes",
  "futures",
+ "inventory",
  "tokio",
 ]
 
@@ -546,6 +547,7 @@ dependencies = [
  "ford",
  "futures",
  "held-size",
+ "inventory",
  "libc",
  "serde",
  "serde_json",
@@ -634,6 +636,7 @@ dependencies = [
  "base64 0.22.1",
  "brokkr-agent",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1751,6 +1754,15 @@ dependencies = [
  "hashbrown 0.17.2",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]

@@ -34,85 +34,27 @@ impl Workload {
                 );
                 Ok(response)
             }
-            Self::Agent(_) => agent_result(response),
+            Self::Agent(_) if response == json!({"configuration_error": "missing_model"}) => {
+                Ok(json!({
+                    "result":"Failed","outputs":{},"records":[],
+                    "issues":[{"type":"error","message":"Choose a provider/model in the agent profile’s OpenCode configuration, then retry."}]
+                }))
+            }
+            Self::Agent(input) if input.search.is_some() => {
+                crate::search_result::complete(response)
+            }
+            Self::Agent(_) => {
+                let text = response["result"]
+                    .as_str()
+                    .context("missing agent result")?;
+                ensure!(
+                    !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
+                    "invalid agent result size"
+                );
+                Ok(json!({"result":"Succeeded","outputs":{"result":text},"records":[]}))
+            }
         }
     }
-}
-
-fn agent_result(response: Value) -> Result<Value> {
-    let mut outputs = json!({});
-    if let Some(budget) = response.get("tool_budget") {
-        let used = budget["used"].as_u64().context("missing tool call count")?;
-        let limit = budget["limit"]
-            .as_u64()
-            .context("missing tool call limit")?;
-        ensure!(used <= limit && limit <= 64, "invalid search tool budget");
-        outputs["tool_calls_used"] = json!(used.to_string());
-        outputs["tool_call_limit"] = json!(limit.to_string());
-    }
-    if let Some(reads) = response.get("evidence") {
-        let encoded = serde_json::to_string(reads)?;
-        ensure!(
-            reads.is_array() && encoded.len() <= brokkr_agent::RESULT_LIMIT,
-            "invalid evidence output"
-        );
-        outputs["source_reads"] = json!(encoded);
-    }
-    if let Some(notes) = response.get("limitations").and_then(Value::as_array) {
-        let encoded = serde_json::to_string(notes)?;
-        ensure!(
-            notes.iter().all(Value::is_string) && encoded.len() <= brokkr_agent::RESULT_LIMIT,
-            "invalid evidence notes"
-        );
-        outputs["limitations"] = json!(encoded);
-    }
-    if let Some(count) = response["omitted_reads"].as_u64() {
-        outputs["omitted_reads"] = json!(count.to_string());
-    }
-    if let Some(code) = response["error"].as_str() {
-        if let Some(draft) = response["draft"].as_str() {
-            ensure!(
-                draft.len() <= brokkr_agent::RESULT_LIMIT,
-                "invalid draft size"
-            );
-            outputs["draft"] = json!(draft);
-        }
-        let message = match code {
-            "insufficient_source_evidence" => {
-                "The answer cited a record outside the tool results. Open the saved source reads to check the citations and review the search skill."
-            }
-            "invalid_answer_format" => {
-                "The model did not return the expected findings format. Check the model’s structured output against the records-v1 profile before retrying."
-            }
-            "evidence_too_large" => {
-                "The tool results exceeded the 64 KiB evidence limit. Narrow the query or configure the source tool to return smaller pages."
-            }
-            "search_stalled" => {
-                "Search stopped with unused tool calls. Inspect the saved draft and reads, then check tool discovery and the model’s tool-calling behavior before retrying."
-            }
-            "invalid_search_budget" => {
-                "Set HACKMAN_SEARCH_TOOL_BUDGET in the search profile to an integer from 0 through 64."
-            }
-            "agent_interrupted" => {
-                "OpenCode stopped before completing the investigation. Check the model endpoint and tool availability. Saved work is shown below when available."
-            }
-            "answer_too_large" => {
-                "The answer exceeded 64 KiB. Inspect the saved draft or queue a narrower question."
-            }
-            _ => anyhow::bail!("unrecognized guest error code"),
-        };
-        return Ok(json!({"result":"Failed","outputs":outputs,"records":[],
-                        "issues":[{"type":"error","message":message}]}));
-    }
-    let text = response["result"]
-        .as_str()
-        .context("missing agent result")?;
-    ensure!(
-        !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
-        "invalid agent result size"
-    );
-    outputs["result"] = json!(text);
-    Ok(json!({"result":"Succeeded","outputs":outputs,"records":[]}))
 }
 
 #[derive(Debug)]

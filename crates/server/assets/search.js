@@ -6,10 +6,9 @@ async function searchPage() {
   const prefix = operatorApi("/search");
   const {sources}=await (await request(prefix+"/sources")).json();
   const jobId=query.get("run");
-  const archived=query.get("archive")==="true";
   const snapshot=jobId ? await (await request(prefix+"/runs/"+encodeURIComponent(jobId)+"/evidence")).json() : null;
   const canAsk = role !== "viewer";
-  const form = el("form", undefined, "claim-search");
+  const form = el("form", undefined, "search-search");
   const label = el("label", "Your question");
   const input = el("input");
   input.type = "search"; input.required = true; input.maxLength = 512;
@@ -17,11 +16,11 @@ async function searchPage() {
   label.append(input);
   const submit = el("button", "Queue search", "primary");
   submit.type = "submit";
-  const controls = el("div", undefined, "claim-controls");
+  const controls = el("div", undefined, "search-controls");
   controls.append(label, submit); form.append(controls);
-  const answer = el("section", undefined, "sheet claim-answer");
+  const answer = el("section", undefined, "sheet search-answer");
   answer.hidden = true;
-  const results = el("section", undefined, "claim-records");
+  const results = el("section", undefined, "search-records");
   const historyPanel=el("section",undefined,"sheet search-jobs");
   const submitted=el("p");
   submitted.setAttribute("role","status");
@@ -29,20 +28,19 @@ async function searchPage() {
   if(jobId) {
     main.append(link("← Search queue",orgPage("/search")),answer,results);
   } else {
-    if(canAsk && sources.length && !archived) main.append(form);
+    if(canAsk && sources.length) main.append(form);
     main.append(historyPanel,results);
   }
   const activeOnly=query.get("active")==="true";
   const before=query.get("before");
-  const queueParams=archived?{archive:"true"}:{};
+  const queueParams={};
   if(activeOnly) queueParams.active="true";
   const filters=el("nav",undefined,"section-links");
   filters.setAttribute("aria-label","Search job filter");
   const all=link("All searches",orgPage("/search"));
   const active=link("Queued and running",orgPage("/search",{active:"true"}));
-  const archive=link("Earlier searches",orgPage("/search",{archive:"true"}));
-  (archived?archive:activeOnly?active:all).setAttribute("aria-current","page");
-  filters.append(all,active,archive);
+  (activeOnly?active:all).setAttribute("aria-current","page");
+  filters.append(all,active);
   const table=el("table",undefined,"queue-table");
   table.setAttribute("aria-label","Search jobs");
   const headings=table.createTHead().insertRow();
@@ -62,7 +60,7 @@ async function searchPage() {
         dirty=false;
         const params=new URLSearchParams({limit:"20",active:String(activeOnly)});
         if(before) params.set("before",before);
-        const data=await (await request(prefix+(archived?"/archive":"")+"?"+params)).json();
+        const data=await (await request(prefix+"?"+params)).json();
         const serialized=JSON.stringify(data);
         historyStatus.textContent=data.runs.length ? "" : activeOnly ? "No searches are queued or running." : "No searches on this page.";
         if(serialized===lastPage) continue;
@@ -74,7 +72,7 @@ async function searchPage() {
           const shortId="Job "+run.id.slice(0,8);
           question.setAttribute("aria-label",run.workflow+" · "+shortId);
           identity.append(question,el("small",shortId,"job-id"));
-          row.insertCell().append(badge(run.conclusion||run.status));
+          row.insertCell().append(badge(run.search_outcome || run.conclusion || run.status));
           row.insertCell().append(time);
           return row;
         });
@@ -100,14 +98,11 @@ async function searchPage() {
         results.append(el("h3",source),el("p",description));
       }
     }
-    if(!snapshot.sources || Object.keys(snapshot.sources).length) results.append(el("h2","Evidence"));
-    const evidence=snapshot.sources || {[snapshot.label || "Earlier search"]:snapshot.claims.map(c=>({
-      id:c.id,title:c.service,text:JSON.stringify(c,null,2)
-    }))};
-    for(const [source,docs] of Object.entries(evidence)) {
+    if(Object.keys(snapshot.sources).length) results.append(el("h2","Evidence"));
+    for(const [source,docs] of Object.entries(snapshot.sources)) {
       results.append(el("h3",source));
       for(const doc of docs){
-        const ref=snapshot.sources ? source+"/"+doc.id : doc.id;
+        const ref=source+"/"+doc.id;
         const entry=el("details",undefined,"knowledge-record");
         entry.id="record-"+ref;
         entry.append(el("summary",ref+" · "+doc.title),el("p",doc.text));
@@ -115,7 +110,7 @@ async function searchPage() {
         results.append(entry);
       }
     }
-  } else if(!archived) {
+  } else {
     results.append(el("h2","Connected sources"));
     if(sources.length) {
       const list=el("ul",undefined,"source-tags");
@@ -124,7 +119,7 @@ async function searchPage() {
     } else results.append(el("p","Your platform team can publish a Git catalog to enable search."));
   }
   function citedText(text) {
-    const out=el("div",undefined,"claim-narrative");
+    const out=el("div",undefined,"search-narrative");
     const ids=[...records.keys()].sort((a,b)=>b.length-a.length).map(id=>id.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
     const citations=new RegExp("(?<![A-Za-z0-9_-])("+ids.join("|")+")(?![A-Za-z0-9_-])","g");
     for(const part of ids.length ? text.split(citations) : [text]) {
@@ -158,9 +153,6 @@ async function searchPage() {
         const result=job.outputs?.result;
         if(run.conclusion==="success" && result) {
           status.replaceWith(citedText(result));
-          if(!job.outputs.source_reads && Object.keys(snapshot.tool_sources || {}).length) {
-            answer.append(el("p","This earlier answer has no saved source reads. Its citations are unverified."));
-          }
         } else {
           const issue = job.issues?.find(i => i.message)?.message;
           if (run.conclusion === "cancelled" || run.conclusion === "canceled") {

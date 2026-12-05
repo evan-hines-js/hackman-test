@@ -54,7 +54,7 @@ function historyView(page, path = runsPath) {
       const row = body.insertRow();
       row.insertCell().append(link(run.workflow || run.id, path(run.id)));
       row.insertCell().textContent = run.repository || "—";
-      row.insertCell().append(badge(run.conclusion || run.status));
+      row.insertCell().append(badge(run.search_outcome || run.conclusion || run.status));
       const when = el("time", date.format(new Date(run.submitted_ms)));
       when.dateTime = new Date(run.submitted_ms).toISOString();
       row.insertCell().append(when);

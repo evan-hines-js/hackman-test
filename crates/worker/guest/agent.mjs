@@ -4,41 +4,39 @@ import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 
-const {prompt, context, snapshot_refs = [], search_has_live_sources} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {prompt, context, search} = JSON.parse(fs.readFileSync(0, "utf8"));
 const input = context == null ? prompt : prompt + "\n\nWorkflow input:\n" + context;
-const baseURL = process.env.BROKKR_MODEL_BASE_URL;
-const model = process.env.BROKKR_MODEL;
-if (!baseURL || !model) throw Error("No inference endpoint configured for this agent");
-const config = {
-  ...JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}"),
-  enabled_providers: ["brokkr"],
-  provider: {brokkr: {npm: "@ai-sdk/openai-compatible", name: "OpenShell",
-    options: {baseURL, apiKey: "unused"},
-    models: {[model]: {name: model}}}},
-  share: "disabled",
-};
-const grounded = search_has_live_sources !== undefined || process.env.HACKMAN_EVIDENCE_FORMAT === "records-v1";
-const liveSearch = grounded && (search_has_live_sources ?? Object.keys(config.mcp || {}).length > 0);
-const budget = liveSearch ? Number(process.env.HACKMAN_SEARCH_TOOL_BUDGET ?? 6) : 0;
-if (!Number.isInteger(budget) || budget < 0 || budget > 64) {
-  process.stdout.write(JSON.stringify({error:"invalid_search_budget"}));
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
+if (typeof config.model !== "string" || !config.model.trim()) {
+  process.stdout.write(JSON.stringify({configuration_error:"missing_model"}));
   process.exit(0);
 }
-const ledger = liveSearch ? fs.mkdtempSync(path.join(os.tmpdir(), "hackman-calls-")) : null;
+config.share = "disabled";
+const liveSearch = search?.live;
+const budget = liveSearch ? Number(process.env.HACKMAN_SEARCH_TOOL_BUDGET ?? 6) : 0;
+if (!Number.isInteger(budget) || budget < 0 || budget > 64) {
+  process.stdout.write(JSON.stringify({outcome:{kind:"failed", code:"invalid_search_budget"}}));
+  process.exit(0);
+}
+const ledger = search ? fs.mkdtempSync(path.join(os.tmpdir(), "hackman-calls-")) : null;
 if (ledger) config.plugin = [...(config.plugin || []), new URL("./search-budget.mjs", import.meta.url).href];
 const used = () => ledger ? fs.readdirSync(ledger).length : 0;
 let session;
-const reads = new Map();
-const references = new Set(snapshot_refs);
+const limit = 64 * 1024;
+const evidence = [];
+let evidenceBytes = 2;
+let omittedReads = 0;
+const references = new Set(search?.snapshot_refs);
 const failedTools = new Set();
 const instructions = [
   "Use whichever available sources the question needs. Answer in plain language.",
   "Cite records supporting each finding as [tool/id]. Quote the source wording when a precise detail matters.",
   "If a requested metric is ambiguous, define a defensible measure and test it against the records. Distinguish association from responsibility.",
   "Explain what the evidence establishes and any gaps. Never guess a record ID or invent a finding.",
+  "End with a separate line [resolved] if the evidence answers the question or [unresolved] if it remains open.",
   ...(liveSearch ? [
     `You have ${budget} tool calls. Finish early with a supported answer. While uncertain and calls remain, pursue a distinct relevant lead.`,
-    "End with a separate line [resolved] if you answered the question or [unresolved] if the conclusion remains unknown.",
+    "For comparisons across records, start with an unfiltered listing. For scoped lookups, use keys supplied by the question, tool schema, or records you have read. An empty filtered lookup only describes that filter.",
   ] : []),
 ].join(" ");
 
@@ -53,7 +51,7 @@ function recordsFrom(output) {
 }
 
 function run(message) {
-  const command = ["run", "--format", "json", "--model", "brokkr/"+model, "--title", "Hackman workflow task"];
+  const command = ["run", "--format", "json", "--model", config.model, "--title", "Hackman workflow task"];
   if (session) command.push("--session",session);
   const child = spawnSync("opencode", command, {
     cwd: "/sandbox", input: message, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
@@ -67,48 +65,44 @@ function run(message) {
     if (typeof event.sessionID === "string") session ||= event.sessionID;
     if (event.type === "error") failed = true;
     const part = event.part;
-    if (grounded && event.type === "step_start") {
+    if (search && event.type === "step_start") {
       if (text.length) draft = text.join("\n").trim() || draft;
       text.length = 0;
     }
     if (event.type === "text" && typeof part?.text === "string") text.push(part.text);
-    if (!grounded || event.type !== "tool_use" || !part?.tool) continue;
+    if (!search || event.type !== "tool_use" || !part?.tool) continue;
     if (part.state?.status === "error") failedTools.add(part.tool);
     if (part.state?.status !== "completed") continue;
     const output = part.state.output;
     if (typeof output !== "string") continue;
+    const read = {tool:part.tool, output};
+    const bytes = Buffer.byteLength(JSON.stringify(read)) + Number(evidence.length > 0);
+    if (evidenceBytes + bytes > limit) {
+      omittedReads++;
+      continue;
+    }
+    evidence.push(read);
+    evidenceBytes += bytes;
     for (const record of recordsFrom(output)) {
       if (!record || typeof record.id !== "string" || !record.id) continue;
       const ref = part.tool + "/" + record.id;
       if (record.ref === undefined || record.ref === ref) references.add(ref);
     }
-    reads.set(part.callID || part.id, {tool:part.tool, output});
   }
   const reply = text.join("\n").trim();
   if (failed) {
-    if (grounded && reply) draft = reply;
+    if (search && reply) draft = reply;
     throw Error("OpenCode reported an inference or tool error");
   }
   return reply;
 }
-const limit = 64 * 1024;
 let draft = "";
-function finish(response) {
+function finish(outcome, notes = []) {
+  const response = {outcome, evidence, limitations:notes, omitted_reads:omittedReads};
   if (ledger) {
     response.tool_budget = {used:used(), limit:budget};
     fs.rmSync(ledger, {recursive:true, force:true});
   }
-  const evidence = [];
-  let bytes = 2; // JSON brackets
-  for (const read of reads.values()) {
-    const size = Buffer.byteLength(JSON.stringify(read)) + Number(evidence.length > 0);
-    if (bytes + size <= limit) {
-      evidence.push(read);
-      bytes += size;
-    }
-  }
-  if (evidence.length < reads.size) response.omitted_reads = reads.size - evidence.length;
-  response.evidence = evidence;
   if (response.limitations) {
     const summary = "Additional evidence gaps exceeded the display limit.";
     let bytes = Buffer.byteLength(JSON.stringify([summary]));
@@ -120,9 +114,9 @@ function finish(response) {
     }
     response.limitations = notes;
   }
-  if (response.error && draft) {
+  if (outcome.kind !== "resolved" && draft) {
     const encoded = Buffer.from(draft);
-    response.draft = encoded.length <= limit ? draft :
+    outcome.draft = encoded.length <= limit ? draft :
       new TextDecoder().decode(encoded.subarray(0, limit - 64), {stream:true}) + "\n[Draft truncated]";
   }
   process.stdout.write(JSON.stringify(response));
@@ -138,47 +132,43 @@ function investigate() {
   while (true) {
     const before = used();
     const reply = run(message);
-    if (!liveSearch) return {answer:reply};
     const verdict = reply.match(/(?:^|\n)\s*\[(resolved|unresolved)\]\s*$/i);
     const answer = (verdict ? reply.slice(0, verdict.index) : reply).trim();
     if (answer) draft = answer;
     const citations = citationsIn(answer);
     const supported = citations.length > 0 && citations.every(ref => references.has(ref));
-    if (verdict?.[1].toLowerCase() === "resolved" && supported) return {answer};
-    if (used() >= budget) return {answer, exhausted:true};
+    if (verdict?.[1].toLowerCase() === "resolved" && supported) {
+      return Buffer.byteLength(answer) <= limit ? {kind:"resolved", answer} : {kind:"failed", code:"answer_too_large"};
+    }
+    if (!liveSearch || used() >= budget) return {kind:"inconclusive"};
     idleTurns = used() === before ? idleTurns + 1 : 0;
-    if (!session || idleTurns >= 2) return {answer:draft, stalled:true};
+    if (!session || idleTurns >= 2) return {kind:"failed", code:"search_stalled"};
     message = `You have ${budget-used()} tool calls remaining. Continue the investigation in this session. ` +
       "Check a relevant source for the missing evidence, compare plausible interpretations, or substantiate an existing finding. " +
       "Use actual returned record IDs. End with [resolved] or [unresolved] on its own line.";
   }
 }
-if (grounded) {
-  let investigation;
+if (search) {
+  let outcome;
   try {
-    investigation = investigate();
+    outcome = investigate();
   } catch {
-    finish({error:"agent_interrupted"});
+    outcome = {kind:"failed", code:"agent_interrupted"};
   }
-  if (investigation) {
-    const {answer, stalled, exhausted} = investigation;
-    draft = answer || draft;
-    const notes = [];
-    for (const tool of failedTools) notes.push("A call to " + tool + " failed. That call supplied no evidence.");
-    const citations = citationsIn(answer);
-    for (const ref of new Set(citations)) {
-      if (!references.has(ref)) notes.push("The saved evidence does not contain the cited record " + ref + ".");
-    }
-    if (!references.size) notes.push("No identifiable records were returned by a source or included in the snapshot.");
-    if ((reads.size || snapshot_refs.length) && !citations.length) notes.push("The answer did not link a finding to a specific tool record. Compare it with the saved reads.");
-    if (!answer) {
-      notes.push("The model ended without an answer. Its completed source reads are available for review.");
-    }
-    if (exhausted) notes.push("The tool-call budget was exhausted before a fully supported answer was recorded.");
-    const result = answer || "I’m not sure. The investigation produced no final answer.";
-    if (stalled) finish({error:"search_stalled", limitations:notes});
-    else finish(Buffer.byteLength(result) <= limit ? {result, limitations:notes} : {error:"answer_too_large", limitations:notes});
+  const notes = [];
+  for (const tool of failedTools) notes.push("A call to " + tool + " failed. That call supplied no evidence.");
+  const citations = citationsIn(draft);
+  for (const ref of new Set(citations)) {
+    if (!references.has(ref)) notes.push("The saved evidence does not contain the cited record " + ref + ".");
   }
+  if (!references.size) notes.push("No identifiable records were returned in the saved evidence.");
+  if (draft && !citations.length) notes.push("The answer did not link a finding to a specific record.");
+  if (!draft) notes.push("The model ended without an answer.");
+  if (outcome.kind === "inconclusive") {
+    notes.push(liveSearch ? "The search used its tool-call allowance before establishing a supported answer."
+                          : "The supplied records did not establish a supported answer.");
+  }
+  finish(outcome, notes);
 } else {
   const result = run(input);
   if (!result || Buffer.byteLength(result) > limit) throw Error("Invalid OpenCode result size");

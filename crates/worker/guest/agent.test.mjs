@@ -1,93 +1,110 @@
-// Exercise the guest entry point with recorded OpenCode events and no network.
+// Script the model's decisions, then exercise the guest and actual admission hook.
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 
-const fixture = `
-import cp from "node:child_process";
-import {syncBuiltinESMExports} from "node:module";
-let step = 0;
-const scenarios = JSON.parse(process.env.EVENTS);
-import fs from "node:fs";
-import path from "node:path";
-cp.spawnSync = (_, args, options) => {
-  if (step && !args.includes("--session")) throw Error("lost session on correction");
-  const events = scenarios[step++];
-  if (!events) throw Error("unexpected additional inference");
-  if (options.env.HACKMAN_BUDGET_DIRECTORY) {
-    const dir = options.env.HACKMAN_BUDGET_DIRECTORY;
-    for (const event of events.filter(e => e.type === "tool_use")) {
-      fs.writeFileSync(path.join(dir, String(fs.readdirSync(dir).length)), event.part.tool);
+const plugin = new URL("./search-budget.mjs", import.meta.url).href;
+const model = `
+  import searchBudget from ${JSON.stringify(plugin)};
+  const hooks = await searchBudget();
+  for (const event of JSON.parse(process.env.TURN)) {
+    if (event.type === "tool_use") {
+      try { await hooks["tool.execute.before"](event.part); }
+      catch { event.part.state = {status:"error"}; }
     }
+    console.log(JSON.stringify({sessionID:"fixture", ...event}));
   }
-  return {status:0,stdout:events.map(e=>JSON.stringify({sessionID:"test",...e})).join("\\n")};
-};
-syncBuiltinESMExports();
 `;
-const text = answer => ({type:"text",part:{text:answer}});
-const read = (tool,output,status="completed") => ({type:"tool_use",part:{tool,id:tool,state:{status,output}}});
-function invoke(events, snapshot_refs = [], budget) {
-  const guest=fileURLToPath(new URL("./agent.mjs",import.meta.url));
-  const run=spawnSync(process.execPath,["--import","data:text/javascript,"+encodeURIComponent(fixture),guest],{
-    input:JSON.stringify({prompt:"Find the linked records",snapshot_refs,search_has_live_sources:budget === undefined ? undefined : true}),encoding:"utf8",
-    env:{...process.env,BROKKR_MODEL:"fixture",BROKKR_MODEL_BASE_URL:"http://unused.invalid",
-      ...(budget === undefined ? {} : {HACKMAN_SEARCH_TOOL_BUDGET:String(budget)}),EVENTS:JSON.stringify(events),HACKMAN_EVIDENCE_FORMAT:"records-v1"}
+const fixture = `
+  import cp from "node:child_process";
+  import {syncBuiltinESMExports} from "node:module";
+  const spawn = cp.spawnSync;
+  const turns = JSON.parse(process.env.TURNS);
+  let step = 0;
+  cp.spawnSync = (_, args, options) => {
+    if (args[args.indexOf("--model")+1] !== JSON.parse(options.env.OPENCODE_CONFIG_CONTENT).model) throw Error("wrong profile model");
+    if (step && !args.includes("--session")) throw Error("lost session");
+    if (step >= turns.length) throw Error("unexpected additional inference");
+    return spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(model)}], {
+      ...options, cwd:process.cwd(), env:{...options.env, TURN:JSON.stringify(turns[step++])}
+    });
+  };
+  syncBuiltinESMExports();
+`;
+const text = answer => ({type:"text", part:{text:answer}});
+const read = (tool, records) => ({type:"tool_use", part:{tool, state:{
+  status:"completed", output:JSON.stringify({records:records.map(id => ({id}))})
+}}});
+function simulate(turns, {budget = 6, snapshot = [], live = true, model = "demo/fixture"} = {}) {
+  const guest = fileURLToPath(new URL("./agent.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", "data:text/javascript,"+encodeURIComponent(fixture), guest], {
+    input:JSON.stringify({prompt:"Find the linked records", search:{snapshot_refs:snapshot, live}}),
+    encoding:"utf8", env:{...process.env, OPENCODE_CONFIG_CONTENT:JSON.stringify({model}),
+      HACKMAN_SEARCH_TOOL_BUDGET:String(budget), TURNS:JSON.stringify(turns)}
   });
-  assert.equal(run.status,0,run.stderr);
-  return JSON.parse(run.stdout);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
 }
-const output = id => JSON.stringify({records:[{id}]});
 
-test("a lookup can use a single tool and publish plain text", () => {
-  const raw = output("item_921");
-  const reply = "The contact is listed. [directory/item_921]";
-  const result = invoke([[read("directory",raw),text(reply)]]);
-  assert.equal(result.result,reply);
-  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
-  assert.deepEqual(result.limitations,[]);
-});
-test("the agent can cite snapshots and records from multiple tools", () => {
-  const a = output("same");
-  const b = JSON.stringify([{type:"text",text:output("same")}]);
-  const result = invoke([[read("directory",a),read("catalog",b),
-    text("See [directory/same, catalog/same] and [manual/section-2].")]], ["manual/section-2"]);
-  assert.deepEqual(result.limitations,[]);
-  assert.equal(result.evidence.length,2);
-});
-test("an unanswered part and an unsupported reference remain visible", () => {
-  const raw = output("same");
-  const reply = "The directory lists an owner [directory/same]. I’m not sure if they signed. The contract was unavailable [contracts/missing].";
-  const result = invoke([[read("directory",raw),read("contracts","unavailable","error"),text(reply)]]);
-  assert.equal(result.result,reply);
-  assert.match(result.limitations.join(" "),/call to contracts failed/);
-  assert.match(result.limitations.join(" "),/does not contain the cited record contracts\/missing/);
-  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
-});
-test("not sure is a completed answer even when no records were found", () => {
-  const reply = "I’m not sure who signed. No signature is in the available records.";
-  const result = invoke([[text(reply)]]);
-  assert.equal(result.result,reply);
-  assert.deepEqual(result.evidence,[]);
-  assert.equal(result.error,undefined);
-});
-test("a runtime error after a read keeps the available draft and evidence", () => {
-  const raw=output("one");
-  const result=invoke([[read("directory",raw),text("I found a directory entry."),{type:"step_start"},{type:"error"}]]);
-  assert.equal(result.error,"agent_interrupted");
-  assert.equal(result.draft,"I found a directory entry.");
-  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
+test("a resumed search can finish early citing live and snapshot records", () => {
+  const answer = "See [directory/item, manual/section].";
+  const report = simulate([[text("Unknown.\n[unresolved]")], [read("directory", ["item"]), text(answer+"\n[resolved]")]],
+    {snapshot:["manual/section"]});
+  assert.deepEqual(report.outcome, {kind:"resolved", answer});
+  assert.deepEqual(report.tool_budget, {used:1, limit:6});
+  assert.deepEqual(report.limitations, []);
 });
 
-test("a completed lookup can return no identifiable records", () => {
-  const raw = JSON.stringify({records:[]});
-  const reply = "I’m not sure. The lookup returned no signatures.";
-  const result = invoke([[read("directory",raw),text(reply)]]);
-  assert.equal(result.result,reply);
-  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
-  assert.match(result.limitations.join(" "),/No identifiable records/);
+test("an empty lookup cannot promote a confident negative to an answer", () => {
+  const events = [read("inspections", []), text("No issues exist.\n[resolved]")];
+  const report = simulate([events, events], {budget:2});
+  assert.deepEqual(report.outcome, {kind:"inconclusive", draft:"No issues exist."});
+  assert.equal(report.evidence.length, 2);
+  assert.match(report.limitations.join(" "), /No identifiable records/);
 });
 
+test("snapshot-only searches require a citation and enforce zero tool calls", () => {
+  const answer = "A signed copy exists [archive/42].";
+  const report = simulate([[read("archive", ["bogus"]), text(answer+"\n[resolved]")]], {live:false, snapshot:["archive/42"]});
+  assert.deepEqual(report.outcome, {kind:"resolved", answer});
+  assert.deepEqual(report.evidence, []);
+  assert.deepEqual(report.tool_budget, {used:0, limit:0});
+  assert.match(report.limitations.join(" "), /call to archive failed/);
+  const unsupported = simulate([[text("There is no copy [archive/missing].\n[resolved]")]], {live:false});
+  assert.equal(unsupported.outcome.kind, "inconclusive");
+  assert.match(unsupported.limitations.join(" "), /cited record archive\/missing/);
+});
+
+test("citations must match the saved tool namespace, including wrapped MCP content", () => {
+  const event = read("directory", ["same"]);
+  event.part.state.output = JSON.stringify([{type:"text",text:event.part.state.output}]);
+  for (const [citation, kind] of [["directory/same","resolved"], ["other/same","inconclusive"]]) {
+    const report = simulate([[event, text("Found ["+citation+"].\n[resolved]")]], {budget:1});
+    assert.equal(report.outcome.kind, kind);
+  }
+});
+
+test("a read omitted for size cannot substantiate a finding", () => {
+  const event = read("source", ["one"]);
+  event.part.state.output = JSON.stringify({records:[{id:"one", body:"a".repeat(65536)}]});
+  const report = simulate([[event, text("Found [source/one].\n[resolved]")]], {budget:1});
+  assert.equal(report.outcome.kind, "inconclusive");
+  assert.equal(report.omitted_reads, 1);
+  assert.deepEqual(report.evidence, []);
+});
+
+test("an interrupted investigation retains its draft and completed reads", () => {
+  const report = simulate([[read("catalog", ["one"]), text("Found one entry."), {type:"step_start"}, {type:"error"}]]);
+  assert.deepEqual(report.outcome, {kind:"failed", code:"agent_interrupted", draft:"Found one entry."});
+  assert.equal(report.evidence.length, 1);
+});
+
+test("repeated unsupported answers with unused calls stall", () => {
+  const report = simulate([[text("Yes [lookup/fake].\n[resolved]")], [text("Unconfirmed.\n[unresolved]")]]);
+  assert.deepEqual(report.outcome, {kind:"failed", code:"search_stalled", draft:"Unconfirmed."});
+  assert.deepEqual(report.tool_budget, {used:0, limit:6});
+});
 test("budget admission caps parallel calls across resumed plugin instances", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
@@ -108,24 +125,8 @@ test("budget admission caps parallel calls across resumed plugin instances", asy
   }
 });
 
-test("uncertainty with unused calls resumes and can resolve early", () => {
-  const reply = invoke([[text("Unknown.\n[unresolved]")],
-    [read("lookup",output("one")),text("Found [lookup/one].\n[resolved]")]], [], 3);
-  assert.equal(reply.result,"Found [lookup/one].");
-  assert.deepEqual(reply.tool_budget,{used:1,limit:3});
-});
-test("an inconclusive answer can finish after the last actual call", () => {
-  const raw = JSON.stringify({records:[]});
-  const reply = invoke([[read("lookup",raw),text("No confirmation.\n[unresolved]")],
-    [read("archive",raw),text("The acknowledgment is missing.\n[unresolved]")]], [], 2);
-  assert.equal(reply.result,"The acknowledgment is missing.");
-  assert.equal(reply.evidence.length,2);
-  assert.deepEqual(reply.tool_budget,{used:2,limit:2});
-});
-test("repeated unsupported conclusions preserve a draft and mark unused calls as stalled", () => {
-  const reply = invoke([[text("Definitely [lookup/fake].\n[resolved]")],
-    [text("The records are unclear.\n[unresolved]")]], [], 3);
-  assert.equal(reply.error,"search_stalled");
-  assert.equal(reply.draft,"The records are unclear.");
-  assert.deepEqual(reply.tool_budget,{used:0,limit:3});
+
+test("provider and model selection do not change the search contract", () => {
+  const turns = [[read("source", ["r"]), text("Yes [source/r].\n[resolved]")]];
+  assert.deepEqual(simulate(turns, {model:"local/small"}), simulate(turns, {model:"hosted/large"}));
 });

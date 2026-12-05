@@ -13,7 +13,6 @@ from lab_load import apply
 from lab_openshell import initialize_profile, install_runner
 from lab_run import NAMESPACE, kubectl
 
-SEARCH_ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:2a1ba4858a4ab2747187fc7b790944626402200abe5e1927d8c479e928c37de1"
 POOL = "openshell-northline"
 WORKER = "northline-search"
 WORKERS = [WORKER, *(f"{WORKER}-{index}" for index in range(2, 5))]
@@ -61,8 +60,7 @@ def worker(tenant, name):
         ensure_secret(identity, {"identity.json": raw.encode()})
     config = MANIFESTS / "openshell"
     model = yaml.safe_load((config / "review-model.yaml").read_text())
-    model["environment"]["HACKMAN_EVIDENCE_FORMAT"] = "records-v1"
-    opencode = json.loads(model["environment"]["OPENCODE_CONFIG_CONTENT"])
+    opencode = model["opencode"]
     agent = opencode["agent"]["analyst"]
     agent["prompt"] = "Investigate questions using the data-source tools named in the supplied skill. Read each relevant source before answering. Cite the original record IDs."
     opencode["mcp"] = {}
@@ -74,7 +72,6 @@ def worker(tenant, name):
         policy["network_policies"][key] = {"endpoints": [{"host": host, "port": 8080, "protocol": "rest",
             "enforcement": "enforce", "rules": [{"allow": {"method": "POST", "path": "/mcp"}}]}],
             "binaries": model["network_policy"]["binaries"]}
-    model["environment"]["OPENCODE_CONFIG_CONTENT"] = json.dumps(opencode, separators=(",", ":"))
     if suffix:
         # Newly enrolled peers inherit the primary worker's actual operator settings.
         client = json.loads(stored(identity, "identity.json"))["client"]
@@ -90,27 +87,13 @@ def worker(tenant, name):
     doc = tenant.call("/sandbox-policies")
     client = json.loads(stored(identity, "identity.json"))["client"]
     profile = doc["governance"]["agents"][client]
-    environment = profile["sandbox"].setdefault("environment", {})
-    changes = profile["labels"].get("dataset") != "northline"
-    profile["labels"]["dataset"] = "northline"
-    if environment.pop("HACKMAN_EVIDENCE_POLICY", None) is not None:
-        # Migrate the original lab profile while preserving operator model and tool settings.
-        installed = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
-        analyst = installed["agent"]["analyst"]
-        suffix = " Consult field operations, crm_contacts and docs_contracts before concluding this cross-source investigation."
-        if analyst.get("prompt", "").endswith(suffix):
-            analyst["prompt"] = analyst["prompt"].removesuffix(suffix)
-            environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(installed, separators=(",", ":"))
-        changes = True
-    if environment.get("HACKMAN_EVIDENCE_FORMAT") != "records-v1":
-        environment["HACKMAN_EVIDENCE_FORMAT"] = "records-v1"
-        changes = True
-    if changes:
+    if profile["labels"].get("dataset") != "northline":
+        profile["labels"]["dataset"] = "northline"
         tenant.call("/sandbox-policies", "PUT", doc)
     cache = yaml.safe_load((config / "image-cache.yaml").read_text())
     cache["metadata"]["name"] = "northline-image-cache" + suffix
     apply(cache)
-    install_runner(name, identity, cache["metadata"]["name"], config, archive=SEARCH_ARCHIVE, grace_seconds=1860)
+    install_runner(name, identity, cache["metadata"]["name"], config, grace_seconds=1860)
 
 
 

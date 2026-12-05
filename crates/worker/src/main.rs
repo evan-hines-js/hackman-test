@@ -4,6 +4,7 @@ mod client;
 mod guest;
 mod openshell;
 mod progress;
+mod search_result;
 use anyhow::{Context, Result, ensure};
 use client::{Listener, string};
 use guest::Guest;

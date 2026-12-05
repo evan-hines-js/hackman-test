@@ -14,8 +14,8 @@ from lab_run import NAMESPACE, kubectl
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
-LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:3c515b56cb1b6dd4f51193759f21d8b08854f637c68b246e3116d760ad1e94b5"
-ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:8cbf4b518055cd330c7de4439b62cb823bbb6abb6aa89a06f7c317d148950a0c"
+LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:539ee674f3d9e5864a688bde302df92199635b0099cc46636654fab925492f4e"
+ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:a3df38211f906a9529e3b4d0ccbb7f3c314a61b7a52d207434221f6272bd2f71"
 GUEST = "/usr/local/share/brokkr/agent-rootfs.tar.gz"
 ENDPOINT = "http://127.0.0.1:17670"
 
@@ -39,7 +39,7 @@ def initialize_profile(tenant, secret, policy, model, name):
     policy.setdefault("network_policies", {})["review_model"] = model["network_policy"]
     registry["agents"][agent] = {
         "labels": {"env": "lab", "name": name},
-        "sandbox": {"policy": policy, "approval_mode": "manual", "environment": model["environment"]},
+        "sandbox": {"policy": policy, "approval_mode": "manual", "environment": {"OPENCODE_CONFIG_CONTENT": json.dumps(model["opencode"], separators=(",", ":"))}},
     }
     if current["revision"] is None:
         registry["policies"]["lab-approval"] = {"selector": {"env": "lab"}, "requires": {"/approval_mode": "manual"}}
@@ -83,7 +83,7 @@ def install():
     set_workspace_default()
 
 
-def install_runner(name, secret, cache_name, config, *, archive=ARCHIVE, grace_seconds=660):
+def install_runner(name, secret, cache_name, config, *, grace_seconds=660):
     meta = {"name": name, "namespace": NAMESPACE}
     labels = {"app": name}
     security = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
@@ -107,7 +107,7 @@ exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --d
     staging = {"name": "staging", "mountPath": "/staging"}
     gateway["volumeMounts"].append(staging)
     listener["volumeMounts"].extend([staging, {"name": "rootfs", "mountPath": "/usr/local/share/brokkr", "readOnly": True}])
-    extract = {"name": "install-rootfs", "image": archive, "securityContext": security,
+    extract = {"name": "install-rootfs", "image": ARCHIVE, "securityContext": security,
                "command": ["cp", GUEST, "/out/agent-rootfs.tar.gz"],
                "volumeMounts": [{"name": "rootfs", "mountPath": "/out"}]}
     # Kubernetes shuts down restartable init containers after the listener has drained.

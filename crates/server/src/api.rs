@@ -447,11 +447,7 @@ async fn show(
         } else {
             "queued"
         };
-        let mut outputs = j.outputs.clone();
-        if j.agent && spec.key == "search" {
-            crate::search::present_outputs(&mut outputs);
-        }
-        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":outputs,"steps":steps}));
+        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

@@ -8,7 +8,7 @@ h1{font-size:clamp(30px,5vw,46px);letter-spacing:-.04em;margin:20px 0}
 main{padding:34px 0}.login{max-width:480px;padding:10vh 20px}.primary{background:#184b46;color:white;display:inline-block;text-decoration:none}
 #message:empty{display:none}.panel,article{border:1px solid #cbd5cf;background:white;border-radius:8px;margin:14px 0;overflow:auto}
 table{border-collapse:collapse;width:100%;text-align:left}th,td,summary{padding:14px 18px}th{color:#4d625a;font-weight:550;font-size:.86rem}td,details{border-top:1px solid #e3e8e4}time,.meta{color:#52655c;font-size:.9rem}
-.status{white-space:nowrap;font-size:.85rem;font-weight:650;color:#4b6055}.status[data-state=success]{color:#17603a}.status[data-state=failure],.status[data-state=timed_out]{color:#9e3322}.status[data-state=running]{color:#235c94}
+.status{white-space:nowrap;font-size:.85rem;font-weight:650;color:#4b6055}.status[data-state=inconclusive]{color:#865815}.status[data-state=resolved],.status[data-state=success]{color:#17603a}.status[data-state=failure],.status[data-state=timed_out]{color:#9e3322}.status[data-state=running]{color:#235c94}
 .job{display:flex;justify-content:space-between;align-items:center;padding:12px 18px}.job h2{font-size:1.05rem;margin:0}.meta,.actions{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
 summary{cursor:pointer;overflow-wrap:anywhere}summary .status{margin-left:12px}pre{padding:16px;background:#142823;color:#e4f0e8;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 "IBM Plex Mono",monospace;margin:0}
 nav{margin:0 0 12px}@media(max-width:560px){.bar{gap:8px}.bar select{max-width:35%}#account{display:none}.bar form{margin-left:auto}th,td{padding:8px}}
@@ -33,18 +33,15 @@ nav{margin:0 0 12px}@media(max-width:560px){.bar{gap:8px}.bar select{max-width:3
 [hidden]{display:none!important}
 .section-links{display:flex;gap:1.2rem;flex-wrap:wrap;margin:0 0 18px}.section-links:empty{display:none}
 .section-links a{text-decoration:none;color:#49605b}.section-links a[aria-current]{color:#174a44;font-weight:700;text-decoration:underline;text-underline-offset:5px}
-.claim-search{margin:8px 0 28px}.claim-controls{display:flex;align-items:end;gap:.7rem}.claim-controls label{display:grid;gap:.55rem;flex:1;font-weight:600}
-.claim-controls input{min-width:0;width:100%;box-sizing:border-box;border:1px solid #829e96;border-radius:6px;padding:12px;font:inherit;background:white}
-.claim-controls button{min-height:46px}.claim-examples{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.8rem}.claim-examples button{font-size:.85rem}
-.claim-records h2,.claim-answer h2{font-size:1.2rem}.claim-catalog{border:1px solid #cbd5cf;border-radius:8px;background:white;overflow:hidden}
-.claim-catalog:empty{display:none}.claim-record:first-child{border-top:0}.claim-record summary{display:grid;grid-template-columns:7rem 1fr 1fr 5rem;align-items:center;gap:1rem;cursor:pointer;color:#233936;font-size:.95rem}
-.claim-record summary code,.claim-answer a{color:#136257}.claim-record summary strong:before{content:"▸ ";color:#56736b}.claim-record[open] summary strong:before{content:"▾ "}
-.claim-evidence{padding:0 1rem 1rem 2rem}.claim-evidence ol{padding-left:1rem}.claim-evidence li{padding:.28rem 0}.claim-evidence time{font-variant-numeric:tabular-nums;margin-right:1rem}
-.claim-narrative{white-space:pre-wrap;line-height:1.6;margin:.8rem 0 1rem}.claim-answer{margin:0 0 22px}
-@media(max-width:620px){.claim-controls{align-items:stretch;flex-direction:column}.claim-record summary{grid-template-columns:1fr 1fr;gap:.35rem}}
+.search-search{margin:8px 0 28px}.search-controls{display:flex;align-items:end;gap:.7rem}.search-controls label{display:grid;gap:.55rem;flex:1;font-weight:600}
+.search-controls input{min-width:0;width:100%;box-sizing:border-box;border:1px solid #829e96;border-radius:6px;padding:12px;font:inherit;background:white}
+.search-controls button{min-height:46px}
+.search-records h2,.search-answer h2{font-size:1.2rem}.search-answer a{color:#136257}
+.search-narrative{white-space:pre-wrap;line-height:1.6;margin:.8rem 0 1rem}.search-answer{margin:0 0 22px}
+@media(max-width:620px){.search-controls{align-items:stretch;flex-direction:column}}
 .search-jobs{margin:0 0 24px}.search-jobs h2{font-size:1.15rem;margin-top:0}.search-jobs ul{list-style:none;padding:0;margin:0}
 .search-jobs li{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.6rem 0;border-top:1px solid #e3e8e4}.search-jobs li>a{flex:1;min-width:12rem}
-.search-jobs time{font-size:.85rem}.search-jobs p:empty{display:none}.claim-answer>button{margin-left:1rem}
+.search-jobs time{font-size:.85rem}.search-jobs p:empty{display:none}
 
 .knowledge-record{background:white}.knowledge-record p{white-space:pre-wrap;margin:0;padding:0 18px 18px}.editor-feedback{white-space:pre-wrap}
 

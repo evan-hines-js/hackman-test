@@ -9,7 +9,8 @@ check:
 	bash -n harness/krun_guest.sh
 	sh -n crates/worker/guest/docker
 	node --check crates/worker/guest/job.mjs
-	node --check crates/worker/guest/agent.mjs
+	node --test crates/worker/guest/agent.test.mjs
+	go test deploy/lab/construction/main.go deploy/lab/construction/main_test.go
 	node --check crates/server/assets/policies.js
 	node --check crates/server/assets/search.js
 	python3 -B harness/conformance.py --list > /dev/null
