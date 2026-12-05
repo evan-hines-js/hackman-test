@@ -86,6 +86,16 @@ def call(path, *, data=None, headers=None):
         return json.load(response)
 
 
+def load_workflow(name):
+    # Each backend benchmarks identical action code without resolving moving refs for every copy.
+    pins = {"actions/checkout@v4": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+            "actions/hello-world-javascript-action@main": "actions/hello-world-javascript-action@79ac0da13ee392da3fdd151813d5ce4658cb7e27"}
+    source = (ROOT / (name + ".yaml")).read_text()
+    for ref, pinned in pins.items():
+        source = source.replace("uses: " + ref + "\n", "uses: " + pinned + "\n")
+    return source
+
+
 def submit(w, i, specs):
     item = w["items"][i]
     name = item["name"]
@@ -99,7 +109,7 @@ def submit(w, i, specs):
     if w.get("backend", BACKEND) == "libkrun":
         pool = "libkrun-" + pool
     start = time.monotonic()
-    run = call("/runs", data={"workflow": (ROOT/(name+".yaml")).read_text(), "event": event},
+    run = call("/runs", data={"workflow": load_workflow(name), "event": event},
                headers={"Idempotency-Key": f"load/{w['key']}/{i}", "X-Brokkr-Runner-Pool": pool})
     return {"id": run["run_id"], "accepted": time.time(), "ms": round((time.monotonic()-start)*1000)}
 
