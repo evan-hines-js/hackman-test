@@ -6,11 +6,11 @@ use std::time::Duration;
 use tokio::sync::watch;
 use url::Url;
 
-pub struct JobLog(watch::Sender<Vec<&'static str>>);
+pub struct JobLog(watch::Sender<Vec<String>>);
 
 impl JobLog {
-    pub fn write(&self, message: &'static str) {
-        self.0.send_modify(|lines| lines.push(message));
+    pub fn write(&self, message: impl Into<String>) {
+        self.0.send_modify(|lines| lines.push(message.into()));
     }
 }
 
@@ -18,7 +18,7 @@ pub struct Feed<'a> {
     http: Client,
     url: Url,
     token: &'a str,
-    lines: watch::Receiver<Vec<&'static str>>,
+    lines: watch::Receiver<Vec<String>>,
     acknowledged: usize,
 }
 

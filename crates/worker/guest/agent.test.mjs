@@ -19,10 +19,10 @@ const model = `
 const fixture = `
   import cp from "node:child_process";
   import {syncBuiltinESMExports} from "node:module";
-  const spawn = cp.spawnSync;
+  const spawn = cp.spawn;
   const turns = JSON.parse(process.env.TURNS);
   let step = 0;
-  cp.spawnSync = (_, args, options) => {
+  cp.spawn = (_, args, options) => {
     if (args[args.indexOf("--model")+1] !== JSON.parse(options.env.OPENCODE_CONFIG_CONTENT).model) throw Error("wrong profile model");
     if (step && !args.includes("--session")) throw Error("lost session");
     if (step >= turns.length) throw Error("unexpected additional inference");
@@ -36,14 +36,15 @@ const text = answer => ({type:"text", part:{text:answer}});
 const read = (tool, records) => ({type:"tool_use", part:{tool, state:{
   status:"completed", output:JSON.stringify({records:records.map(id => ({id}))})
 }}});
-function simulate(turns, {budget = 6, snapshot = [], live = true, model = "demo/fixture"} = {}) {
+function simulate(turns, {budget = 6, snapshot = [], live = true, model = "demo/fixture", progress = false} = {}) {
   const guest = fileURLToPath(new URL("./agent.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, ["--import", "data:text/javascript,"+encodeURIComponent(fixture), guest], {
+  const result = spawnSync(process.execPath, ["--import", "data:text/javascript,"+encodeURIComponent(fixture), guest, ...(progress ? ["--progress"] : [])], {
     input:JSON.stringify({prompt:"Find the linked records", search:{snapshot_refs:snapshot, live}}),
     encoding:"utf8", env:{...process.env, OPENCODE_CONFIG_CONTENT:JSON.stringify({model}),
       HACKMAN_SEARCH_TOOL_BUDGET:String(budget), TURNS:JSON.stringify(turns)}
   });
   assert.equal(result.status, 0, result.stderr);
+  if (progress) return result.stdout.trim().split("\n");
   return JSON.parse(result.stdout);
 }
 
@@ -131,4 +132,10 @@ test("provider and model selection do not change the search contract", () => {
   const local = simulate(turns, {model:"local/small"});
   assert.equal(local.outcome.kind, "resolved");
   assert.deepEqual(local, simulate(turns, {model:"hosted/large"}));
+});
+
+test("tool activity reports the tool name without exposing returned records", () => {
+  const trace = simulate([[read("privateTool", ["privateRecord"]),text("Found [privateTool/privateRecord].\n[resolved]")]], {progress:true});
+  assert.deepEqual(trace.slice(0,-1), ["@agent turn", "@agent tool-completed privateTool"]);
+  assert.equal(JSON.parse(trace.at(-1)).outcome.kind,"resolved");
 });

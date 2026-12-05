@@ -4,7 +4,7 @@ use brokkr_agent::policy::Admission;
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -151,7 +151,11 @@ impl OpenShell {
             program,
             "--stdin",
         ]);
-        let result = exchange(exec, &input).await.context(StageError(
+        let progress = matches!(workload, Workload::Agent(_)).then_some(log);
+        if progress.is_some() {
+            exec.arg("--progress");
+        }
+        let result = exchange(exec, &input, progress).await.context(StageError(
             "The sandbox did not return a result. Ask platform ops to check the guest command and its exit status in the worker log.",
         ));
         cleanup
@@ -279,26 +283,80 @@ impl Drop for Sandbox {
     }
 }
 
-async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
+fn activity_message(line: &[u8]) -> Option<String> {
+    let payload = std::str::from_utf8(line.strip_prefix(b"@agent ")?.strip_suffix(b"\n")?).ok()?;
+    if payload == "turn" {
+        return Some("Agent started an inference turn.".into());
+    }
+    let (event, tool) = payload.split_once(' ').unwrap_or((payload, ""));
+    if tool.len() > 80
+        || !tool
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        return None;
+    }
+    match (event, tool) {
+        ("tool-completed", "") => Some("Agent completed a tool call.".into()),
+        ("tool-failed", "") => Some("A tool call failed.".into()),
+        ("tool-completed", name) => Some(format!("Tool completed: {name}")),
+        ("tool-failed", name) => Some(format!("Tool failed: {name}")),
+        _ => None,
+    }
+}
+
+async fn guest_output(
+    stdout: impl AsyncRead + Unpin,
+    progress: Option<&crate::JobLog>,
+) -> std::io::Result<Vec<u8>> {
+    const MAX: u64 = 8 * 1024 * 1024;
+    let mut stream = BufReader::new(stdout.take(MAX + 1));
+    let mut body = Vec::new();
+    let mut line = Vec::new();
+    let mut received = 0;
+    let mut events = 0;
+    loop {
+        line.clear();
+        let n = stream.read_until(b'\n', &mut line).await?;
+        if n == 0 {
+            return Ok(body);
+        }
+        received += n;
+        if received > MAX as usize {
+            return Err(std::io::Error::other("sandbox response exceeds 8 MiB"));
+        }
+        if let Some(log) = progress
+            && let Some(message) = activity_message(&line)
+        {
+            if events < 256 {
+                log.write(message);
+            }
+            if events == 256 {
+                log.write("Additional agent activity omitted.");
+            }
+            events += 1;
+        } else {
+            body.extend_from_slice(&line);
+        }
+    }
+}
+
+async fn exchange(
+    mut cmd: Command,
+    input: &Value,
+    progress: Option<&crate::JobLog>,
+) -> Result<Value> {
     let body = serde_json::to_vec(input)?;
     ensure!(body.len() <= 4 * 1024 * 1024, "sandbox input exceeds 4 MiB");
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().context("OpenShell stdin")?;
     let stdout = child.stdout.take().context("OpenShell stdout")?;
-    let mut bytes = Vec::new();
-    const MAX: u64 = 8 * 1024 * 1024;
-    tokio::try_join!(
+    let (_, bytes) = tokio::try_join!(
         async move {
             stdin.write_all(&body).await?;
             stdin.shutdown().await
         },
-        async {
-            stdout.take(MAX + 1).read_to_end(&mut bytes).await?;
-            if bytes.len() > MAX as usize {
-                return Err(std::io::Error::other("sandbox response exceeds 8 MiB"));
-            }
-            Ok(())
-        }
+        guest_output(stdout, progress)
     )?;
     ensure!(child.wait().await?.success(), "OpenShell workload failed");
     serde_json::from_slice(&bytes).context("invalid sandbox response")
@@ -307,6 +365,21 @@ async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_only_accepts_tool_identifiers_and_known_events() {
+        assert_eq!(
+            activity_message(b"@agent tool-failed records.lookup\n").as_deref(),
+            Some("Tool failed: records.lookup")
+        );
+        for line in [
+            b"@agent tool-completed lookup {secret}\n".as_slice(),
+            b"@agent reasoning secret\n",
+            b"{\"result\":\"agent turn\"}",
+        ] {
+            assert!(activity_message(line).is_none());
+        }
+    }
 
     #[test]
     fn gateway_errors_give_actionable_guidance_without_echoing_input() {

@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {spawnSync} from "node:child_process";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
 
 const {prompt, context, search} = JSON.parse(fs.readFileSync(0, "utf8"));
 const input = context == null ? prompt : prompt + "\n\nWorkflow input:\n" + context;
@@ -50,44 +51,79 @@ function recordsFrom(output) {
   } catch { return []; }
 }
 
-function run(message) {
+function progress(kind, tool) {
+  if (!process.argv.includes("--progress")) return;
+  const name = typeof tool === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(tool) ? " " + tool : "";
+  process.stdout.write("@agent " + kind + name + "\n");
+}
+
+// Bound the stream before splitting it, including a child that never emits a newline.
+async function* lines(stream) {
+  let pending = "", bytes = 0;
+  for await (const chunk of stream.setEncoding("utf8")) {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 4 * 1024 * 1024) throw Error("Agent output exceeds 4 MiB");
+    const parts = (pending + chunk).split("\n");
+    pending = parts.pop();
+    yield* parts;
+  }
+  if (pending) yield pending;
+}
+
+async function run(message) {
   const command = ["run", "--format", "json", "--model", config.model, "--title", "Hackman workflow task"];
   if (session) command.push("--session",session);
-  const child = spawnSync("opencode", command, {
-    cwd: "/sandbox", input: message, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+  const child = spawn("opencode", command, {
+    cwd: "/sandbox", stdio: ["pipe", "pipe", "ignore"],
     env: {...process.env, ...(ledger && {HACKMAN_BUDGET_DIRECTORY:ledger, HACKMAN_CALL_LIMIT:String(budget)}), HOME: "/sandbox", XDG_CACHE_HOME: "/sandbox/.cache", XDG_CONFIG_HOME: "/sandbox/.config", XDG_DATA_HOME: "/sandbox/.local/share", XDG_STATE_HOME: "/sandbox/.local/state", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config)},
   });
-  let failed = child.status !== 0;
+  let failed = false;
   const text = [];
-  for (const line of (child.stdout || "").trim().split("\n").filter(Boolean)) {
-    let event;
-    try { event = JSON.parse(line); } catch { failed = true; continue; }
-    if (typeof event.sessionID === "string") session ||= event.sessionID;
-    if (event.type === "error") failed = true;
-    const part = event.part;
-    if (search && event.type === "step_start") {
-      if (text.length) draft = text.join("\n").trim() || draft;
-      text.length = 0;
+  const exited = once(child, "close");
+  child.stdin.on("error", () => { failed = true; });
+  child.stdin.end(message);
+  progress("turn");
+  async function consume() {
+    for await (const line of lines(child.stdout)) {
+      if (!line.trim()) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { failed = true; continue; }
+      if (typeof event.sessionID === "string") session ||= event.sessionID;
+      if (event.type === "error") failed = true;
+      const part = event.part;
+      if (search && event.type === "step_start") {
+        if (text.length) draft = text.join("\n").trim() || draft;
+        text.length = 0;
+      }
+      if (event.type === "text" && typeof part?.text === "string") text.push(part.text);
+      if (event.type !== "tool_use" || !part?.tool) continue;
+      if (part.state?.status === "completed") progress("tool-completed", part.tool);
+      if (part.state?.status === "error") progress("tool-failed", part.tool);
+      if (!search) continue;
+      if (part.state?.status === "error") failedTools.add(part.tool);
+      if (part.state?.status !== "completed") continue;
+      const output = part.state.output;
+      if (typeof output !== "string") continue;
+      const read = {tool:part.tool, output};
+      const bytes = Buffer.byteLength(JSON.stringify(read)) + Number(evidence.length > 0);
+      if (evidenceBytes + bytes > limit) {
+        omittedReads++;
+        continue;
+      }
+      evidence.push(read);
+      evidenceBytes += bytes;
+      for (const record of recordsFrom(output)) {
+        if (!record || typeof record.id !== "string" || !record.id) continue;
+        const ref = part.tool + "/" + record.id;
+        if (record.ref === undefined || record.ref === ref) references.add(ref);
+      }
     }
-    if (event.type === "text" && typeof part?.text === "string") text.push(part.text);
-    if (!search || event.type !== "tool_use" || !part?.tool) continue;
-    if (part.state?.status === "error") failedTools.add(part.tool);
-    if (part.state?.status !== "completed") continue;
-    const output = part.state.output;
-    if (typeof output !== "string") continue;
-    const read = {tool:part.tool, output};
-    const bytes = Buffer.byteLength(JSON.stringify(read)) + Number(evidence.length > 0);
-    if (evidenceBytes + bytes > limit) {
-      omittedReads++;
-      continue;
-    }
-    evidence.push(read);
-    evidenceBytes += bytes;
-    for (const record of recordsFrom(output)) {
-      if (!record || typeof record.id !== "string" || !record.id) continue;
-      const ref = part.tool + "/" + record.id;
-      if (record.ref === undefined || record.ref === ref) references.add(ref);
-    }
+  }
+  try {
+    const [[code]] = await Promise.all([exited, consume()]);
+    failed ||= code !== 0;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
   const reply = text.join("\n").trim();
   if (failed) {
@@ -126,12 +162,12 @@ function citationsIn(answer) {
     .flatMap(match => match[1].split(/,\s*/)).map(ref => ref.trim()).filter(ref => ref.includes("/"));
 }
 
-function investigate() {
+async function investigate() {
   let message = input + "\n\n" + instructions;
   let idleTurns = 0;
   while (true) {
     const before = used();
-    const reply = run(message);
+    const reply = await run(message);
     const verdict = reply.match(/(?:^|\n)\s*\[(resolved|unresolved)\]\s*$/i);
     const answer = (verdict ? reply.slice(0, verdict.index) : reply).trim();
     if (answer) draft = answer;
@@ -151,7 +187,7 @@ function investigate() {
 if (search) {
   let outcome;
   try {
-    outcome = investigate();
+    outcome = await investigate();
   } catch {
     outcome = {kind:"failed", code:"agent_interrupted"};
   }
@@ -170,7 +206,7 @@ if (search) {
   }
   finish(outcome, notes);
 } else {
-  const result = run(input);
+  const result = await run(input);
   if (!result || Buffer.byteLength(result) > limit) throw Error("Invalid OpenCode result size");
   process.stdout.write(JSON.stringify({result}));
 }
