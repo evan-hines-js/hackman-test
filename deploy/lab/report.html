@@ -114,8 +114,9 @@ async function fuzzStatus(){
    for(const id of open){const el=document.getElementById(id);if(el)el.open=true;}
    fuzzFingerprint=fingerprint;
   }
-  byId("fuzz-finding").hidden=!d.original;
-  if(d.original)byId("fuzz-replay").textContent="python3 harness/workflow_fuzz.py --seed "+d.seed+"\n"+JSON.stringify(d.finding?.workflow||d.original.workflow,null,2);
+  byId("fuzz-finding").hidden=!(d.original||d.generator_error);
+  if(d.generator_error)byId("fuzz-replay").textContent=d.generator_error+"\n"+d.invalid_source;
+  else if(d.original)byId("fuzz-replay").textContent="python3 harness/workflow_fuzz.py --seed "+d.seed+"\n"+JSON.stringify(d.finding?.workflow||d.original.workflow,null,2);
  }catch{byId("fuzz-state").textContent="Comparison status unavailable";}
  setTimeout(fuzzStatus,5000);
 }

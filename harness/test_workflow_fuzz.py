@@ -43,6 +43,14 @@ class WorkflowFuzzTest(unittest.TestCase):
         self.assertEqual({s["headers"]["X-Brokkr-Runner-Pool"] for s in sent}, set(fuzz.POOLS.values()))
         self.assertNotEqual(sent[0]["headers"]["Idempotency-Key"], sent[1]["headers"]["Idempotency-Key"])
 
+    def test_invalid_actions_context_never_reaches_a_runner(self):
+        doc = fuzz.workflow(7)
+        doc["jobs"]["job0"]["steps"][0]["run"] = "echo ${{ niro.activity }}"
+        with patch.object(fuzz, "call") as api:
+            with self.assertRaisesRegex(fuzz.InvalidWorkflow, "niro"):
+                fuzz.compare(doc, "invalid")
+            api.assert_not_called()
+
     def test_both_backends_must_pass(self):
         with TemporaryDirectory() as tmp:
             gates = {key: Path(tmp, key) for key in fuzz.POOLS}

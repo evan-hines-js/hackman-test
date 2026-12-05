@@ -2,8 +2,10 @@
 import argparse
 import hashlib
 import json
+import os
 import random
 import re
+import subprocess
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -66,8 +68,26 @@ def observed(run):
     return {"conclusion": run["conclusion"], "jobs": sorted(jobs, key=lambda j: (j["name"], json.dumps(j, sort_keys=True)))}
 
 
+class InvalidWorkflow(Exception):
+    """An invalid generated case is a generator defect, not a runner discrepancy."""
+
+    def __init__(self, source, diagnostic):
+        super().__init__(diagnostic)
+        self.source = source
+
+
+def checked_workflow(document):
+    # JSON flow syntax is valid YAML. Preserve the wire bytes and existing replay keys.
+    source = json.dumps(document, sort_keys=True)
+    lint = subprocess.run([os.getenv("ACTIONLINT", "actionlint"), "-shellcheck=", "-pyflakes=", "-"],
+                          input=source, text=True, capture_output=True, timeout=15)
+    if lint.returncode:
+        raise InvalidWorkflow(source, (lint.stdout or lint.stderr).strip())
+    return source
+
+
 def compare(document, attempt, progress=None):
-    body = {"workflow": json.dumps(document, sort_keys=True), "event": EVENT}
+    body = {"workflow": checked_workflow(document), "event": EVENT}
     digest = hashlib.sha256(body["workflow"].encode()).hexdigest()
     ids = {}
     for name, pool in POOLS.items():
@@ -196,7 +216,11 @@ def drive():
                 state["phase"] = "Mismatch"
             persist(state)
             time.sleep(15)
-        except (OSError, ValueError, KeyError) as exc:
+        except InvalidWorkflow as exc:
+            state.update(phase="Invalid GitHub Actions workflow", generator_error=str(exc), invalid_source=exc.source)
+            persist(state)
+            return
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             state["phase"] = "Retrying " + type(exc).__name__
             persist(state)
             time.sleep(10)
@@ -231,4 +255,4 @@ if __name__ == "__main__":
         from threading import Event
         Event().wait()
     else:
-        print(json.dumps(workflow(args.seed), indent=2))
+        print(checked_workflow(workflow(args.seed)))

@@ -78,7 +78,16 @@ def controller():
                 source = b"".join((ROOT/"harness"/f).read_bytes() for f in ("workflow_fuzz.py", "load_wave.py"))
                 obj["spec"]["template"]["metadata"].setdefault("annotations", {})["brokkr.io/fuzzer-config"] = hashlib.sha256(source).hexdigest()
                 worker["command"][-1] = "/config/workflow_fuzz.py"
-                worker.pop("env", None)
+                worker["env"] = [{"name": "ACTIONLINT", "value": "/tools/actionlint"}]
+                spec["volumes"].append({"name": "validator", "emptyDir": {}})
+                worker["volumeMounts"].append({"name": "validator", "mountPath": "/tools", "readOnly": True})
+                spec["initContainers"] = [{
+                    "name": "install-actionlint",
+                    "image": "rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667",
+                    "command": ["/bin/cp", "/usr/local/bin/actionlint", "/tools/actionlint"],
+                    "securityContext": worker["securityContext"],
+                    "volumeMounts": [{"name": "validator", "mountPath": "/tools"}],
+                }]
                 gate = next(v for v in spec["volumes"] if v["name"] == "qualification")
                 gate["projected"] = {"sources": [{"configMap": {"name": name, "optional": True,
                     "items": [{"key": "status.json", "path": backend + "/status.json"}]}}
