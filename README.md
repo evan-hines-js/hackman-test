@@ -1,54 +1,23 @@
 # Playlet
 
-Playlet is a node-local Kubernetes CRI v1 endpoint. Point kubelet at its Unix socket and select the `playlet` RuntimeClass in a Pod template. The node policy admits an image digest and its exact command and arguments. A Deployment can run OpenCode, or a Job can run a CLI and exit.
+Playlet is a Rust library for executing Niro service tasks in OpenShell sandboxes. Niro owns scheduling, workflow state, incidents and replay. Playlet admits each task against an operator-owned worker profile, runs its executable, collects the guest report and requests sandbox deletion.
 
-```text
-kubelet ── CRI v1 ──► Playlet ── CRI v1 ──► containerd ──► selected runtime handler
-                        │
-                        └── node workload policy
-```
+## Register a worker
 
-## Node setup
+Place the Pledge checkout at `../pledge` at the revision in `pledge.rev`. The host supplies the Niro engine, worker registry and authenticated tenant space.
 
-1. Build the Linux daemon with `cargo build --release --locked -p playlet-cri`. The build needs the pinned Rust toolchain and `protoc` on PATH.
-2. Register a handler named `playlet` with the node's backing runtime. The backing runtime must report the actual handler in `PodSandboxStatus`. Select the isolation implementation appropriate for the node. The kind fixture registers runc and provides ordinary Linux container isolation. A VM boundary requires a separately installed VM-backed handler.
-3. Install the binary in `/usr/local/bin/playlet-cri`, a root-managed policy in `/etc/playlet.json`, and the supplied systemd unit. Start Playlet before switching kubelet. The example policy has two entries for the pinned OpenCode image, one for the server and one for `--version`. Omitted command or args matches an empty CRI vector, which retains the image default for that field.
-4. Set kubelet's effective `containerRuntimeEndpoint` to `unix:///run/playlet/cri.sock` and restart kubelet. If kubelet has a separate image service endpoint override, point it at the same socket. Verify the node reports `playlet://0.1.0`. Configure each node eligible to run these Pods.
+1. Construct a `Playlet` with the governance configuration, profile name, timeout and OpenShell CLI path. Register it in Niro’s `Workers` for the profile’s service job types.
+2. Bind each service node’s input with `playlet::Binding::new(&node)?.input(&value)`. The guest receives `task_id` and `input` as JSON on stdin. The admitted profile selects the image, executable, arguments, environment and providers.
+3. A text workload publishes stdout as its result. A structured workload writes a report such as `{"status":"success","outputs":{"result":"done"}}`. A failure report can retain partial outputs. A BPMN gateway can route the result to a success or failure branch.
 
-```sh
-sudo install -m 0755 target/release/playlet-cri /usr/local/bin/playlet-cri
-sudo install -m 0600 examples/opencode/node.json /etc/playlet.json
-sudo install -m 0644 deploy/playlet-cri.service /etc/systemd/system/playlet-cri.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now playlet-cri
-sudo crictl --runtime-endpoint unix:///run/playlet/cri.sock version
-```
+The [document review workflow](examples/document-review.bpmn) combines a native Niro task, a Playlet conversion task and human review. Its [integration test](crates/playlet/tests/mixed_workflow.rs) shows registration, dispatch and replay.
 
-## Run OpenCode
+## Failure and recovery
 
-On a configured cluster, the example creates a RuntimeClass, a restricted namespace and a Deployment. The server listens on Pod loopback. Use a local port-forward to reach it.
+Playlet rechecks admission on every delivery. Admission denial refuses the job. Provisioning failures and malformed output after a confirmed exit return BPMN errors. When the execution outcome or deletion acknowledgement is uncertain, Playlet reports that uncertainty to Niro. Use the task ID and sandbox name in the worker log to reconcile external effects before resolving the incident.
 
-```sh
-kubectl apply -f examples/opencode/deployment.yaml
-kubectl -n playlet-demo rollout status deployment/opencode
-kubectl -n playlet-demo port-forward deployment/opencode 4096:4096
-```
+Dropping an in-flight worker future requests deletion. The sandbox also has a deadline. OpenShell owns physical cleanup after accepting deletion.
 
-In another shell, run `curl -fsS http://127.0.0.1:4096/global/health`. The demo checks the server without model credentials. For an inference session, configure the provider on the workload. Cluster users with port-forward access can reach the demo server.
+## Verification
 
-## Policy boundary
-
-The node administrator owns the sockets, handler and policy. The socket directory is private and the listener accepts only its owner. Other runtime classes pass through so kubelet can continue running system Pods. To require Playlet for a tenant, enforce `spec.runtimeClassName: playlet` through cluster admission. Apply Kubernetes Pod Security and workload admission for mounts, environment, credentials and other Pod settings. These inputs can affect what even an approved executable does.
-
-On managed Pods the gate rejects host network, IPC or PID namespaces, privileged settings, explicit devices and added capabilities. It admits each container independently, including init containers, using the backing runtime's sandbox identity. A local image ID must resolve to an approved repository digest. Exec, exec-based probes, attach and checkpoint are denied for managed containers. Logs and port-forward use normal Kubernetes interfaces.
-
-Creation-time policy applies to newly created containers. Restart Playlet to load an updated policy. The backing runtime owns running processes, image storage and cleanup. Restarting Playlet reconnects to those objects. Kubelet receives backend errors and explicit permission denials through the CRI API.
-
-## Code and verification
-
-- `crates/playlet` owns the admission rules and the `Inventory` port for sandbox, container and image identity. An additional orchestrator adapter can reuse the gate.
-- `crates/playlet-cri` serves kubelet's runtime and image services and implements the inventory port against the backing CRI socket. Its protobuf is vendored from Kubernetes cri-api v0.35.0 with the upstream license.
-- `cargo test --workspace --locked` runs policy simulations, privilege translation checks and socket recovery tests.
-- `tests/kind.sh /absolute/path/to/linux/playlet-cri` creates and removes its own single-node cluster with a private kubeconfig. Supply a Linux binary built for the Docker node's CPU. The test requires Docker, kind, kubectl, jq, curl and registry access. It checks OpenCode over HTTP, a finite Job, denied commands, daemon restart and repeated sandbox teardown.
-
-The protocol definitions and runtime selection are documented in the [upstream CRI v1 API](https://github.com/kubernetes/cri-api/blob/v0.35.0/pkg/apis/runtime/v1/api.proto) and [Kubernetes RuntimeClass guide](https://kubernetes.io/docs/concepts/containers/runtime-class/).
+Run `make check` to format-check, lint and test the workspace. The lifecycle simulations dispatch through Niro with a scripted OpenShell CLI. The mixed-workflow test exercises the native, sandboxed and human steps.
