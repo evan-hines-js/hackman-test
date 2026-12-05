@@ -4,20 +4,32 @@ Hackman runs sandboxed agent jobs on OpenShell, with workflow execution backed b
 
 ## Search workspace
 
-Open **Search** to look up a synthetic claim by ID or queue a question for an OpenShell agent. Each submission creates an independent job in the organization's search queue. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
+Open **Search** to ask an OpenShell agent a question across the organization’s published knowledge sources. Each submission creates an independent job in the organization's search queue. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
 
-API clients submit `{"question":"Which denials were overturned?"}` to `POST /api/orgs/{org}/search` with a UUID `Idempotency-Key`. Reuse the key when retrying the same request. List jobs with `GET /api/orgs/{org}/search`, optionally passing `active=true`, `limit` and the returned cursor as `before`. Fetch the result from `GET /api/orgs/{org}/runs/{id}` and its source from `GET /api/orgs/{org}/search/runs/{id}/evidence`.
+API clients submit `{"question":"Which project has a late material delivery, who needs notice, and when?"}` to `POST /api/orgs/{org}/search` with a UUID `Idempotency-Key`. Reuse the key when retrying the same request. List jobs with `GET /api/orgs/{org}/search`, optionally passing `active=true`, `limit` and the returned cursor as `before`. Fetch the result from `GET /api/orgs/{org}/runs/{id}` and its source from `GET /api/orgs/{org}/search/runs/{id}/evidence`.
+
+### Publish a knowledge catalog
+
+Register a repository connection, then open **Platform → Knowledge catalog** and publish a full commit SHA. The repository root contains `hackman.yaml`. The [Northline Construction catalog](deploy/lab/knowledge/hackman.yaml) uses three independent sources. Field operations live in PostgreSQL, a fictional CRM serves client accounts, and a document service reads signed contracts from Markdown. The shared project ID connects the stores. Their [Git skill](deploy/lab/knowledge/skills/northline/SKILL.md) explains the lookup order and the evidence to cite.
+
+In the lab, run `python3 -B harness/lab_construction.py` to install the sources and their dedicated OpenShell worker. Then run `python3 -B harness/lab_knowledge.py` to seed the private Gitea catalog and publish its main commit. Ask “Which project has both a late purchase order and an inspection needing correction? Identify the client contact, notice deadline, and supporting record IDs.”
+
+A skill group can reference a separate registered repository through `repository: {connection: <id>, commit: <sha>}`. Paths in `files` resolve at that commit. All entries in a group’s `selector` must match. Use `platform.<label>` for catalog labels, `agent.<label>` for the assigned agent, or `security.<policy>` with `enforced` or `excepted` for the admitted sandbox. An empty selector applies the group to every agent.
+
+A source with `type: agent_tool` supplies a description. An integration engineer installs the read tools in the designated search profile and allows their endpoints in OpenShell. The demo tools expose fixed reads, with the database credential held by the connector. Jobs retain their answer and the tool-source descriptions. Source records read during a live tool call can subsequently change.
+
+Snapshot sources may contain inline documents or reference a named endpoint in the organization’s `knowledge_endpoints` configuration. An endpoint is either `{"file":"/absolute/path"}` or `{"https":"https://service.example/records"}` and supplies a JSON array of records with `id`, `title` and `text`. For protected HTTPS endpoints, enter the bearer token in Platform and reference its bundle name in the source’s `secret_bundle` field. Search captures up to 48 KiB of evidence per job. Only publish sources accessible to the organization’s search users.
 
 ### Pledge soak samples
 
-Synthetic claims are available by default. To enable a soak sample, first obtain the Pledge lead's confirmation of 30 stable minutes and one takeover for that soak, plus a dedicated tenant-scoped read-only credential. On one designated lab operator host, run the importer once per five minutes during the approved soak window.
+The optional Pledge importer is separate from the Northline demo. To enable a soak sample, first obtain the Pledge lead's confirmation of 30 stable minutes and one takeover for that soak, plus a dedicated tenant-scoped read-only credential. On one designated lab operator host, run the importer once per five minutes during the approved soak window.
 
 ```sh
 python3 -B harness/pledge_soak_search.py --origin "$PLEDGE_API_ORIGIN" \
   --tenant "$PLEDGE_TENANT" --credential-file "$PLEDGE_READ_TOKEN_FILE" --lead-confirmed-stable
 ```
 
-Each invocation reserves one HTTP GET before contacting Pledge, including when a previous request failed. It publishes up to 16 attention rows to the `hackman-pledge-soak` Secret in `brokkr-lab`. The scoped claim ID, attention reason, timestamp and claim sequence are the evidence available for this sample. Configure the authorized Hackman organization's `pledge_soak` path as `/var/run/hackman/soak/<tenant>.json` and reload the server configuration. The source picker shows the sample and its capture time. Jobs retain their original sample as the importer refreshes the current one.
+Each invocation reserves one HTTP GET before contacting Pledge, including when a previous request failed. It publishes up to 16 attention rows to the `hackman-pledge-soak` Secret in `brokkr-lab`. The scoped claim ID, attention reason, timestamp and claim sequence are the evidence available for this sample. Register the authorized tenant’s mounted JSON file as a named file endpoint, then publish a catalog source referencing that endpoint. Jobs retain the sample captured at submission.
 
 ## Run with Docker
 

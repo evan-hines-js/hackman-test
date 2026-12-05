@@ -34,10 +34,10 @@ class PledgeSampleTests(unittest.TestCase):
         raw = {"attention": {"rows": [row, dict(row, sequence=9), {"claim_id": None}]},
                "integrations": ["sensitive"]}
         snapshot = soak.project(raw, "acme", "capture-time")
-        self.assertEqual(len(snapshot["claims"]), 1)
-        self.assertEqual(snapshot["claims"][0]["history"], [
-            ["2026-03-05T16:01:03Z", "judgment stale (claim sequence 7)."],
-            ["2026-03-05T16:01:03Z", "judgment stale (claim sequence 9)."]])
+        self.assertEqual(snapshot, [{"id": "acme--case.2", "title": "Operator attention",
+                                    "text": "Pledge soak sample for acme, captured capture-time.\n"
+                                    "2026-03-05T16:01:03Z judgment stale (claim sequence 7).\n"
+                                    "2026-03-05T16:01:03Z judgment stale (claim sequence 9)."}])
         with patch.object(soak, "kubectl") as kubectl:
             soak.publish("acme", snapshot)
             manifest = json.loads(kubectl.call_args.kwargs["input"])

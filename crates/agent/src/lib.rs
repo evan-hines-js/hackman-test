@@ -29,6 +29,8 @@ pub const RESULT_LIMIT: usize = 64 * 1024;
 pub struct AgentTask {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<skills::Skills>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<OutputRef>,
 }
 
@@ -60,6 +62,12 @@ impl AgentTask {
             !self.prompt.trim().is_empty() && self.prompt.len() <= RESULT_LIMIT,
             "agent prompt must contain 1 to 65536 bytes"
         );
+        if let Some(skills) = &self.skills {
+            ensure!(
+                self.prompt.len() + 2 + skills.maximum_instruction_bytes() <= RESULT_LIMIT,
+                "agent prompt and published instructions exceed 64 KiB"
+            );
+        }
         if let Some(source) = &self.context {
             ensure!(
                 !source.job.is_empty() && !source.output.is_empty(),
@@ -70,3 +78,4 @@ impl AgentTask {
     }
 }
 pub mod policy;
+pub mod skills;

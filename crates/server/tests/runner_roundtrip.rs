@@ -67,23 +67,91 @@ fn assertion(pair: &RsaKeyPair, rid: &str, url: &str) -> String {
     format!("{input}.{}", B64.encode(sig))
 }
 #[tokio::test]
+async fn knowledge_credentials_are_write_only_and_bound_to_registered_https_endpoints() {
+    let host = Host::open(true).await.unwrap();
+    let mut cfg = config();
+    cfg.organizations
+        .get_mut("octo")
+        .unwrap()
+        .knowledge_endpoints
+        .insert(
+            "manuals".into(),
+            brokkr::config::KnowledgeEndpoint::Https(
+                "https://fixture.invalid/records".parse().unwrap(),
+            ),
+        );
+    let app = api::application(cfg, &host).await.unwrap();
+    let auth = format!("Bearer {ADMIN}");
+    let base = "/api/orgs/octo/knowledge";
+    let path = format!("{base}/bundles/manuals/reader");
+    let value = json!({"token":"fixture-only-token"}).to_string();
+    assert_eq!(
+        http(&app, "PUT", &path, "Bearer other", value.clone())
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        http(
+            &app,
+            "PUT",
+            &format!("{base}/bundles/unknown/reader"),
+            &auth,
+            value.clone()
+        )
+        .await
+        .0,
+        422
+    );
+    assert_eq!(http(&app, "PUT", &path, &auth, value).await.0, 204);
+    let public = ok(&app, "GET", base, &auth, "").await;
+    assert_eq!(public["endpoints"]["manuals"], "https");
+    assert!(!public.to_string().contains("fixture-only-token"));
+    assert_eq!(http(&app, "GET", &path, &auth, "").await.0, 405);
+    assert_eq!(http(&app, "DELETE", &path, &auth, "").await.0, 204);
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn searches_queue_independently_and_keep_the_evidence_they_used() {
     let host = Host::open(true).await.unwrap();
     let sample = tempfile::NamedTempFile::new().unwrap();
     let mut cfg = config();
-    cfg.organizations.get_mut("octo").unwrap().pledge_soak = Some(sample.path().into());
-    let snapshot = json!({"label":"Offline test","captured_at":"2026-03-21T12:00:00Z","claims":[]});
-    std::fs::write(sample.path(), snapshot.to_string()).unwrap();
+    let org = cfg.organizations.get_mut("octo").unwrap();
+    org.knowledge_endpoints.insert(
+        "fixture".into(),
+        brokkr::config::KnowledgeEndpoint::File(sample.path().into()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conn = org.git_connections.get_mut("forge").unwrap();
+    conn.repository = Some("octo/skills".into());
+    conn.origin = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let fixture=Router::new().route("/api/v1/repos/octo/skills/raw/hackman.yaml",axum::routing::get(||async{
+        "sources:\n  offline:\n    type: connection\n    endpoint: fixture\n  guide:\n    type: documents\n    records: []"
+    }));
+    let forge = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let snapshot = json!({"sources":{"offline":[{"id":"D1","title":"Procedure","text":"Synthetic evidence"}],"guide":[]}});
+    std::fs::write(sample.path(), snapshot["sources"]["offline"].to_string()).unwrap();
     let app = api::application(cfg, &host).await.unwrap();
     let auth = format!("Bearer {ADMIN}");
+    ok(
+        &app,
+        "PUT",
+        "/api/orgs/octo/knowledge",
+        &auth,
+        json!({"repository":{"connection":"forge","commit":"a".repeat(40)}}).to_string(),
+    )
+    .await;
+    forge.abort();
     let submit = |question: &'static str, key: &'static str| {
         let req = Request::post("/api/orgs/octo/search")
             .header("authorization", &auth)
             .header("content-type", "application/json")
             .header("idempotency-key", key)
-            .body(Body::from(
-                json!({"question":question,"source":"pledge_soak"}).to_string(),
-            ))
+            .body(Body::from(json!({"question":question}).to_string()))
             .unwrap();
         let app = app.clone();
         async move {
@@ -104,6 +172,7 @@ async fn searches_queue_independently_and_keep_the_evidence_they_used() {
     assert_ne!(one, two);
     assert_eq!(one, submit("First?", key).await);
     std::fs::write(sample.path(), "{}").unwrap();
+    assert_eq!(one, submit("First?", key).await);
     for id in [&one, &two] {
         let path = format!("/api/orgs/octo/search/runs/{id}/evidence");
         assert_eq!(ok(&app, "GET", &path, &auth, "").await, snapshot);

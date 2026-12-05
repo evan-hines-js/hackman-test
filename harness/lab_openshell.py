@@ -24,17 +24,21 @@ def environment(values):
     return [{"name": key, "value": value} for key, value in values.items()]
 
 
-def initialize_profile(tenant, secret, policy, model):
+def initialize_profile(tenant, secret, policy, model, name):
     raw = kubectl("get", "secret", secret, "-o", r"jsonpath={.data.identity\.json}", capture_output=True).stdout
     agent = json.loads(base64.b64decode(raw))["client"]
     path = "/sandbox-policies"
     current = tenant.call(path)
     registry = current["governance"]
     if agent in registry["agents"]:
+        labels = registry["agents"][agent]["labels"]
+        if "name" not in labels:
+            labels["name"] = name
+            tenant.call(path, "PUT", current)
         return
     policy.setdefault("network_policies", {})["review_model"] = model["network_policy"]
     registry["agents"][agent] = {
-        "labels": {"env": "lab"},
+        "labels": {"env": "lab", "name": name},
         "sandbox": {"policy": policy, "approval_mode": "manual", "environment": model["environment"]},
     }
     if current["revision"] is None:
@@ -72,7 +76,7 @@ def install():
         cache = yaml.safe_load((config/"image-cache.yaml").read_text())
         cache["metadata"]["name"] += suffix
         apply(cache)
-        initialize_profile(tenant, secret, yaml.safe_load((config/"ci.yaml").read_text()), yaml.safe_load((config/"review-model.yaml").read_text()))
+        initialize_profile(tenant, secret, yaml.safe_load((config/"ci.yaml").read_text()), yaml.safe_load((config/"review-model.yaml").read_text()), name)
         install_runner(name, secret, cache["metadata"]["name"], config)
     for name in names:
         kubectl("rollout", "status", "deploy/" + name, "--timeout=15m")

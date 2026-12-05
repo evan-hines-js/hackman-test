@@ -10,6 +10,7 @@ mod connections;
 mod events;
 pub mod host;
 mod keycloak;
+mod knowledge;
 mod login;
 pub mod logs;
 pub mod message;

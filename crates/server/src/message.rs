@@ -223,7 +223,12 @@ pub fn build(
             brokkr_agent::AgentInvocation::MissingContext
         } else {
             brokkr_agent::AgentInvocation::Ready(brokkr_agent::AgentInput {
-                prompt: task.prompt.clone(),
+                prompt: match (&task.skills, &assignment.admission) {
+                    (Some(skills), Some(admission)) => {
+                        format!("{}\n\n{}", skills.instructions(admission), task.prompt)
+                    }
+                    _ => task.prompt.clone(),
+                },
                 context: context.cloned(),
             })
         });

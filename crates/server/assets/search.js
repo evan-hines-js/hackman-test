@@ -1,40 +1,24 @@
 "use strict";
 
 async function searchPage() {
-  titled("Search claims");
+  titled("Search the knowledge base");
   const main = byId("content");
   const prefix = operatorApi("/search");
   const {sources}=await (await request(prefix+"/sources")).json();
   const jobId=query.get("run");
-  let source=query.get("source") || "synthetic";
-  const dataPath=jobId
-    ? prefix+"/runs/"+encodeURIComponent(jobId)+"/evidence"
-    : prefix+"/claims?"+new URLSearchParams({source});
-  const snapshot=await (await request(dataPath)).json();
-  if(jobId) source=snapshot.captured_at ? "pledge_soak" : "synthetic";
-  const claims=snapshot.claims;
-  if(!jobId && sources.length>1){
-    const choose=el("select");choose.setAttribute("aria-label","Data source");
-    for(const value of sources) choose.add(new Option(value==="synthetic"?"Synthetic claims":"Pledge soak",value));
-    choose.value=source;choose.onchange=()=>location.assign(orgPage("/search",{source:choose.value}));
-    byId("page-actions").append(choose);
-  }
+  const archived=query.get("archive")==="true";
+  const snapshot=jobId ? await (await request(prefix+"/runs/"+encodeURIComponent(jobId)+"/evidence")).json() : null;
   const canAsk = role !== "viewer";
   const form = el("form", undefined, "claim-search");
-  const label = el("label", canAsk ? "Question or claim lookup" : "Claim ID");
+  const label = el("label", "Your question");
   const input = el("input");
   input.type = "search"; input.required = true; input.maxLength = 512;
-  input.placeholder = canAsk ? "Ask a question, or enter a claim ID" : "Enter a claim ID";
+  input.placeholder = "Ask about your knowledge sources";
   label.append(input);
-  const submit = el("button", canAsk ? "Queue search" : "Open claim", "primary");
+  const submit = el("button", "Queue search", "primary");
   submit.type = "submit";
   const controls = el("div", undefined, "claim-controls");
   controls.append(label, submit); form.append(controls);
-  const examples = el("div", undefined, "claim-examples");
-  for (const question of source==="synthetic" ? ["Which denials were overturned?", "Which claims are waiting on a provider?"] : ["Which claims need attention?", "Which claim has been waiting longest?"]) {
-    if (canAsk) examples.append(button(question, () => {input.value=question; form.requestSubmit();}));
-  }
-  form.append(examples);
   const answer = el("section", undefined, "sheet claim-answer");
   answer.hidden = true;
   const results = el("section", undefined, "claim-records");
@@ -43,23 +27,31 @@ async function searchPage() {
   submitted.setAttribute("role","status");
   form.append(submitted);
   if(jobId) {
-    main.append(link("← Search queue",orgPage("/search", sources.includes(source) ? {source} : {})),answer,results);
+    main.append(link("← Search queue",orgPage("/search")),answer,results);
   } else {
-    main.append(form,historyPanel,results);
+    if(canAsk && sources.length && !archived) main.append(form);
+    main.append(historyPanel,results);
   }
   const activeOnly=query.get("active")==="true";
   const before=query.get("before");
-  const queueParams={source};
+  const queueParams=archived?{archive:"true"}:{};
   if(activeOnly) queueParams.active="true";
   const filters=el("nav",undefined,"section-links");
   filters.setAttribute("aria-label","Search job filter");
-  const all=link("All searches",orgPage("/search",{source}));
-  const active=link("Queued and running",orgPage("/search",{source,active:"true"}));
-  (activeOnly?active:all).setAttribute("aria-current","page");
-  filters.append(all,active);
-  const jobList=el("ul"), pages=el("nav",undefined,"actions"), historyStatus=el("p");
+  const all=link("All searches",orgPage("/search"));
+  const active=link("Queued and running",orgPage("/search",{active:"true"}));
+  const archive=link("Earlier searches",orgPage("/search",{archive:"true"}));
+  (archived?archive:activeOnly?active:all).setAttribute("aria-current","page");
+  filters.append(all,active,archive);
+  const table=el("table",undefined,"queue-table");
+  table.setAttribute("aria-label","Search jobs");
+  const headings=table.createTHead().insertRow();
+  for(const title of ["Question","Status","Submitted"]) {
+    const column=el("th",title);column.scope="col";headings.append(column);
+  }
+  const jobList=table.createTBody(), pages=el("nav",undefined,"actions"), historyStatus=el("p");
   historyStatus.setAttribute("role","status");
-  historyPanel.append(el("h2","Search queue"),filters,jobList,historyStatus,pages);
+  historyPanel.append(el("h2","Search queue"),filters,table,historyStatus,pages);
   let loading=false, dirty=false, lastPage;
   async function refreshHistory(){
     dirty=true;
@@ -70,16 +62,23 @@ async function searchPage() {
         dirty=false;
         const params=new URLSearchParams({limit:"20",active:String(activeOnly)});
         if(before) params.set("before",before);
-        const data=await (await request(prefix+"?"+params)).json();
+        const data=await (await request(prefix+(archived?"/archive":"")+"?"+params)).json();
         const serialized=JSON.stringify(data);
         historyStatus.textContent=data.runs.length ? "" : activeOnly ? "No searches are queued or running." : "No searches on this page.";
         if(serialized===lastPage) continue;
         const rows=data.runs.map(run=>{
-          const row=el("li"), when=new Date(run.submitted_ms), time=el("time",date.format(when));
+          const row=el("tr"), when=new Date(run.submitted_ms), time=el("time",date.format(when));
           time.dateTime=when.toISOString();
-          row.append(link(run.workflow,orgPage("/search",{run:run.id})),badge(run.conclusion||run.status),time);
+          const identity=row.insertCell();
+          const question=link(run.workflow,orgPage("/search",{run:run.id}));
+          const shortId="Job "+run.id.slice(0,8);
+          question.setAttribute("aria-label",run.workflow+" · "+shortId);
+          identity.append(question,el("small",shortId,"job-id"));
+          row.insertCell().append(badge(run.conclusion||run.status));
+          row.insertCell().append(time);
           return row;
         });
+        table.hidden=!rows.length;
         jobList.replaceChildren(...rows);
         pages.replaceChildren();
         if(before) pages.append(link("Newest searches",orgPage("/search",queueParams)));
@@ -89,42 +88,48 @@ async function searchPage() {
     }catch(err){historyStatus.textContent=err.message;}
     finally{loading=false;}
   }
-  const currency = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2});
-  const records = new Map(claims.map(c=>[c.id,c]));
+  const records=new Map();
   function inspect(id) {
-    const entry = document.getElementById("claim-"+id);
-    if (!entry) return;
-    entry.open = true; entry.scrollIntoView({block:"center"}); entry.querySelector("summary").focus();
+    const entry=records.get(id);
+    if(entry){entry.open=true;entry.querySelector("summary").focus();entry.scrollIntoView({block:"center"});}
   }
-  function record(c) {
-    const box=el("details",undefined,"claim-record");
-    box.id="claim-"+c.id;
-    const summary=el("summary");
-    summary.append(el("code",c.id),el("strong",c.service),el("span",c.provider||""),badge(c.status));
-    const body=el("div",undefined,"claim-evidence");
-    const amounts=[c.member,c.billed==null?null:"Billed "+currency.format(c.billed),c.paid==null?null:"Paid "+currency.format(c.paid)].filter(Boolean);
-    if(amounts.length) body.append(el("p",amounts.join(" · ")));
-    const history=el("ol");
-    for(const [date,note] of c.history) {
-      const item=el("li"); item.append(el("time",date),document.createTextNode(note));history.append(item);
+  if(snapshot) {
+    if(Object.keys(snapshot.tool_sources || {}).length) {
+      results.append(el("h2","Live data sources"));
+      for(const [source,description] of Object.entries(snapshot.tool_sources)) {
+        results.append(el("h3",source),el("p",description));
+      }
     }
-    body.append(history);box.append(summary,body);
-    return box;
+    if(!snapshot.sources || Object.keys(snapshot.sources).length) results.append(el("h2","Evidence"));
+    const evidence=snapshot.sources || {[snapshot.label || "Earlier search"]:snapshot.claims.map(c=>({
+      id:c.id,title:c.service,text:JSON.stringify(c,null,2)
+    }))};
+    for(const [source,docs] of Object.entries(evidence)) {
+      results.append(el("h3",source));
+      for(const doc of docs){
+        const ref=snapshot.sources ? source+"/"+doc.id : doc.id;
+        const entry=el("details",undefined,"knowledge-record");
+        entry.id="record-"+ref;
+        entry.append(el("summary",ref+" · "+doc.title),el("p",doc.text));
+        records.set(ref,entry);
+        results.append(entry);
+      }
+    }
+  } else if(!archived) {
+    results.append(el("h2","Connected sources"));
+    if(sources.length) {
+      const list=el("ul",undefined,"source-tags");
+      for(const source of sources) list.append(el("li",source));
+      results.append(list);
+    } else results.append(el("p","Your platform team can publish a Git catalog to enable search."));
   }
-  const count=el("h2"), catalog=el("div",undefined,"claim-catalog");
-  const provenance=el("p",undefined,"muted");
-  results.append(count,provenance,catalog);
-  catalog.replaceChildren(...claims.map(record));
-  provenance.textContent=snapshot.captured_at ? snapshot.label+" · Captured "+snapshot.captured_at : "";
-  const kind=snapshot.captured_at ? "soak" : "synthetic";
-  count.textContent=claims.length+" "+kind+" "+(claims.length===1 ? "claim" : "claims");
   function citedText(text) {
     const out=el("div",undefined,"claim-narrative");
     const ids=[...records.keys()].sort((a,b)=>b.length-a.length).map(id=>id.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
     const citations=new RegExp("(?<![A-Za-z0-9_-])("+ids.join("|")+")(?![A-Za-z0-9_-])","g");
     for(const part of ids.length ? text.split(citations) : [text]) {
       if (records.has(part)) {
-        const ref=link(part,"#claim-"+part);
+        const ref=link(part,"#record-"+part);
         ref.onclick=e=>{e.preventDefault();inspect(part);};
         out.append(ref);
       } else out.append(document.createTextNode(part));
@@ -146,7 +151,7 @@ async function searchPage() {
         await new Promise(resolve=>setTimeout(resolve,3500)); continue;
       }
       const job=run.jobs.find(j=>j.agent && j.name==="search");
-      if(!job) throw Error("This run is not a claims search.");
+      if(!job) throw Error("This job has no search task.");
       title.textContent=run.workflow;
       document.title=run.workflow+" · Hackman";
       if(run.conclusion) {
@@ -165,15 +170,12 @@ async function searchPage() {
     event.preventDefault();
     const question=input.value.trim();
     if(!question) return;
-    const exact=claims.find(c=>c.id.toLowerCase()===question.toLowerCase());
-    if(exact) {submitted.replaceChildren();inspect(exact.id);return;}
-    if(!canAsk) {submitted.textContent="No claim has that ID in this source.";return;}
     if(submit.disabled) return;
     submit.disabled=true;
     if (pendingQuestion!==question || !pendingKey) {pendingQuestion=question;pendingKey=crypto.randomUUID();}
     submitted.textContent="Submitting search…";
     try{
-      const data=await (await request(prefix,jsonPost({question,source},{"Idempotency-Key":pendingKey}))).json();
+      const data=await (await request(prefix,jsonPost({question},{"Idempotency-Key":pendingKey}))).json();
       pendingKey=null;
       submitted.replaceChildren(document.createTextNode("Search queued. "),link("Open job",orgPage("/search",{run:data.run_id})));
       if(input.value.trim()===question) input.value="";

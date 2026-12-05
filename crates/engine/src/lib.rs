@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod artifacts;
 pub mod history;
+pub mod knowledge;
 pub mod process;
 pub mod provenance;
 pub mod queue;

@@ -60,11 +60,11 @@ def project(payload, tenant, captured):
         sequence = row["sequence"]
         if type(sequence) is not int or not 0 <= sequence < 2**64:
             raise ValueError("Missing claim fact sequence")
-        claim = claims.setdefault(ident, {"id": ident, "service": "Operator attention",
-                                         "status": "Needs attention", "history": []})
-        claim["history"].append([since, f"{reason.replace('_', ' ')} (claim sequence {sequence})."])
-    return {"label": f"Pledge soak · {tenant} · attention sample", "captured_at": captured,
-            "claims": list(claims.values())}
+        facts = claims.setdefault(ident, [])
+        facts.append(f"{since} {reason.replace('_', ' ')} (claim sequence {sequence}).")
+    return [{"id": ident, "title": "Operator attention", "text": "\n".join(
+        [f"Pledge soak sample for {tenant}, captured {captured}.", *facts])}
+            for ident, facts in claims.items()]
 
 
 def reserve(state, now):

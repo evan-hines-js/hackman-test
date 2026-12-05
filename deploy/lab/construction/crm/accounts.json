@@ -1,0 +1,5 @@
+[
+  {"id":"CRM-203","project_id":"PRJ-014","client":"Alder Civic Trust","notice_contact":"Mara Ellis","role":"Owner's representative","channel":"mara.ellis@alder.example"},
+  {"id":"CRM-246","project_id":"PRJ-027","client":"Harbor Water Board","notice_contact":"Theo Lin","role":"Capital programs officer","channel":"theo.lin@harbor.example"},
+  {"id":"CRM-271","project_id":"PRJ-038","client":"Mesa Learning District","notice_contact":"Imani Cole","role":"Facilities director","channel":"imani.cole@mesa.example"}
+]

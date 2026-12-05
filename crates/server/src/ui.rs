@@ -44,6 +44,7 @@ pub fn router() -> Router<App> {
         .route("/", get(workspace))
         .route("/search", get(workspace))
         .route("/profiles", get(workspace))
+        .route("/knowledge", get(workspace))
         .route(
             "/assets/search.js",
             get(|| async { asset("text/javascript", include_str!("../assets/search.js")) }),

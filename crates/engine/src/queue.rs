@@ -297,6 +297,8 @@ pub enum State {
     Delivery(crate::workspace::DeliveryWorkspace),
     #[keyed(u64, most = 1)]
     Governance(String),
+    #[keyed(u64, most = 1)]
+    Knowledge(String),
 }
 
 #[query(Queue, reply = View)]
@@ -308,6 +310,7 @@ pub struct Inspect {
 
 #[derive(Serialize, Deserialize)]
 pub enum Selection {
+    Knowledge,
     Governance,
     Stores,
     Connections,
@@ -331,6 +334,7 @@ pub enum Selection {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum View {
+    Knowledge(Option<String>),
     Governance(Option<String>),
     Stores(crate::workspace::Stores),
     Connections(BTreeMap<String, Option<String>>),
@@ -352,6 +356,7 @@ pub enum View {
 impl Queried<Inspect> for Queue {
     fn read(items: &Items<State>, query: &Inspect) -> View {
         match &query.selection {
+            Selection::Knowledge => View::Knowledge(items.get(State::KNOWLEDGE, &0).cloned()),
             Selection::Governance => View::Governance(items.get(State::GOVERNANCE, &0).cloned()),
             Selection::Stores => {
                 View::Stores(items.get(State::STORES, &0).cloned().unwrap_or_default())

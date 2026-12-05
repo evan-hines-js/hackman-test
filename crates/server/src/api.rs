@@ -156,6 +156,7 @@ pub fn router(state: App) -> Router {
         .merge(crate::webhook::router())
         .merge(crate::reviews::router())
         .merge(crate::search::router())
+        .merge(crate::knowledge::router())
         .merge(crate::workspace::router())
         .layer(DefaultBodyLimit::max(4 << 20))
         .merge(crate::artifacts::router())
@@ -273,19 +274,32 @@ pub(crate) async fn dispatch_agent(
     key: &str,
     title: &str,
     job: &str,
-    prompt: &str,
+    agent: Value,
     event: &Value,
 ) -> Result<String> {
-    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":{"prompt":prompt},"timeout-minutes":10}}});
+    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":agent,"timeout-minutes":10}}});
     dispatch(
         s,
         org,
         key,
         workflow.to_string(),
         event,
-        Some(brokkr_agent::POOL.into()),
+        Some(
+            s.config
+                .organizations
+                .get(org)
+                .and_then(|cfg| cfg.search_runner_pool.clone().filter(|_| job == "search"))
+                .unwrap_or_else(|| brokkr_agent::POOL.into()),
+        ),
     )
     .await
+}
+
+pub(crate) fn dispatch_id(org: &str, key: &str) -> Result<String> {
+    let digest = brando_crypto::sha256(format!("{org}/{key}").as_bytes());
+    Ok(Uuid::from_slice(&digest[..16])
+        .map_err(unavailable)?
+        .to_string())
 }
 
 pub async fn dispatch(
@@ -296,10 +310,7 @@ pub async fn dispatch(
     event: &Value,
     pool: Option<String>,
 ) -> Result<String> {
-    let digest = brando_crypto::sha256(format!("{org}/{key}").as_bytes());
-    let id = Uuid::from_slice(&digest[..16])
-        .map_err(unavailable)?
-        .to_string();
+    let id = dispatch_id(org, key)?;
     let mut plan = prepare(s, org, &workflow, event).await?;
     let has_agent = plan.jobs.iter().any(|job| job.agent);
     plan.pool = pool

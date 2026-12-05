@@ -21,16 +21,24 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Organization {
-    pub pledge_soak: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub knowledge_endpoints: BTreeMap<String, KnowledgeEndpoint>,
     #[serde(default)]
     pub runner_pool_routes: BTreeMap<String, String>,
     pub default_runner_pool: Option<String>,
+    pub search_runner_pool: Option<String>,
     pub github_id: Option<u64>,
     pub admin_token: String,
     #[serde(default)]
     pub repositories: BTreeMap<String, Workspace>,
     #[serde(default)]
     pub git_connections: BTreeMap<String, Connection>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeEndpoint {
+    File(std::path::PathBuf),
+    Https(url::Url),
 }
 #[derive(Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,6 +133,33 @@ impl Config {
                         && !cfg.runner_pool_routes.contains_key(target),
                     "pool routes must point directly to a pool with the same execution backend"
                 );
+            }
+            if let Some(pool) = &cfg.search_runner_pool {
+                ensure!(
+                    pool.starts_with("openshell-") && brokkr_engine::knowledge::valid_id(pool),
+                    "search needs an OpenShell worker pool"
+                );
+            }
+            for (id, endpoint) in &cfg.knowledge_endpoints {
+                ensure!(
+                    brokkr_engine::knowledge::valid_id(id),
+                    "invalid knowledge endpoint name"
+                );
+                match endpoint {
+                    KnowledgeEndpoint::File(path) => ensure!(
+                        path.is_absolute(),
+                        "use an absolute knowledge snapshot path"
+                    ),
+                    KnowledgeEndpoint::Https(url) => ensure!(
+                        url.scheme() == "https"
+                            && url.host_str().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.fragment().is_none()
+                            && url.query().is_none(),
+                        "configure a credential-free HTTPS knowledge endpoint"
+                    ),
+                }
             }
             for conn in cfg.git_connections.values() {
                 conn.validate()?;

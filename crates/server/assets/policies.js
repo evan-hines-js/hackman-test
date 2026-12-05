@@ -82,7 +82,7 @@ async function policiesPage(areaName="security") {
         if(!id && Object.hasOwn(g.agents,key)) throw Error("This agent already has a profile.");
         g.agents={...g.agents,[key]:read()};
         await write(g);
-      },!id);
+      },true);
     } else {
       const {additional,...managed}=profile;
       documentEditor(form,"Platform-managed profile YAML",managed,true);
@@ -160,7 +160,24 @@ async function policiesPage(areaName="security") {
     if (areaName==="platform") {
       const agents=panel("OpenShell agents");
       if(!Object.keys(g.agents).length) agents.append(el("p","Register an enrolled OpenShell agent to configure its sandbox."));
-      for(const [id,a] of Object.entries(g.agents)) agentForm(detail(agents,id),id,a);
+      const profiles=Object.entries(g.agents).sort(([id,a],[other,b])=>
+        (a.labels?.name || a.labels?.role || id).localeCompare(b.labels?.name || b.labels?.role || other,undefined,{numeric:true}));
+      for(const [id,profile] of profiles) {
+        const labels=profile.labels || {};
+        const entry=detail(agents,"");
+        entry.className="profile-entry";
+        const summary=entry.querySelector("summary"), identity=el("span",undefined,"profile-identity");
+        const title=labels.name || labels.role || "OpenShell agent";
+        identity.append(el("strong",title),el("code",id.slice(0,8)));
+        const tags=el("span",undefined,"profile-tags");
+        for(const [key,value] of Object.entries(labels)) {
+          if(key==="name" || (key==="role" && !labels.name)) continue;
+          tags.append(el("span",key+"="+value));
+        }
+        summary.append(identity,tags);
+        entry.append(el("p","Enrolled ID · "+id,"enrolled-id"));
+        agentForm(entry,id,profile);
+      }
       if(admin) agentForm(detail(agents,"Register agent profile"),"",{labels:{},sandbox:{policy:defaultPolicy},additional:{}});
       return;
     }
@@ -172,4 +189,71 @@ async function policiesPage(areaName="security") {
     refreshExceptions();
   }
   render();
+}
+
+async function knowledgePage() {
+  titled("Knowledge catalog");
+  const main=byId("content"), path=operatorApi("/knowledge");
+  const [{catalog,endpoints,revision},forge,yaml]=await Promise.all([
+    request(path).then(r=>r.json()),request(operatorApi("/connections")).then(r=>r.json()),
+    import("/assets/js-yaml-4.3.2.mjs")
+  ]);
+  const admin=["owner","admin"].includes(role);
+  const section=el("section",undefined,"sheet");
+  section.append(el("h2","Published catalog"));
+  if(catalog.publication){
+    const {connection,commit}=catalog.publication;
+    const repo=forge.connections.find(r=>r.id===connection);
+    section.append(el("p",(repo?.repository || connection)+" · "+commit));
+    section.append(el("h3","Sources"),el("p",Object.keys(catalog.sources).join(", ") || "None"));
+    section.append(el("h3","Skill groups"));
+    for(const [name,group] of Object.entries(catalog.skills.groups)){
+      const details=el("details");
+      const selector=Object.entries(group.selector).map(([key,value])=>key+"="+value).join(", ") || "All agents";
+      details.append(el("summary",name+" · "+selector));
+      for(const [file,body] of Object.entries(group.files)) details.append(el("h4",file),el("pre",body));
+      section.append(details);
+    }
+    const manifest=el("details");manifest.append(el("summary","Published sources and platform labels"),
+      el("pre",yaml.dump({labels:catalog.skills.platform,sources:catalog.sources},{lineWidth:-1})));
+    section.append(manifest);
+  } else section.append(el("p","No catalog has been published."));
+  main.append(section);
+  if(!admin) return;
+  const form=el("form",undefined,"editor sheet");
+  form.append(el("h2","Publish from Git"));
+  const repo=field(form,"Repository",el("select"));
+  for(const c of forge.connections.filter(c=>c.repository)) repo.add(new Option(c.repository,c.id));
+  if(catalog.publication) repo.value=catalog.publication.connection;
+  const commit=field(form,"Commit SHA",input("commit"),"Hackman reads hackman.yaml and the Markdown files selected by its skill groups.");
+  commit.required=true;commit.pattern="[0-9a-fA-F]{40}";commit.value=catalog.publication?.commit || "";
+  const publish=el("button","Publish revision","primary"), feedback=el("p");
+  feedback.setAttribute("role","status");publish.disabled=!repo.options.length;
+  form.append(publish,feedback);
+  form.onsubmit=async event=>{
+    event.preventDefault();publish.disabled=true;
+    try{
+      await request(path,{...jsonPost({revision,repository:{connection:repo.value,commit:commit.value.trim()}}),method:"PUT"});
+      location.reload();
+    }catch(e){feedback.textContent=e.message;publish.disabled=false;}
+  };
+  main.append(form);
+  const secrets=el("form",undefined,"editor sheet");
+  secrets.append(el("h2","Endpoint credentials"));
+  const choices=Object.keys(endpoints).filter(k=>endpoints[k]==="https");
+  if(!choices.length) {secrets.append(el("p","No HTTPS endpoints configured for this workspace."));main.append(secrets);return;}
+  const target=field(secrets,"Endpoint",el("select"));
+  for(const key of choices) target.add(new Option(key,key));
+  const name=field(secrets,"Secret bundle name",input("bundle"));name.required=true;
+  const token=field(secrets,"Bearer token",input("token","password"));token.required=true;token.autocomplete="new-password";
+  const save=el("button","Save credential","primary"),status=el("p");status.setAttribute("role","status");
+  secrets.append(save,status);main.append(secrets);
+  secrets.onsubmit=async event=>{
+    event.preventDefault();save.disabled=true;
+    try {
+      await request(path+"/bundles/"+encodeURIComponent(target.value)+"/"+encodeURIComponent(name.value.trim()),
+        {...jsonPost({token:token.value}),method:"PUT"});
+      token.value="";status.textContent="Credential saved.";
+    }catch(e){status.textContent=e.message;}finally{save.disabled=false;}
+  };
 }

@@ -32,6 +32,10 @@ pub struct Stores {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Update {
+    Knowledge {
+        previous: Option<String>,
+        document: String,
+    },
     Governance {
         previous: Option<String>,
         document: String,
@@ -71,6 +75,14 @@ fn store_in_use(items: &Items<State>, id: &str, now: i64) -> bool {
 impl Update {
     pub fn decide(&self, items: &Items<State>, now: i64) -> Result<(Then<Queue>, Reply)> {
         let reply = match self {
+            Self::Knowledge { previous, document } => {
+                serde_json::from_str::<crate::knowledge::Catalog>(document)?.validate()?;
+                ensure!(
+                    items.get(State::KNOWLEDGE, &0) == previous.as_ref(),
+                    "knowledge base changed; reload before saving"
+                );
+                Reply::Done
+            }
             Self::Governance {
                 previous, document, ..
             } => {
@@ -133,6 +145,7 @@ impl Update {
     }
     pub fn fold(&self, items: &mut Folding<'_, State>) {
         match self {
+            Self::Knowledge { document, .. } => items.set(State::KNOWLEDGE, &0, document.clone()),
             Self::Governance { document, .. } => items.set(State::GOVERNANCE, &0, document.clone()),
             Self::Store { id, sealed } => {
                 let mut r = items.get(State::STORES, &0).cloned().unwrap_or_default();

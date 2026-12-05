@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: northline-access, namespace: brokkr-lab}
+data:
+  pg_hba.conf: |
+    local all all trust
+    host northline northline_reader 127.0.0.1/32 scram-sha-256
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: northline-data, namespace: brokkr-lab}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: pledge-local
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: northline, namespace: brokkr-lab}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: northline}}
+  template:
+    metadata: {labels: {app: northline}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          args: ["-c","listen_addresses=127.0.0.1","-c","hba_file=/etc/northline/pg_hba.conf"]
+          env:
+            - {name: POSTGRES_DB, value: northline}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: northline-db, key: owner}}}
+            - {name: NORTHLINE_READER_PASSWORD, valueFrom: {secretKeyRef: {name: northline-db, key: reader}}}
+          readinessProbe: {exec: {command: [pg_isready, -U, postgres, -d, northline]}, periodSeconds: 5}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: auth, mountPath: /etc/northline, readOnly: true}
+            - {name: seed, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+        - name: tools
+          image: 10.0.0.206:5443/brokkr/northline@sha256:e75043fcf51d4bcf484a3bb0ffd53e6012c23ad133c4e9d3cdcf919cc89e3bfb
+          command: [/usr/local/bin/northline]
+          securityContext: {runAsUser: 65532, runAsNonRoot: true, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          env:
+            - {name: PGHOST, value: 127.0.0.1}
+            - {name: PGDATABASE, value: northline}
+            - {name: PGUSER, value: northline_reader}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: northline-db, key: reader}}}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 5}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: northline-data}}
+        - {name: auth, configMap: {name: northline-access}}
+        - {name: seed, configMap: {name: northline-seed}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: northline, namespace: brokkr-lab}
+spec:
+  selector: {app: northline}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: northline, namespace: brokkr-lab}
+spec:
+  podSelector: {matchLabels: {app: northline}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: northline-search}}}]
+      ports: [{port: 8080, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: northline-search-inference, namespace: brokkr-lab}
+spec:
+  podSelector: {matchLabels: {app: review-model}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: northline-search}}}]
+      ports: [{port: 11434, protocol: TCP}]

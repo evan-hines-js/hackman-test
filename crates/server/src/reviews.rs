@@ -215,7 +215,7 @@ async fn draft(
         ),
         &format!("Review {} #{n}", repo.name),
         "review",
-        &prompt,
+        json!({"prompt":prompt}),
         &event,
     )
     .await?;
