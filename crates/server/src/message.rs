@@ -243,6 +243,9 @@ pub fn build(
                     _ => task.prompt.clone(),
                 },
                 context: context.cloned(),
+                search_has_live_sources: event["search_evidence"]["tool_sources"]
+                    .as_object()
+                    .map(|sources| !sources.is_empty()),
                 snapshot_refs: snapshot_refs(&event["search_evidence"]["sources"]),
             })
         });

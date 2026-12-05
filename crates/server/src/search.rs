@@ -119,7 +119,7 @@ async fn ask(
     let records = serde_json::to_string(&snapshot).map_err(unavailable)?;
     let digest = brando_crypto::sha256_hex(records.as_bytes());
     let prompt = format!(
-        "Choose the sources needed for this question. Cite the records that support your findings as [source/id]. If the evidence is missing or conflicting, say what you are unsure about and why. Keep the answer under 150 words.\n\nEvidence:\n{records}\n\nQuestion: {question}"
+        "Choose the sources needed for this question. Cite the records that support your findings as [source/id]. Investigate missing or conflicting evidence using the available tool budget. Explain any remaining gaps and how they affect the answer. Keep the answer under 150 words.\n\nEvidence:\n{records}\n\nQuestion: {question}"
     );
     let task = json!({"prompt":prompt,"skills":catalog.skills});
     let event = json!({"repo":repository(&org),"name":"workflow_dispatch","ref":"refs/heads/knowledge-search","sha":&digest[..40],"search_evidence":snapshot,"publication":catalog.publication});

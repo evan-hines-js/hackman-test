@@ -49,6 +49,8 @@ pub struct AgentInput {
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshot_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_has_live_sources: Option<bool>,
 }
 
 /// Explicitly represents failure to resolve a required predecessor output.

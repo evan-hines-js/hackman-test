@@ -12,6 +12,11 @@ from lab_keycloak import stored
 
 
 CASES = {
+    "superintendent": (
+        "Which superintendent has the most 'problems' occur in their department?",
+        {"field_projects": "PRJ-014", "field_inspections": "IN-082", "field_purchase_orders": "PO-441"},
+        [r"Dana Bell"],
+    ),
     "contact": (
         "Who is the designated notice contact for project PRJ-027?",
         {"crm_contacts": "CRM-246"},
@@ -73,6 +78,10 @@ def evaluate(case, run_id):
         raise ValueError(job.get("issues") or job.get("log") or run["conclusion"])
     outputs = job["outputs"]
     answer = outputs["result"]
+    if case == "unknown":
+        used = outputs.get("tool_calls_used")
+        if used is None or used != outputs.get("tool_call_limit"):
+            raise ValueError("The inconclusive search finished before spending its tool-call budget")
     reads = json.loads(outputs.get("source_reads", "[]"))
     observed = {f"{read['tool']}/{row['id']}" for read in reads for row in records(read["output"])}
     citations = {ref.strip() for group in re.findall(r"\[([^\]]+)\]", answer) for ref in group.split(", ")}

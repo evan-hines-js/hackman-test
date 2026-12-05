@@ -41,6 +41,15 @@ impl Workload {
 
 fn agent_result(response: Value) -> Result<Value> {
     let mut outputs = json!({});
+    if let Some(budget) = response.get("tool_budget") {
+        let used = budget["used"].as_u64().context("missing tool call count")?;
+        let limit = budget["limit"]
+            .as_u64()
+            .context("missing tool call limit")?;
+        ensure!(used <= limit && limit <= 64, "invalid search tool budget");
+        outputs["tool_calls_used"] = json!(used.to_string());
+        outputs["tool_call_limit"] = json!(limit.to_string());
+    }
     if let Some(reads) = response.get("evidence") {
         let encoded = serde_json::to_string(reads)?;
         ensure!(
@@ -77,6 +86,12 @@ fn agent_result(response: Value) -> Result<Value> {
             }
             "evidence_too_large" => {
                 "The tool results exceeded the 64 KiB evidence limit. Narrow the query or configure the source tool to return smaller pages."
+            }
+            "search_stalled" => {
+                "Search stopped with unused tool calls. Inspect the saved draft and reads, then check tool discovery and the model’s tool-calling behavior before retrying."
+            }
+            "invalid_search_budget" => {
+                "Set HACKMAN_SEARCH_TOOL_BUDGET in the search profile to an integer from 0 through 64."
             }
             "agent_interrupted" => {
                 "OpenCode stopped before completing the investigation. Check the model endpoint and tool availability. Saved work is shown below when available."

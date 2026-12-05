@@ -76,6 +76,7 @@ function updateElapsed() {
 }
 function searchArtifacts(outputs, parent) {
   if (!outputs) return;
+  if (outputs.tool_call_limit !== undefined) parent.append(el("p", "Tool calls used: " + outputs.tool_calls_used + " of " + outputs.tool_call_limit + "."));
   const notes = JSON.parse(outputs.limitations || "[]");
   if (notes.length) {
     const list = el("ul");

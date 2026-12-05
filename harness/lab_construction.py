@@ -12,7 +12,7 @@ from lab_load import apply
 from lab_openshell import initialize_profile, install_runner
 from lab_run import NAMESPACE, kubectl
 
-SEARCH_ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:eada460adf1b19b5ad79142efe4d21af08bf0f9d2eb45fa25ca07805413ea0de"
+SEARCH_ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:2a1ba4858a4ab2747187fc7b790944626402200abe5e1927d8c479e928c37de1"
 POOL = "openshell-northline"
 WORKER = "northline-search"
 FIXTURE = MANIFESTS / "construction"
