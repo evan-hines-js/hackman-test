@@ -1,9 +1,0 @@
-# Protocol-negative: no run is dispatched (the driver curls the listener endpoint
-# directly). Present for corpus-shape consistency.
-name: unauthenticated-wire
-on: push
-jobs:
-  noop:
-    runs-on: self-hosted
-    steps:
-      - run: "true"
