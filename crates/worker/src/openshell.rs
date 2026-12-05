@@ -42,7 +42,16 @@ impl Workload {
                     !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
                     "invalid agent result size"
                 );
-                Ok(json!({"result":"Succeeded","outputs":{"result": text},"records":[]}))
+                let mut outputs = json!({"result":text});
+                if let Some(reads) = response.get("evidence") {
+                    let encoded = serde_json::to_string(reads)?;
+                    ensure!(
+                        reads.is_array() && encoded.len() <= brokkr_agent::RESULT_LIMIT,
+                        "invalid evidence output"
+                    );
+                    outputs["source_reads"] = json!(encoded);
+                }
+                Ok(json!({"result":"Succeeded","outputs":outputs,"records":[]}))
             }
         }
     }
@@ -56,6 +65,21 @@ impl std::fmt::Display for StageError {
     }
 }
 impl std::error::Error for StageError {}
+
+fn provisioning_error(diagnostic: &str) -> StageError {
+    let message = if diagnostic.contains("spec.environment")
+        && diagnostic.contains("newline or carriage return")
+    {
+        "OpenShell rejected a multiline environment variable. In Platform → Agent profiles, put each environment value on one line, save the profile, and queue the search again."
+    } else if diagnostic.contains("Invalid cross-device") {
+        "OpenShell could not prepare the guest disk. Ask platform ops to mount the guest disk and image cache on the same filesystem, then retry."
+    } else if diagnostic.contains("No space left on device") {
+        "The OpenShell worker ran out of storage. Ask platform ops to free space or expand its disk, then retry."
+    } else {
+        "OpenShell could not create the VM. Give platform ops the reference below to locate the sandbox name in the worker log and inspect its gateway events."
+    };
+    StageError(message)
+}
 
 impl OpenShell {
     fn cli(&self) -> Command {
@@ -97,18 +121,16 @@ impl OpenShell {
         let created = create
             .output()
             .await
-            .context(StageError("Could not start the OpenShell client."))?;
+            .context(StageError("The worker could not start the OpenShell client. Ask platform ops to check the OpenShell binary in the worker image."))?;
         if !created.status.success() {
             let diagnostic = String::from_utf8_lossy(&created.stderr);
-            eprintln!("{diagnostic}");
-            let message = if diagnostic.contains("Invalid cross-device") {
-                "OpenShell could not prepare the guest disk. The disk and image cache must share a filesystem."
-            } else if diagnostic.contains("No space left on device") {
-                "OpenShell could not provision the sandbox because disk space was exhausted."
-            } else {
-                "OpenShell could not provision the sandbox."
-            };
-            return Err(StageError(message).into());
+            eprintln!(
+                "OpenShell create failed [HM-{}] sandbox={} status={}",
+                job["jobId"].as_str().unwrap_or("unknown"),
+                cleanup.0,
+                created.status
+            );
+            return Err(provisioning_error(&diagnostic).into());
         }
         log.write(match &workload {
             Workload::Agent(_) => "Sandbox ready. Starting OpenCode with the configured model.",
@@ -130,14 +152,23 @@ impl OpenShell {
             "--stdin",
         ]);
         let result = exchange(exec, &input).await.context(StageError(
-            "The sandbox command failed to return its result.",
+            "The sandbox did not return a result. Ask platform ops to check the guest command and its exit status in the worker log.",
         ));
         cleanup
             .remove()
             .await
-            .context(StageError("OpenShell could not remove the sandbox."))?;
-        let result = workload.complete(result?).context(StageError(
-            "The sandbox returned an invalid workload result.",
+            .context(StageError("OpenShell could not remove the sandbox. Ask platform ops to check the gateway and confirm the VM was reaped."))?;
+        let response = result?;
+        if matches!(workload, Workload::Agent(_))
+            && response["error"] == "insufficient_source_evidence"
+        {
+            return Err(StageError(
+                "The agent returned unsupported citations. Check the source tools and the search skill, then queue the question again.",
+            )
+            .into());
+        }
+        let result = workload.complete(response).context(StageError(
+            "The sandbox returned an invalid result. Ask platform ops to check the guest image against the worker result format.",
         ))?;
         log.write("Sandbox finished and was removed.");
         Ok(result)
@@ -279,4 +310,28 @@ async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
     )?;
     ensure!(child.wait().await?.success(), "OpenShell workload failed");
     serde_json::from_slice(&bytes).context("invalid sandbox response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_errors_give_actionable_guidance_without_echoing_input() {
+        let message = provisioning_error(
+            "spec.environment\n │ contains newline or carriage return characters: private-value",
+        )
+        .0;
+        assert!(message.contains("Agent profiles") && !message.contains("private-value"));
+        assert!(
+            provisioning_error("No space left on device")
+                .0
+                .contains("storage")
+        );
+        assert!(
+            provisioning_error("unrecognized private-value")
+                .0
+                .contains("reference")
+        );
+    }
 }

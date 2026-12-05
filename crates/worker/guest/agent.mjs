@@ -15,17 +15,86 @@ const config = {
     models: {[model]: {name: model}}}},
   share: "disabled",
 };
-const child = spawnSync("opencode", ["run", "--title", "Hackman workflow task", "--format", "json", "--model", "brokkr/"+model], {
-  cwd: "/sandbox", input, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
-  env: {...process.env, HOME: "/sandbox", XDG_CACHE_HOME: "/sandbox/.cache", XDG_CONFIG_HOME: "/sandbox/.config", XDG_DATA_HOME: "/sandbox/.local/share", XDG_STATE_HOME: "/sandbox/.local/state", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config)},
-});
-if (child.status !== 0) throw Error("OpenCode failed to complete the task");
-const text = [];
-for (const line of child.stdout.trim().split("\n")) {
-  const event = JSON.parse(line);
-  if (event.type === "error") throw Error("OpenCode reported an inference or tool error");
-  if (event.type === "text" && typeof event.part?.text === "string") text.push(event.part.text);
+const grounded = process.env.HACKMAN_EVIDENCE_FORMAT === "records-v1";
+const reads = new Map();
+const references = new Set();
+const instructions = "Choose the sources needed for the question. Each record returned by a tool has a ref. Return a JSON object with a findings array. Each finding has text and refs, an array of exact ref strings supporting that finding. If the evidence is insufficient, omit unsupported findings. An empty findings array is valid.";
+
+// MCP text content may be delivered as text or as serialized MCP content blocks.
+function recordsFrom(output) {
+  try {
+    const parsed = JSON.parse(output);
+    if (Array.isArray(parsed.records)) return parsed.records;
+    return Array.isArray(parsed) ? parsed.flatMap(block =>
+      block?.type === "text" && typeof block.text === "string" ? recordsFrom(block.text) : []) : [];
+  } catch { return []; }
 }
-const result = text.join("\n").trim();
+
+let session;
+function run(message) {
+  const command = ["run", "--format", "json", "--model", "brokkr/"+model];
+  if (session) command.push("--session", session);
+  else command.push("--title", "Hackman workflow task");
+  const child = spawnSync("opencode", command, {
+    cwd: "/sandbox", input: message, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    env: {...process.env, HOME: "/sandbox", XDG_CACHE_HOME: "/sandbox/.cache", XDG_CONFIG_HOME: "/sandbox/.config", XDG_DATA_HOME: "/sandbox/.local/share", XDG_STATE_HOME: "/sandbox/.local/state", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config)},
+  });
+  if (child.status !== 0) throw Error("OpenCode failed to complete the task");
+  const text = [];
+  for (const line of child.stdout.trim().split("\n")) {
+    const event = JSON.parse(line);
+    if (event.type === "error") throw Error("OpenCode reported an inference or tool error");
+    session ||= event.sessionID;
+    const part = event.part;
+    if (grounded && event.type === "step_start") text.length = 0;
+    if (event.type === "text" && typeof part?.text === "string") text.push(part.text);
+    if (!grounded || event.type !== "tool_use" || part?.state?.status !== "completed") continue;
+    const output = part.state.output;
+    if (typeof output !== "string") continue;
+    for (const record of recordsFrom(output)) {
+      if (!record || typeof record.id !== "string" || !record.id) continue;
+      const ref = part.tool + "/" + record.id;
+      if (record.ref === undefined || record.ref === ref) references.add(ref);
+    }
+    reads.set(part.callID || part.id, {tool:part.tool, output});
+  }
+  return text.join("\n").trim();
+}
+function formatAnswer(raw) {
+  const answer = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,""));
+  if (!Array.isArray(answer?.findings)) throw Error("Expected a findings array.");
+  const lines = answer.findings.map(finding => {
+    if (typeof finding?.text !== "string" || !finding.text.trim() || !Array.isArray(finding.refs) || !finding.refs.length) {
+      throw Error("Each finding requires text and supporting refs.");
+    }
+    for (const ref of finding.refs) {
+      if (!references.has(ref)) throw Error("This ref was not returned by a tool: " + String(ref).slice(0,200));
+    }
+    return finding.text.trim() + " [" + [...new Set(finding.refs)].join(", ") + "]";
+  });
+  return lines.join("\n\n") || "The available evidence was insufficient to support a finding.";
+}
+let result = run(grounded ? input + "\n\nAnswer format:\n" + instructions : input);
+if (grounded) {
+  for (let attempt=0; ; attempt++) {
+    try {
+      result = formatAnswer(result);
+      break;
+    } catch (error) {
+      if (attempt >= 2 || !session) {
+        process.stdout.write(JSON.stringify({error:"insufficient_source_evidence"}));
+        process.exit(0);
+      }
+      result = run(instructions + "\nThe previous answer could not be published. " + error.message +
+        "\nExisting refs: " + [...references.keys()].join(", ") + ". Consult additional sources if needed.");
+    }
+  }
+}
 if (!result || Buffer.byteLength(result) > 65536) throw Error("Invalid OpenCode result size");
-process.stdout.write(JSON.stringify({result}));
+const response = {result};
+const evidence = [...reads.values()];
+if (grounded) {
+  if (Buffer.byteLength(JSON.stringify(evidence)) > 65536) throw Error("Source evidence exceeds the job output limit");
+  response.evidence=evidence;
+}
+process.stdout.write(JSON.stringify(response));

@@ -14,7 +14,7 @@ from lab_run import NAMESPACE, kubectl
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
-LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:fff4ad312d93ab1a225777a43a5620a4ef1d59bd9f36c84953eeb950b5aac535"
+LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:4493e9465c8569aa07aede074a77beea65cb1a10ae45f4b901bcb439ed220e72"
 ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:8cbf4b518055cd330c7de4439b62cb823bbb6abb6aa89a06f7c317d148950a0c"
 GUEST = "/usr/local/share/brokkr/agent-rootfs.tar.gz"
 ENDPOINT = "http://127.0.0.1:17670"
@@ -83,7 +83,7 @@ def install():
     set_workspace_default()
 
 
-def install_runner(name, secret, cache_name, config):
+def install_runner(name, secret, cache_name, config, *, archive=ARCHIVE):
     meta = {"name": name, "namespace": NAMESPACE}
     labels = {"app": name}
     security = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
@@ -107,7 +107,7 @@ exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --d
     staging = {"name": "staging", "mountPath": "/staging"}
     gateway["volumeMounts"].append(staging)
     listener["volumeMounts"].extend([staging, {"name": "rootfs", "mountPath": "/usr/local/share/brokkr", "readOnly": True}])
-    extract = {"name": "install-rootfs", "image": ARCHIVE, "securityContext": security,
+    extract = {"name": "install-rootfs", "image": archive, "securityContext": security,
                "command": ["cp", GUEST, "/out/agent-rootfs.tar.gz"],
                "volumeMounts": [{"name": "rootfs", "mountPath": "/out"}]}
     # Kubernetes shuts down restartable init containers after the listener has drained.

@@ -55,10 +55,13 @@ pub fn bad(msg: &str) -> Error {
     Error(StatusCode::UNPROCESSABLE_ENTITY, msg.into())
 }
 pub fn unavailable(e: impl std::fmt::Display) -> Error {
-    tracing::error!(error=%e,"control plane unavailable");
+    let reference = format!("HM-{}", Uuid::new_v4());
+    tracing::error!(%reference, error=%e, "control plane unavailable");
     Error(
         StatusCode::SERVICE_UNAVAILABLE,
-        "control plane unavailable".into(),
+        format!(
+            "Hackman could not complete this request. Retry in a moment. If it persists, give platform ops reference {reference}."
+        ),
     )
 }
 pub fn bearer<'a>(h: &'a HeaderMap, prefix: &str) -> Result<&'a str> {

@@ -198,7 +198,7 @@ impl Executor {
                         }
                         brokkr_agent::AgentInvocation::MissingContext => {
                             return Err(openshell::StageError(
-                                "The required upstream output is missing.",
+                                "The required upstream output is missing. Check the predecessor job and its output name before retrying.",
                             )
                             .into());
                         }
@@ -241,7 +241,7 @@ async fn work(listener: &mut Listener, guest: &Executor, msg: Value) -> Result<(
             resolve_actions(&http, plan, token, &job)
                 .await
                 .context(openshell::StageError(
-                    "The worker could not resolve the workflow actions.",
+                    "The worker could not resolve the workflow actions. Check the action references and the worker’s access to their repositories.",
                 ))?;
         guest.run(&job, actions, &log).await
     };
@@ -261,11 +261,13 @@ async fn work(listener: &mut Listener, guest: &Executor, msg: Value) -> Result<(
     let result = match outcome {
         Ok(result) => result,
         Err(error) => {
-            eprintln!("job execution failed: {error:#}");
+            let reference = format!("HM-{}", string(&job, "jobId")?);
+            eprintln!("job execution failed [{reference}]: {error:#}");
             let message = error
                 .downcast_ref::<openshell::StageError>()
                 .map(|e| e.0)
-                .unwrap_or("Worker execution failed before a result was returned.");
+                .unwrap_or("The worker stopped before returning a result. Give platform ops the reference below to find the underlying error in the worker log.");
+            let message = format!("{message} Ops reference: {reference}");
             json!({"result":"Failed","issues":[{"type":"error","message":message}]})
         }
     };

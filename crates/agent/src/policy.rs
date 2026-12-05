@@ -135,6 +135,16 @@ impl Sandbox {
                 <= 1,
             "choose one sandbox source"
         );
+        for (name, value) in &self.environment {
+            ensure!(
+                !name.contains(['\n', '\r', '\0']),
+                "OpenShell environment variable names must be single-line text"
+            );
+            ensure!(
+                !value.contains(['\n', '\r', '\0']),
+                "OpenShell environment variable {name} must be single-line text. Use compact JSON for configuration."
+            );
+        }
         if let Some(image) = &self.image {
             ensure!(
                 image
@@ -305,6 +315,22 @@ mod tests {
         assert!(g.admit("unknown", 0).is_err());
         g.agents.get_mut("a").unwrap().sandbox.policy["network_policies"] = json!({"forge":{}});
         assert!(g.admit("a", 0).is_err());
+    }
+
+    #[test]
+    fn environment_validation_names_the_key_without_disclosing_the_value() {
+        let mut g = config();
+        for suffix in ["\n", "\r", "\0"] {
+            g.agents
+                .get_mut("a")
+                .unwrap()
+                .sandbox
+                .environment
+                .insert("CONFIG".into(), format!("private{suffix}"));
+            let message = g.validate().unwrap_err().to_string();
+            assert!(message.contains("CONFIG") && !message.contains("private"));
+            assert!(g.admit("a", 0).is_err());
+        }
     }
 
     #[test]

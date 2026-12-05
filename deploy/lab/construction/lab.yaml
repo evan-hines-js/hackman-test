@@ -40,7 +40,7 @@ spec:
             - {name: auth, mountPath: /etc/northline, readOnly: true}
             - {name: seed, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
         - name: tools
-          image: 10.0.0.206:5443/brokkr/northline@sha256:e75043fcf51d4bcf484a3bb0ffd53e6012c23ad133c4e9d3cdcf919cc89e3bfb
+          image: 10.0.0.206:5443/brokkr/northline@sha256:4e3a693c46829d2a8b8cc04a8c8462a2d31b0d7742b023dcc532db00cb80b7da
           command: [/usr/local/bin/northline]
           securityContext: {runAsUser: 65532, runAsNonRoot: true, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           env:

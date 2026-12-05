@@ -158,7 +158,37 @@ async function searchPage() {
         const result=job.outputs?.result;
         if(run.conclusion==="success" && result) {
           status.replaceWith(citedText(result));
-        } else status.textContent=job.issues?.find(i=>i.message)?.message || job.log?.trim().split("\n").at(-1) || "Search ended: "+run.conclusion;
+          if(job.outputs.source_reads) {
+            const reads=JSON.parse(job.outputs.source_reads);
+            const section=el("section",undefined,"sheet");
+            section.append(el("h2","Records read by the agent"));
+            for(const read of reads) {
+              const entry=el("details");
+              entry.append(el("summary",read.tool),el("pre",read.output));
+              section.append(entry);
+            }
+            results.prepend(section);
+          } else if(Object.keys(snapshot.tool_sources || {}).length) {
+            answer.append(el("p","This earlier answer has no saved source reads. Its citations are unverified."));
+          }
+        } else {
+          const issue = job.issues?.find(i => i.message)?.message;
+          if (run.conclusion === "cancelled" || run.conclusion === "canceled") {
+            status.textContent = "Search cancelled. Queue the question again to start a new search.";
+          } else if (run.conclusion === "timed_out") {
+            const limit = job.timeout_ms ? " of " + Math.round(job.timeout_ms / 60000) + " minutes" : "";
+            status.textContent = "Search reached its time limit" + limit +
+              ". Open Run details to see the last completed stage. Give platform ops run " + id +
+              " to check the worker and model latency.";
+          } else if (issue && issue !== "OpenShell could not provision the sandbox.") {
+            status.textContent = issue;
+          } else {
+            const reason = issue || "The search ended without a recorded result.";
+            const worker = job.runner ? " on worker " + job.runner : "";
+            status.textContent = reason + " Give platform ops run " + id +
+              " and the Run details link so they can check the logs" + worker + ".";
+          }
+        }
         return;
       }
       status.textContent=job.log?.trim().split("\n").at(-1) || "Waiting for an OpenShell worker.";

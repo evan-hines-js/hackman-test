@@ -75,7 +75,7 @@ func files(name, project string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var out []string
+	out := []map[string]string{}
 	for _, path := range paths {
 		if project != "" && filepath.Base(path) != project+".md" {
 			continue
@@ -84,9 +84,15 @@ func files(name, project string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		out = append(out, string(data))
+		title, _, _ := strings.Cut(string(data), "\n")
+		words := strings.Fields(strings.TrimPrefix(title, "# "))
+		if len(words) == 0 {
+			return "", fmt.Errorf("document lacks an identifier")
+		}
+		out = append(out, map[string]string{"id": words[0], "project_id": strings.TrimSuffix(filepath.Base(path), ".md"), "text": string(data)})
 	}
-	return strings.Join(out, "\n"), nil
+	data, err := json.Marshal(out)
+	return string(data), err
 }
 
 func list() []tool {
@@ -130,6 +136,31 @@ func call(ctx context.Context, name string, args map[string]string) (string, err
 	}
 	return "", fmt.Errorf("unknown tool")
 }
+
+// The connector supplies its native record ID and the reference the search client sees.
+func envelope(toolName, data string) (string, error) {
+	var records []map[string]any
+	if err := json.Unmarshal([]byte(data), &records); err != nil {
+		return "", err
+	}
+	prefix := "field"
+	switch os.Getenv("NORTHLINE_SOURCE") {
+	case "crm":
+		prefix = "crm"
+	case "documents":
+		prefix = "docs"
+	}
+	for _, record := range records {
+		id, ok := record["id"].(string)
+		if !ok || id == "" {
+			return "", fmt.Errorf("record lacks an identifier")
+		}
+		record["ref"] = prefix + "_" + toolName + "/" + id
+	}
+	body, err := json.Marshal(map[string]any{"records": records})
+	return string(body), err
+}
+
 func serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		w.Header().Set("Allow", "POST")
@@ -161,6 +192,9 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		text, err := call(ctx, req.Params.Name, req.Params.Arguments)
+		if err == nil {
+			text, err = envelope(req.Params.Name, text)
+		}
 		if err != nil {
 			text = err.Error()
 		}

@@ -80,6 +80,7 @@ async fn update(
     previous: Option<String>,
     mut doc: Revision,
 ) -> Result<Json<Revision>> {
+    doc.governance.validate().map_err(|e| bad(&e.to_string()))?;
     doc.revision = Some(Uuid::new_v4().to_string());
     let document = serde_json::to_string(&doc).map_err(unavailable)?;
     if document.len() > 256 * 1024 {
