@@ -216,9 +216,10 @@ async function init() {
   byId("account").textContent = account.login;
   for (const g of groups) byId("org").add(new Option(g, g, false, g === org));
   byId("org").onchange = () => location.assign("/switch/" + encodeURIComponent(byId("org").value));
-  const page = location.pathname.split("/")[1] || "search";
+  const page = location.pathname.split("/")[1] || "agents";
   const manages = ["owner","admin","maintainer"].includes(role);
   const areas = [
+    {home:"agents", pages:[["agents","Agents"]]},
     {home:"search", pages:[["search","Knowledge base"],["reviews","Pull requests"]]},
     {home:"knowledge", pages:[["knowledge","Knowledge catalog"],["profiles","Agent profiles"],["repositories","Connections"],["runners","Workers"],["runs","Run history"]]},
     {home:"policies", pages:[["policies","Sandbox policies"]]}
@@ -227,7 +228,7 @@ async function init() {
   for (const entry of areas) {
     const nav = byId("personas").querySelector('[data-home="'+entry.home+'"]');
     nav.href = orgPage("/"+entry.home);
-    nav.hidden = entry.home !== "search" && !manages;
+    nav.hidden = !["agents","search"].includes(entry.home) && !manages;
     if (entry === area) nav.setAttribute("aria-current","location");
   }
   if (area && area.pages.length > 1 && (area.home === "search" || manages)) {
@@ -238,6 +239,7 @@ async function init() {
     }
   }
   byId("message").textContent="";
+  if (page==="agents") return agentsPage();
   if (page==="search") return searchPage();
   if (page==="knowledge") return knowledgePage();
   if (page==="profiles") return policiesPage("platform");

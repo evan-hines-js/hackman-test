@@ -1,10 +1,16 @@
 # Hackman
 
-Hackman queues questions for sandboxed agents and runs them on OpenShell, backed by Niro and Brando. The demo searches project records, client contacts, and signed contracts for Northline Construction, a fictional contractor. Platform publishes skills from Git and configures source access. Security manages sandbox policy and exceptions. The earlier Gitea review and Actions runner work is preserved on `archive/brokkr-gha`.
+Hackman runs and supervises sandboxed agents on OpenShell. Niro coordinates the stages of each assignment and Brando stores their state. Knowledge search and pull request review are example applications of the same runtime.
+
+## Agent workspace
+
+Open **Agents** to see the organization's individual agent jobs. Select a stage to see its instructions, prerequisites, assigned worker, activity, and output. The worker streams inference turns and tool completions or failures into the activity log. The **Running** filter shows jobs with a worker lease. **Queued** jobs are ready for pickup and **Waiting on a stage** jobs still have dependencies. Each selection has its own URL and updates while you are viewing it.
+
+Owners and admins can choose **New assignment** to start one agent or arrange multiple named stages. Each stage receives the previous agent's result. A matching worker with an admitted sandbox profile must be online to execute the work. Cancelling an assignment cancels its whole workflow. Existing workflows with parallel jobs and ordinary steps also appear when they contain an agent.
 
 ## Search workspace
 
-Open **Search** to ask an OpenShell agent a question across the organization’s published knowledge sources. Each submission creates an independent job in the organization's search queue with a 30-minute execution limit. The Northline lab has four search workers and four shared model inference slots. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
+Open **Examples → Knowledge base** to ask an OpenShell agent a question across the organization’s published knowledge sources. Each submission creates an independent job in the organization's search queue with a 30-minute execution limit. The Northline lab has four search workers and four shared model inference slots. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
 
 Failed searches show the last stage in **Run details**. If the issue includes an `HM-…` worker reference, give it to ops. Ops can search the runner log for that exact string and use the sandbox name to inspect gateway events. For an HTTP service error, look up the reference in the Hackman server log. OpenShell profile validation identifies invalid environment keys without returning their values.
 

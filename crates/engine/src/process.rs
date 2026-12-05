@@ -226,6 +226,7 @@ impl CompiledWorkflow {
             jobs.push(PreparedJob {
                 agent: spec.agent.is_some(),
                 header: JobHeader {
+                    name: (spec.name != spec.key).then_some(spec.name),
                     key: spec.key,
                     needs: spec.needs,
                     id_token: spec.id_token,

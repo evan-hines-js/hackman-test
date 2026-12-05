@@ -1,0 +1,266 @@
+.agent-workspace main {
+  width: min(1360px, 94%);
+}
+.agent-workspace .page-head {
+  align-items: center;
+}
+.agent-workspace #page-actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.agent-workspace #message:empty {
+  display: none;
+}
+.agent-desk {
+  display: grid;
+  grid-template-columns: minmax(230px, 30%) minmax(0, 1fr);
+  border: 1px solid #c8d4ce;
+  border-radius: 12px;
+  overflow: hidden;
+  background: white;
+  min-height: 55vh;
+}
+.agent-rail {
+  background: #eff4f0;
+  border-right: 1px solid #c8d4ce;
+  min-width: 0;
+}
+.agent-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+.agent-rail .agent-toolbar {
+  padding: 1rem;
+  border-bottom: 1px solid #cfdbd3;
+}
+.agent-toolbar h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+.agent-toolbar select {
+  font-size: 0.84rem;
+  max-width: 100%;
+}
+.agent-list a {
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid #d8e2da;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 1rem;
+  text-decoration: none;
+  color: #213d39;
+}
+.agent-list a[aria-current],
+.agent-list a:hover {
+  background: #deebe2;
+  border-left-color: #28775a;
+}
+.agent-list h3 {
+  margin: 0;
+  padding: 1rem 1rem 0.25rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.agent-list time {
+  display: block;
+  padding: 0 1rem 0.7rem;
+  font-size: 0.78rem;
+  color: #526660;
+}
+.agent-list a {
+  padding: 0.65rem 1rem 0.65rem 1.4rem;
+  overflow-wrap: anywhere;
+}
+.agent-paging {
+  display: flex;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  font-size: 0.85rem;
+}
+.agent-detail {
+  padding: clamp(16px, 3vw, 40px);
+  min-width: 0;
+}
+.agent-focus h2 {
+  font-size: clamp(24px, 3vw, 38px);
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+  margin: 1rem 0 0.4rem;
+  overflow-wrap: anywhere;
+}
+.agent-stage-title {
+  margin: 0;
+  color: #49615b;
+}
+.agent-meta,
+.agent-stages {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+.agent-meta {
+  font-size: 0.82rem;
+  color: #546b62;
+}
+.agent-meta a {
+  margin-left: auto;
+}
+.agent-desk .status {
+  font-size: 0.76rem;
+  padding: 0.2rem 0.55rem;
+  background: #edf2ee;
+  border-radius: 20px;
+  display: inline-block;
+  text-transform: capitalize;
+}
+.agent-desk [data-state="running"] {
+  color: #125c8a;
+  background: #e1f0fc;
+}
+.agent-desk [data-state="waiting"],
+.agent-desk [data-state="queued"] {
+  color: #7c571d;
+  background: #fcf1d3;
+}
+.agent-desk [data-state="failure"],
+.agent-desk [data-state="timed_out"] {
+  color: #8b352e;
+  background: #feeae5;
+}
+.agent-stages a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid #c5d3c9;
+  border-radius: 6px;
+  padding: 0.4rem 0.65rem;
+  text-decoration: none;
+}
+.agent-stages a[aria-current] {
+  border-color: #39715b;
+  background: #edf7f0;
+}
+.agent-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  margin: 1.4rem 0;
+  border-block: 1px solid #d4dfd7;
+  padding: 1rem 0;
+}
+.agent-facts dt {
+  font-size: 0.75rem;
+  color: #52665a;
+}
+.agent-facts dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+}
+.agent-inspector h3 {
+  font-size: 1.03rem;
+  margin: 1.3rem 0 0.65rem;
+}
+.agent-activity {
+  padding: 0 0 0 1.3rem;
+  border-left: 2px solid #bad1c5;
+  margin: 1rem 0.4rem;
+  list-style: disc;
+}
+.agent-activity li {
+  padding: 0.35rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-activity li::marker {
+  color: #57937e;
+}
+.agent-issue {
+  color: #a14533;
+}
+.agent-output {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.agent-empty {
+  padding: 1rem;
+  color: #52665a;
+}
+.agent-dialog {
+  width: min(620px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 1.5rem;
+  color: #213c35;
+  border: 1px solid #afc3b8;
+  border-radius: 12px;
+}
+.agent-dialog::backdrop {
+  background: #15292480;
+}
+.agent-form {
+  display: grid;
+  gap: 1rem;
+}
+.agent-form label {
+  display: grid;
+  gap: 0.35rem;
+}
+.agent-form input,
+.agent-form textarea {
+  width: 100%;
+  font: inherit;
+  padding: 0.65rem;
+  border: 1px solid #9eb3a8;
+  border-radius: 5px;
+}
+.agent-form p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.stage-editor {
+  display: grid;
+  gap: 0.8rem;
+}
+.stage-editor fieldset {
+  display: grid;
+  gap: 0.6rem;
+  border: 1px solid #cad9d0;
+  padding: 1rem;
+  border-radius: 6px;
+}
+.stage-editor button {
+  justify-self: end;
+}
+@media (max-width: 760px) {
+  .agent-desk {
+    grid-template-columns: 1fr;
+  }
+  .agent-rail {
+    border-right: 0;
+    border-bottom: 1px solid #c8d4ce;
+  }
+  .agent-list {
+    max-height: 270px;
+    overflow: auto;
+  }
+  .agent-workspace .page-head {
+    flex-wrap: wrap;
+  }
+  .agent-workspace #page-actions {
+    margin-bottom: 1rem;
+  }
+  .agent-meta a {
+    margin-left: 0;
+  }
+}

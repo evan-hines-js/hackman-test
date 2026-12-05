@@ -310,6 +310,7 @@ pub struct Inspect {
 
 #[derive(Serialize, Deserialize)]
 pub enum Selection {
+    Agents(crate::agents::List),
     Knowledge,
     Governance,
     Stores,
@@ -334,6 +335,7 @@ pub enum Selection {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum View {
+    Agents(Vec<crate::agents::Session>),
     Knowledge(Option<String>),
     Governance(Option<String>),
     Stores(crate::workspace::Stores),
@@ -356,6 +358,7 @@ pub enum View {
 impl Queried<Inspect> for Queue {
     fn read(items: &Items<State>, query: &Inspect) -> View {
         match &query.selection {
+            Selection::Agents(list) => View::Agents(crate::agents::page(items, list)),
             Selection::Knowledge => View::Knowledge(items.get(State::KNOWLEDGE, &0).cloned()),
             Selection::Governance => View::Governance(items.get(State::GOVERNANCE, &0).cloned()),
             Selection::Stores => {
@@ -1103,6 +1106,8 @@ fn pickup(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobHeader {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub needs: Vec<usize>,
     pub id_token: bool,
     pub source: StoredPayload,

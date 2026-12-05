@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agents;
 pub mod artifacts;
 pub mod history;
 pub mod knowledge;

@@ -13,6 +13,7 @@ check:
 	go test deploy/lab/construction/main.go deploy/lab/construction/main_test.go
 	node --check crates/server/assets/policies.js
 	node --check crates/server/assets/search.js
+	node --check crates/server/assets/agents.js
 	python3 -B harness/conformance.py --list > /dev/null
 	python3 -B -m unittest discover -s harness
 	node --check crates/server/assets/brokkr.js

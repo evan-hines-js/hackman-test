@@ -440,3 +440,118 @@ async fn keycloak_grants_follow_the_issuer_and_subject_and_require_same_origin_w
         401
     );
 }
+
+#[tokio::test]
+async fn workspace_tracks_agent_leases_and_delivers_the_previous_stage_result() {
+    use brokkr_engine::{
+        queue::{Credential, Outcome, Reply},
+        workspace::Update as WorkspaceUpdate,
+    };
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    signed_in(&host, "octo", Role::Admin, SESSION).await;
+    let cookie = format!("brokkr_session={SESSION}");
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("idempotency-key", "49a9a1da-733d-4487-9c88-010ce2e606d9"),
+    ];
+    let base = "/api/orgs/octo/agents";
+    let plan = json!({"title":"Prepare a handover","stages":[{"name":"Collect records","instruction":"Collect the project records."},{"name":"Summarize","instruction":"Summarize the supplied records."}]});
+    let api = async |method: &str, path: &str, body: Value| -> Value {
+        let (status, _, raw) = call(&app, method, path, &headers, body).await;
+        assert_eq!(status, 200, "{method} {path}: {raw}");
+        serde_json::from_str(&raw).unwrap()
+    };
+    let created = api("POST", base, plan.clone()).await;
+    assert_eq!(api("POST", base, plan.clone()).await, created);
+    let id = created["run_id"].as_str().unwrap();
+    let first = api("GET", &format!("{base}?limit=1"), Value::Null).await;
+    let second = api(
+        "GET",
+        &format!("{base}?limit=1&before={}", first["next"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_ne!(
+        first["sessions"][0]["index"],
+        second["sessions"][0]["index"]
+    );
+    assert!(second["next"].is_null());
+    let phase = async |state: &str| {
+        api("GET", &format!("{base}?phase={state}"), Value::Null).await["sessions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(phase("waiting").await[0]["name"], "Summarize");
+    assert_eq!(phase("queued").await[0]["name"], "Collect records");
+    assert!(phase("running").await.is_empty());
+
+    let command = async |operation| {
+        host::ask(
+            &host.asker,
+            &Command {
+                org: "octo".into(),
+                request: uuid::Uuid::new_v4().to_string(),
+                operation,
+            },
+        )
+        .await
+        .unwrap()
+    };
+    command(Operation::Register {
+        runner: "local-worker".into(),
+        credential: Credential {
+            pool: Some(brokkr_agent::POOL.into()),
+            modulus: "n".into(),
+            exponent: "e".into(),
+            labels: vec!["self-hosted".into()],
+        },
+    })
+    .await;
+    let pickup = || Operation::Pickup {
+        runner: "local-worker".into(),
+        openshell: true,
+        pool_routes: Default::default(),
+        defaults: None,
+    };
+    assert!(matches!(command(pickup()).await, Reply::PolicyDenied(_)));
+    command(Operation::Workspace(WorkspaceUpdate::Governance{previous:None,document:json!({"revision":"test","governance":{"agents":{"local-worker":{"labels":{},"sandbox":{"policy":{"version":1}}}},"policies":{},"exceptions":[]}}).to_string(),author:"admin".into()})).await;
+    let Reply::Assignment(first) = command(pickup()).await else {
+        panic!("expected the first stage")
+    };
+    assert_eq!(phase("running").await[0]["index"], 0);
+    let detail = api("GET", &format!("/api/orgs/octo/runs/{id}"), Value::Null).await;
+    assert_eq!(detail["jobs"][0]["runner"], "local-worker");
+    assert_eq!(detail["jobs"][1]["needs"], json!([0]));
+    command(Operation::Finish {
+        job: first.id.clone(),
+        result: Outcome::Success,
+        outputs: [("result".into(), "Inspection 42".into())].into(),
+    })
+    .await;
+    let Reply::Assignment(second) = command(pickup()).await else {
+        panic!("expected the dependent stage")
+    };
+    assert_eq!(second.id.index, 1);
+    assert_eq!(second.needs["stage_01"].outputs["result"], "Inspection 42");
+    assert_eq!(phase("completed").await[0]["name"], "Collect records");
+    assert_eq!(phase("running").await[0]["name"], "Summarize");
+    command(Operation::Finish {
+        job: second.id.clone(),
+        result: Outcome::Success,
+        outputs: [("result".into(), "Summary of inspection 42".into())].into(),
+    })
+    .await;
+    assert_eq!(phase("completed").await.len(), 2);
+    assert!(phase("running").await.is_empty());
+    assert_eq!(
+        call(&app, "GET", "/api/orgs/other/agents", &headers, Value::Null)
+            .await
+            .0,
+        403
+    );
+    signed_in(&host, "octo", Role::Member, "new-login").await;
+    assert_eq!(call(&app, "POST", base, &headers, plan).await.0, 403);
+}

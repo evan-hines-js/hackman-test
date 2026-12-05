@@ -176,7 +176,7 @@ async fn callback(State(s): State<App>, h: HeaderMap, Query(c): Query<Code>) -> 
         json!({"iss":kc.issuer.as_str(),"sub":sub,"name":name}),
     )
     .map_err(unavailable)?;
-    let mut r = Redirect::to("/search").into_response();
+    let mut r = Redirect::to("/agents").into_response();
     login::set_cookie(&s, &mut r, ATTEMPT, "", 0)?;
     login::set_cookie(&s, &mut r, SESSION, &session, ttl)?;
     Ok(r)

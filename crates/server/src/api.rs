@@ -158,6 +158,7 @@ pub fn router(state: App) -> Router {
         .merge(crate::provenance::router())
         .merge(crate::webhook::router())
         .merge(crate::reviews::router())
+        .merge(crate::agents::router())
         .merge(crate::search::router())
         .merge(crate::knowledge::router())
         .merge(crate::workspace::router())
@@ -447,13 +448,13 @@ async fn show(
         } else {
             "queued"
         };
-        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
+        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();
     let status = run.status();
     Ok(Json(
-        json!({"id":id,"workflow":run.name,"repository":event["repo"],"ref":event["ref"],"sha":event["sha"],"status":status,"conclusion":outcome,"jobs":jobs}),
+        json!({"id":id,"workflow":run.name,"pool":run.pool,"repository":event["repo"],"ref":event["ref"],"sha":event["sha"],"status":status,"conclusion":outcome,"jobs":jobs}),
     ))
 }
 pub fn json_response(value: impl Serialize) -> Response {

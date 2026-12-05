@@ -42,6 +42,15 @@ pub fn router() -> Router<App> {
     Router::new()
         .merge(crate::viewer::router())
         .route("/", get(workspace))
+        .route("/agents", get(workspace))
+        .route(
+            "/assets/agents.js",
+            get(|| async { asset("text/javascript", include_str!("../assets/agents.js")) }),
+        )
+        .route(
+            "/assets/agents.css",
+            get(|| async { asset("text/css", include_str!("../assets/agents.css")) }),
+        )
         .route("/search", get(workspace))
         .route("/profiles", get(workspace))
         .route("/knowledge", get(workspace))
@@ -123,7 +132,7 @@ async fn workspace(State(s): State<App>, h: HeaderMap) -> Result<Response> {
 }
 async fn switch(State(s): State<App>, Path(org): Path<String>, h: HeaderMap) -> Result<Redirect> {
     s.authorize(&org, &h, access::Action::View, false).await?;
-    Ok(Redirect::to(&format!("/search?org={org}")))
+    Ok(Redirect::to(&format!("/agents?org={org}")))
 }
 async fn process(
     State(s): State<App>,
