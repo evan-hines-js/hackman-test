@@ -1,6 +1,6 @@
 # Hackman
 
-Hackman runs sandboxed agent jobs on OpenShell, with workflow execution backed by Niro and Brando. The demo reads a Gitea pull request and produces a code review for a person to verify and publish. GitHub Actions YAML is one workflow frontend. The compiler turns each run into a BPMN process instance and each expanded job into a service task. A stock Actions runner or Hackman's embedded Linux VM runner executes the job steps. The conformance lab runs the same workflows on both backends.
+Hackman queues questions for sandboxed agents and runs them on OpenShell, backed by Niro and Brando. The demo searches project records, client contacts, and signed contracts for Northline Construction, a fictional contractor. Platform publishes skills from Git and configures source access. Security manages sandbox policy and exceptions. The earlier Gitea review and Actions runner work is preserved on `archive/brokkr-gha`.
 
 ## Search workspace
 
