@@ -15,10 +15,19 @@ pub struct Summary {
     pub submitted_ms: i64,
     pub finished_ms: Option<i64>,
 }
-pub fn page(items: &Items<State>, before: &Option<Cursor>, size: usize) -> Vec<Summary> {
+pub fn page(
+    items: &Items<State>,
+    before: &Option<Cursor>,
+    size: usize,
+    search_repository: Option<&str>,
+    active: bool,
+) -> Vec<Summary> {
     let mut page = BTreeMap::new();
     let size = size.clamp(1, 101);
     for (id, run) in items.each(State::RUN) {
+        if active && run.outcome().is_some() {
+            continue;
+        }
         let submitted = items.get(State::STARTED, &id).copied().unwrap_or_default();
         let cursor = (submitted, id.clone());
         if before.as_ref().is_some_and(|first| &cursor >= first) {
@@ -36,6 +45,9 @@ pub fn page(items: &Items<State>, before: &Option<Cursor>, size: usize) -> Vec<S
             .tree()
             .ok()
             .and_then(|v| v["repo"].as_str().map(str::to_owned));
+        if search_repository.is_some_and(|repo| run.search_job(repo).is_none()) {
+            continue;
+        }
         let summary = Summary {
             workflow: run.name.clone(),
             repository,

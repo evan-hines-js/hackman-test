@@ -66,6 +66,76 @@ fn assertion(pair: &RsaKeyPair, rid: &str, url: &str) -> String {
     .unwrap();
     format!("{input}.{}", B64.encode(sig))
 }
+#[tokio::test]
+async fn searches_queue_independently_and_keep_the_evidence_they_used() {
+    let host = Host::open(true).await.unwrap();
+    let sample = tempfile::NamedTempFile::new().unwrap();
+    let mut cfg = config();
+    cfg.organizations.get_mut("octo").unwrap().pledge_soak = Some(sample.path().into());
+    let snapshot = json!({"label":"Offline test","captured_at":"2026-03-21T12:00:00Z","claims":[]});
+    std::fs::write(sample.path(), snapshot.to_string()).unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    let auth = format!("Bearer {ADMIN}");
+    let submit = |question: &'static str, key: &'static str| {
+        let req = Request::post("/api/orgs/octo/search")
+            .header("authorization", &auth)
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(
+                json!({"question":question,"source":"pledge_soak"}).to_string(),
+            ))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(req).await.unwrap();
+            assert!(response.status().is_success());
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()["run_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let key = "00000000-0000-4000-8000-000000000011";
+    let (one, two) = tokio::join!(
+        submit("First?", key),
+        submit("Second?", "00000000-0000-4000-8000-000000000022")
+    );
+    assert_ne!(one, two);
+    assert_eq!(one, submit("First?", key).await);
+    std::fs::write(sample.path(), "{}").unwrap();
+    for id in [&one, &two] {
+        let path = format!("/api/orgs/octo/search/runs/{id}/evidence");
+        assert_eq!(ok(&app, "GET", &path, &auth, "").await, snapshot);
+    }
+    let url = "/api/orgs/octo/search?active=true&limit=1";
+    let first = ok(&app, "GET", url, &auth, "").await;
+    let cursor = first["next"].as_str().unwrap();
+    let second = ok(&app, "GET", &format!("{url}&before={cursor}"), &auth, "").await;
+    assert_ne!(first["runs"][0]["id"], second["runs"][0]["id"]);
+    assert!(second["next"].is_null());
+    ok(
+        &app,
+        "POST",
+        &format!("/api/orgs/octo/runs/{one}/cancel"),
+        &auth,
+        "",
+    )
+    .await;
+    let active = ok(&app, "GET", url, &auth, "").await;
+    assert_eq!(active["runs"][0]["id"], two);
+    assert!(active["next"].is_null());
+    assert_eq!(
+        ok(&app, "GET", "/api/orgs/octo/search", &auth, "").await["runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
 async fn register(app: &Router) -> String {
     let reg = ok(
         app,

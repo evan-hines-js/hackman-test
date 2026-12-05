@@ -45,3 +45,6 @@ nav{margin:0 0 12px}@media(max-width:560px){.bar{gap:8px}.bar select{max-width:3
 .claim-evidence{padding:0 1rem 1rem 2rem}.claim-evidence ol{padding-left:1rem}.claim-evidence li{padding:.28rem 0}.claim-evidence time{font-variant-numeric:tabular-nums;margin-right:1rem}
 .claim-narrative{white-space:pre-wrap;line-height:1.6;margin:.8rem 0 1rem}.claim-answer{margin:0 0 22px}
 @media(max-width:620px){.claim-controls{align-items:stretch;flex-direction:column}.claim-record summary{grid-template-columns:1fr 1fr;gap:.35rem}}
+.search-jobs{margin:0 0 24px}.search-jobs h2{font-size:1.15rem;margin-top:0}.search-jobs ul{list-style:none;padding:0;margin:0}
+.search-jobs li{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.6rem 0;border-top:1px solid #e3e8e4}.search-jobs li>a{flex:1;min-width:12rem}
+.search-jobs time{font-size:.85rem}.search-jobs p:empty{display:none}.claim-answer>button{margin-left:1rem}

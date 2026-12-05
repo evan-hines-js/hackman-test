@@ -2,6 +2,23 @@
 
 Hackman runs sandboxed agent jobs on OpenShell, with workflow execution backed by Niro and Brando. The demo reads a Gitea pull request and produces a code review for a person to verify and publish. GitHub Actions YAML is one workflow frontend. The compiler turns each run into a BPMN process instance and each expanded job into a service task. A stock Actions runner or Hackman's embedded Linux VM runner executes the job steps. The conformance lab runs the same workflows on both backends.
 
+## Search workspace
+
+Open **Search** to look up a synthetic claim by ID or queue a question for an OpenShell agent. Each submission creates an independent job in the organization's search queue. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
+
+API clients submit `{"question":"Which denials were overturned?"}` to `POST /api/orgs/{org}/search` with a UUID `Idempotency-Key`. Reuse the key when retrying the same request. List jobs with `GET /api/orgs/{org}/search`, optionally passing `active=true`, `limit` and the returned cursor as `before`. Fetch the result from `GET /api/orgs/{org}/runs/{id}` and its source from `GET /api/orgs/{org}/search/runs/{id}/evidence`.
+
+### Pledge soak samples
+
+Synthetic claims are available by default. To enable a soak sample, first obtain the Pledge lead's confirmation of 30 stable minutes and one takeover for that soak, plus a dedicated tenant-scoped read-only credential. On one designated lab operator host, run the importer once per five minutes during the approved soak window.
+
+```sh
+python3 -B harness/pledge_soak_search.py --origin "$PLEDGE_API_ORIGIN" \
+  --tenant "$PLEDGE_TENANT" --credential-file "$PLEDGE_READ_TOKEN_FILE" --lead-confirmed-stable
+```
+
+Each invocation reserves one HTTP GET before contacting Pledge, including when a previous request failed. It publishes up to 16 attention rows to the `hackman-pledge-soak` Secret in `brokkr-lab`. The scoped claim ID, attention reason, timestamp and claim sequence are the evidence available for this sample. Configure the authorized Hackman organization's `pledge_soak` path as `/var/run/hackman/soak/<tenant>.json` and reload the server configuration. The source picker shows the sample and its capture time. Jobs retain their original sample as the importer refreshes the current one.
+
 ## Run with Docker
 
 With Docker Desktop running and the sibling Pledge and Hackman checkouts present, `make local-up` builds the Rust service and starts PostgreSQL and a TLS-enabled Redpanda broker. The API is published on loopback port 4080. `make local-test` registers stock runners and exercises echo, job dependencies, broker restart during a job, and a public marketplace action. `make local-down` stops the containers and retains the database and broker volumes. The Compose configuration has passed validation here. The live run requires access to the Docker daemon.

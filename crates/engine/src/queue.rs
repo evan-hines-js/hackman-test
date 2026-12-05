@@ -145,6 +145,17 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn search_job(&self, repository: &str) -> Option<JobHeader> {
+        let [job] = self.jobs.as_slice() else {
+            return None;
+        };
+        if !job.agent || self.event.tree().ok()?["repo"].as_str()? != repository {
+            return None;
+        }
+        let header: JobHeader = job.spec.read().ok()?;
+        (header.key == "search").then_some(header)
+    }
+
     pub fn job_active(&self, index: usize, now: i64) -> bool {
         !self.cancelled
             && self
@@ -303,6 +314,9 @@ pub enum Selection {
     Account(crate::accounts::Lookup),
     Settings(String),
     History {
+        #[serde(default)]
+        active: bool,
+        repository: Option<String>,
         before: Option<crate::history::Cursor>,
         size: usize,
     },
@@ -355,9 +369,18 @@ impl Queried<Inspect> for Queue {
                     .cloned()
                     .unwrap_or_default(),
             ),
-            Selection::History { before, size } => {
-                View::History(crate::history::page(items, before, *size))
-            }
+            Selection::History {
+                active,
+                before,
+                size,
+                repository,
+            } => View::History(crate::history::page(
+                items,
+                before,
+                *size,
+                repository.as_deref(),
+                *active,
+            )),
             Selection::Evidence(run) => View::Evidence {
                 pending: items.get(State::PENDING, run).cloned(),
                 signed: items.get(State::ATTESTATION, run).cloned(),

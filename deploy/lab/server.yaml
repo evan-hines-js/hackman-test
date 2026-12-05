@@ -29,5 +29,9 @@ spec:
           securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 3}
           resources: {requests: {cpu: 150m, memory: 128Mi}, limits: {memory: 1Gi}}
-          volumeMounts: [{name: config, mountPath: /etc/brokkr, readOnly: true}]
-      volumes: [{name: config, secret: {secretName: brokkr-config}}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/brokkr, readOnly: true}
+            - {name: soak, mountPath: /var/run/hackman/soak, readOnly: true}
+      volumes:
+        - {name: config, secret: {secretName: brokkr-config}}
+        - {name: soak, secret: {secretName: hackman-pledge-soak, optional: true}}

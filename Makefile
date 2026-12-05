@@ -11,6 +11,7 @@ check:
 	node --check crates/worker/guest/job.mjs
 	node --check crates/worker/guest/agent.mjs
 	node --check crates/server/assets/policies.js
+	node --check crates/server/assets/search.js
 	python3 -B harness/conformance.py --list > /dev/null
 	python3 -B -m unittest discover -s harness
 	node --check crates/server/assets/brokkr.js

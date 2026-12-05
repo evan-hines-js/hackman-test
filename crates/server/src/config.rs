@@ -21,6 +21,7 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Organization {
+    pub pledge_soak: Option<std::path::PathBuf>,
     #[serde(default)]
     pub runner_pool_routes: BTreeMap<String, String>,
     pub default_runner_pool: Option<String>,

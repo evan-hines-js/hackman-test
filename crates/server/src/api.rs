@@ -168,7 +168,9 @@ pub struct Submission {
     event: Value,
 }
 #[derive(Deserialize)]
-struct Paging {
+pub(crate) struct Paging {
+    #[serde(default)]
+    active: bool,
     limit: Option<usize>,
     before: Option<String>,
 }
@@ -178,9 +180,17 @@ async fn history(
     h: HeaderMap,
     Query(p): Query<Paging>,
 ) -> Result<Json<Value>> {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     s.authorize(&org, &h, crate::access::Action::View, false)
         .await?;
+    history_page(&s, &org, p, None).await
+}
+pub(crate) async fn history_page(
+    s: &Api,
+    org: &str,
+    p: Paging,
+    repository: Option<String>,
+) -> Result<Json<Value>> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     let limit = p.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
         return Err(bad("limit must be between 1 and 100"));
@@ -196,8 +206,10 @@ async fn history(
         .transpose()?;
     let View::History(mut runs) = s
         .query(
-            &org,
+            org,
             Selection::History {
+                repository,
+                active: p.active,
                 before,
                 size: limit + 1,
             },
