@@ -83,7 +83,7 @@ def worker(tenant, name):
             agents[client]["labels"]["name"] = name
             tenant.call("/sandbox-policies", "PUT", doc)
     else:
-        initialize_profile(tenant, identity, policy, model, name)
+        initialize_profile(tenant, identity, policy, model, name, service="knowledge-search", workflow_steps=False)
     doc = tenant.call("/sandbox-policies")
     client = json.loads(stored(identity, "identity.json"))["client"]
     profile = doc["governance"]["agents"][client]

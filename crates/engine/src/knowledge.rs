@@ -1,4 +1,6 @@
 //! Organization-owned sources and instructions for a bounded knowledge search.
+pub const SEARCH_SERVICE: &str = "knowledge-search";
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Catalog {
     pub publication: Option<GitRevision>,
     #[serde(default)]
-    pub skills: brokkr_agent::skills::Skills,
+    pub skills: hackman_task::skills::Skills,
     pub sources: BTreeMap<String, Source>,
 }
 

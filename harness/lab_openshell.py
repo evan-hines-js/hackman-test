@@ -14,8 +14,8 @@ from lab_run import NAMESPACE, kubectl
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
-LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:539ee674f3d9e5864a688bde302df92199635b0099cc46636654fab925492f4e"
-ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:a3df38211f906a9529e3b4d0ccbb7f3c314a61b7a52d207434221f6272bd2f71"
+LISTENER = "10.0.0.206:5443/brokkr/openshell-worker@sha256:3cf4147ccf43923031b9c0456556e52c8db29026357ea9a901f8e784af22845c"
+ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:55775f7367777235f0e60719cf2efa32175e373839ce23ffe783766367ee8df8"
 GUEST = "/usr/local/share/brokkr/agent-rootfs.tar.gz"
 ENDPOINT = "http://127.0.0.1:17670"
 
@@ -24,7 +24,7 @@ def environment(values):
     return [{"name": key, "value": value} for key, value in values.items()]
 
 
-def initialize_profile(tenant, secret, policy, model, name):
+def initialize_profile(tenant, secret, policy, model, name, *, service, workflow_steps):
     raw = kubectl("get", "secret", secret, "-o", r"jsonpath={.data.identity\.json}", capture_output=True).stdout
     agent = json.loads(base64.b64decode(raw))["client"]
     path = "/sandbox-policies"
@@ -39,7 +39,9 @@ def initialize_profile(tenant, secret, policy, model, name):
     policy.setdefault("network_policies", {})["review_model"] = model["network_policy"]
     registry["agents"][agent] = {
         "labels": {"env": "lab", "name": name},
-        "sandbox": {"policy": policy, "approval_mode": "manual", "environment": {"OPENCODE_CONFIG_CONTENT": json.dumps(model["opencode"], separators=(",", ":"))}},
+        "sandbox": {"source": {"rootfs_archive": "agent-rootfs.tar.gz"}, "workflow_steps": workflow_steps,
+                    "tasks": {service: {"program": "/usr/local/bin/node", "args": ["/opt/brokkr/agent.mjs"], "output": "report"}},
+                    "policy": policy, "approval_mode": "manual", "environment": {"OPENCODE_CONFIG_CONTENT": json.dumps(model["opencode"], separators=(",", ":"))}},
     }
     if current["revision"] is None:
         registry["policies"]["lab-approval"] = {"selector": {"env": "lab"}, "requires": {"/approval_mode": "manual"}}
@@ -76,7 +78,7 @@ def install():
         cache = yaml.safe_load((config/"image-cache.yaml").read_text())
         cache["metadata"]["name"] += suffix
         apply(cache)
-        initialize_profile(tenant, secret, yaml.safe_load((config/"ci.yaml").read_text()), yaml.safe_load((config/"review-model.yaml").read_text()), name)
+        initialize_profile(tenant, secret, yaml.safe_load((config/"ci.yaml").read_text()), yaml.safe_load((config/"review-model.yaml").read_text()), name, service="review-change", workflow_steps=True)
         install_runner(name, secret, cache["metadata"]["name"], config)
     for name in names:
         kubectl("rollout", "status", "deploy/" + name, "--timeout=15m")
@@ -102,7 +104,7 @@ exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --d
     gateway["readinessProbe"] = {"exec": {"command": ["openshell", "sandbox", "list"]}, "periodSeconds": 5, "timeoutSeconds": 4}
     listener = {"name": "runner", "image": LISTENER, "securityContext": security, "command": ["/bin/sh", "-ec", "until openshell sandbox list >/dev/null 2>&1; do sleep 1; done; exec brokkr-worker"],
                 "env": environment({"HOME": "/tmp", "BROKKR_RUNNER_IDENTITY": "/identity/identity.json",
-                                    "BROKKR_OPENSHELL_IMAGE": GUEST, "OPENSHELL_GATEWAY_ENDPOINT": ENDPOINT}),
+                                    "OPENSHELL_GATEWAY_ENDPOINT": ENDPOINT}),
                 "volumeMounts": [{"name": "listener-tmp", "mountPath": "/tmp"}, {"name": "identity", "mountPath": "/identity", "readOnly": True}]}
     staging = {"name": "staging", "mountPath": "/staging"}
     gateway["volumeMounts"].append(staging)

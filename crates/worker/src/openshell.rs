@@ -1,6 +1,6 @@
 //! Execute one workload in an operator-configured OpenShell sandbox.
 use anyhow::{Context, Result, ensure};
-use brokkr_agent::policy::Admission;
+use hackman_task::policy::{Admission, Handler, ImageSource, Launch, OutputFormat};
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -8,52 +8,77 @@ use tokio::{
     process::Command,
 };
 
-pub struct OpenShell {
-    pub image: String,
+pub struct OpenShell;
+
+pub struct Workload<'a> {
+    pub launch: Launch<'a>,
+    pub input: Value,
 }
 
-pub enum Workload {
-    Workflow(Value),
-    Agent(brokkr_agent::AgentInput),
+#[derive(serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum TaskReport {
+    Success {
+        outputs: Outputs,
+    },
+    Failure {
+        message: String,
+        #[serde(default)]
+        outputs: Outputs,
+    },
 }
 
-impl Workload {
-    fn command(&self) -> (&'static str, Value) {
-        match self {
-            Self::Workflow(body) => ("/opt/brokkr/job.mjs", body.clone()),
-            Self::Agent(input) => ("/opt/brokkr/agent.mjs", json!(input)),
+type Outputs = std::collections::BTreeMap<String, String>;
+
+impl Workload<'_> {
+    fn argv(&self) -> Vec<&str> {
+        match &self.launch.handler {
+            Handler::WorkflowSteps => vec!["/usr/local/bin/node", "/opt/brokkr/job.mjs", "--stdin"],
+            Handler::Task(entry) => std::iter::once(entry.program.as_str())
+                .chain(entry.args.iter().map(String::as_str))
+                .collect(),
         }
     }
 
-    fn complete(&self, response: Value) -> Result<Value> {
-        match self {
-            Self::Workflow(_) => {
+    fn complete(&self, bytes: &[u8]) -> Result<Value> {
+        let report = match self.launch.handler {
+            Handler::WorkflowSteps => {
+                let response: Value = serde_json::from_slice(bytes)?;
                 ensure!(
                     response["done"] == true && response["records"].is_array(),
-                    "incomplete guest result"
+                    "incomplete workflow result"
                 );
-                Ok(response)
+                return Ok(response);
             }
-            Self::Agent(_) if response == json!({"configuration_error": "missing_model"}) => {
-                Ok(json!({
-                    "result":"Failed","outputs":{},"records":[],
-                    "issues":[{"type":"error","message":"Choose a provider/model in the agent profile’s OpenCode configuration, then retry."}]
-                }))
-            }
-            Self::Agent(input) if input.search.is_some() => {
-                crate::search_result::complete(response)
-            }
-            Self::Agent(_) => {
-                let text = response["result"]
-                    .as_str()
-                    .context("missing agent result")?;
+            Handler::Task(entry) => match entry.output {
+                OutputFormat::Text => TaskReport::Success {
+                    outputs: Outputs::from([("result".into(), std::str::from_utf8(bytes)?.into())]),
+                },
+                OutputFormat::Report => serde_json::from_slice(bytes)?,
+            },
+        };
+        let (status, outputs, issues) = match report {
+            TaskReport::Success { outputs } => ("Succeeded", outputs, vec![]),
+            TaskReport::Failure { outputs, message } => {
                 ensure!(
-                    !text.is_empty() && text.len() <= brokkr_agent::RESULT_LIMIT,
-                    "invalid agent result size"
+                    !message.trim().is_empty() && message.len() <= 4096,
+                    "invalid task failure message"
                 );
-                Ok(json!({"result":"Succeeded","outputs":{"result":text},"records":[]}))
+                (
+                    "Failed",
+                    outputs,
+                    vec![json!({"type":"error","message":message})],
+                )
             }
-        }
+        };
+        ensure!(
+            outputs.len() <= 128
+                && outputs.iter().all(|(key, value)| !key.is_empty()
+                    && key.len() <= 128
+                    && value.len() <= hackman_task::RESULT_LIMIT),
+            "invalid task outputs"
+        );
+        Ok(json!({"result":status,"outputs":outputs,"issues":issues,"records":[]}))
     }
 }
 
@@ -70,7 +95,7 @@ fn provisioning_error(diagnostic: &str) -> StageError {
     let message = if diagnostic.contains("spec.environment")
         && diagnostic.contains("newline or carriage return")
     {
-        "OpenShell rejected a multiline environment variable. In Platform → Agent profiles, put each environment value on one line, save the profile, and queue the search again."
+        "OpenShell rejected a multiline environment variable. In Platform → Sandbox profiles, put each environment value on one line, save the profile, and queue the task again."
     } else if diagnostic.contains("Invalid cross-device") {
         "OpenShell could not prepare the guest disk. Ask platform ops to mount the guest disk and image cache on the same filesystem, then retry."
     } else if diagnostic.contains("No space left on device") {
@@ -91,7 +116,7 @@ impl OpenShell {
     pub async fn run(
         &self,
         job: &Value,
-        workload: Workload,
+        workload: Workload<'_>,
         admission: &Admission,
         log: &crate::JobLog,
     ) -> Result<Value> {
@@ -108,13 +133,20 @@ impl OpenShell {
             .to_ascii_lowercase();
         let ttl = job["brokkrTimeoutSeconds"]
             .as_u64()
-            .unwrap_or(360 * 60)
-            .clamp(1, 43200 * 60);
+            .filter(|ttl| *ttl > 0)
+            .context("missing task deadline")?;
         // The gateway also reaps detached workloads when the listener dies mid-request.
         let mut create = self.cli();
         let policy = nonce.path().join("policy.yaml");
         std::fs::write(&policy, serde_json::to_vec(&admission.sandbox.policy)?)?;
-        configure(&mut create, &name, &policy, &self.image, admission, ttl);
+        configure(
+            &mut create,
+            &name,
+            &policy,
+            workload.launch.source,
+            admission,
+            ttl,
+        );
         create.stdin(Stdio::null()).stdout(Stdio::null());
         let cleanup = Sandbox(name);
         log.write("Starting the OpenShell VM and applying its policy.");
@@ -132,11 +164,7 @@ impl OpenShell {
             );
             return Err(provisioning_error(&diagnostic).into());
         }
-        log.write(match &workload {
-            Workload::Agent(_) => "Sandbox ready. Starting OpenCode with the configured model.",
-            Workload::Workflow(_) => "Sandbox ready. Running workflow steps.",
-        });
-        let (program, input) = workload.command();
+        log.write("Sandbox ready. Starting the approved workload.");
         let mut exec = self.cli();
         exec.args([
             "exec",
@@ -147,22 +175,38 @@ impl OpenShell {
             "--timeout",
             &ttl.to_string(),
             "--",
-            "/usr/local/bin/node",
-            program,
-            "--stdin",
-        ]);
-        let result = exchange(exec, &input).await.context(StageError(
+        ])
+        .args(workload.argv());
+        let result = exchange(exec, &workload.input).await.context(StageError(
             "The sandbox did not return a result. Ask platform ops to check the guest command and its exit status in the worker log.",
         ));
-        cleanup
-            .remove()
-            .await
-            .context(StageError("OpenShell could not remove the sandbox. Ask platform ops to check the gateway and confirm the VM was reaped."))?;
+        let cleanup_result = cleanup.remove().await;
         let response = result?;
-        let result = workload.complete(response).context(StageError(
+        let mut result = workload.complete(&response).context(StageError(
             "The sandbox returned an invalid result. Ask platform ops to check the guest image against the worker result format.",
         ))?;
-        log.write("Sandbox finished and was removed.");
+        if let Err(error) = cleanup_result {
+            eprintln!(
+                "OpenShell cleanup failed [HM-{}]: {error}",
+                job["jobId"].as_str().unwrap_or("unknown")
+            );
+            result["result"] = json!("Failed");
+            let message = format!(
+                "OpenShell could not confirm VM removal. Check gateway cleanup for HM-{}. Workload outputs were retained.",
+                job["jobId"].as_str().unwrap_or("unknown")
+            );
+            let issues = result
+                .as_object_mut()
+                .context("invalid workload result")?
+                .entry("issues")
+                .or_insert(json!([]));
+            issues
+                .as_array_mut()
+                .context("invalid workload issues")?
+                .push(json!({"type":"error","message":message}));
+        } else {
+            log.write("Sandbox finished and was removed.");
+        }
         Ok(result)
     }
 }
@@ -171,7 +215,7 @@ fn configure(
     create: &mut Command,
     name: &str,
     policy: &std::path::Path,
-    image: &str,
+    source: &ImageSource,
     admission: &Admission,
     ttl: u64,
 ) {
@@ -180,16 +224,11 @@ fn configure(
         .args(["create", "--name", name, "--policy"])
         .arg(policy)
         .args(["--detach", "--no-keep", "--no-auto-providers"]);
-    if let Some(template) = &config.template {
-        create.arg(format!("--template={template}"));
-    } else if let Some(archive) = &config.rootfs_archive {
-        create.arg(format!("--from=/usr/local/share/brokkr/{archive}"));
-    } else {
-        create.arg(format!(
-            "--from={}",
-            config.image.as_deref().unwrap_or(image)
-        ));
-    }
+    create.arg(match source {
+        ImageSource::Template(template) => format!("--template={template}"),
+        ImageSource::RootfsArchive(name) => format!("--from=/usr/local/share/brokkr/{name}"),
+        ImageSource::Image(image) => format!("--from={image}"),
+    });
     if let Some(timeout) = config.provision_timeout_seconds {
         create.arg(format!("--timeout={timeout}"));
     }
@@ -240,12 +279,7 @@ fn configure(
         }
     }
     create.arg(if config.tty { "--tty" } else { "--no-tty" });
-    create.arg("--");
-    if config.command.is_empty() {
-        create.args(["/bin/sleep", &ttl.to_string()]);
-    } else {
-        create.args(&config.command);
-    }
+    create.args(["--", "/bin/sleep", &ttl.to_string()]);
 }
 
 struct Sandbox(String);
@@ -279,7 +313,7 @@ impl Drop for Sandbox {
     }
 }
 
-async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
+async fn exchange(mut cmd: Command, input: &Value) -> Result<Vec<u8>> {
     let body = serde_json::to_vec(input)?;
     ensure!(body.len() <= 4 * 1024 * 1024, "sandbox input exceeds 4 MiB");
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
@@ -289,8 +323,14 @@ async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
     const MAX: u64 = 8 * 1024 * 1024;
     tokio::try_join!(
         async move {
-            stdin.write_all(&body).await?;
-            stdin.shutdown().await
+            let written = stdin.write_all(&body).await;
+            drop(stdin);
+            match written {
+                // Some successful programs ignore all input. The process exit
+                // status still decides whether execution succeeded.
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                result => result,
+            }
         },
         async {
             stdout.take(MAX + 1).read_to_end(&mut bytes).await?;
@@ -300,13 +340,58 @@ async fn exchange(mut cmd: Command, input: &Value) -> Result<Value> {
             Ok(())
         }
     )?;
-    ensure!(child.wait().await?.success(), "OpenShell workload failed");
-    serde_json::from_slice(&bytes).context("invalid sandbox response")
+    let status = child.wait().await?;
+    ensure!(status.success(), "sandbox workload exited with {status}");
+    Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_admitted_cli_receives_data_and_returns_its_own_stdout() {
+        let sandbox: hackman_task::policy::Sandbox = serde_json::from_value(json!({
+            "source":{"template":"test"},"tasks":{"echo":{"program":"/bin/cat"}}
+        }))
+        .unwrap();
+        assert!(sandbox.handler(None).is_none());
+        assert!(sandbox.handler(Some("/bin/sh")).is_none());
+        let workload = Workload {
+            launch: sandbox.handler(Some("echo")).unwrap(),
+            input: json!({"input":{"argv":["/bin/false"],"text":"$(exit 1)"}}),
+        };
+        let argv = workload.argv();
+        assert_eq!(argv, ["/bin/cat"]);
+        let mut cmd = Command::new(argv[0]);
+        cmd.args(&argv[1..]);
+        let bytes = exchange(cmd, &workload.input).await.unwrap();
+        let result = workload.complete(&bytes).unwrap();
+        assert_eq!(result["result"], "Succeeded");
+        assert_eq!(
+            serde_json::from_str::<Value>(result["outputs"]["result"].as_str().unwrap()).unwrap(),
+            workload.input
+        );
+    }
+
+    #[test]
+    fn report_failures_keep_outputs_and_reject_contradictory_status() {
+        let sandbox: hackman_task::policy::Sandbox = serde_json::from_value(json!({
+            "source":{"template":"test"},"tasks":{"invoice":{"program":"/usr/bin/java","args":["-jar","/opt/report.jar"],"output":"report"}}
+        })).unwrap();
+        let job = Workload {
+            launch: sandbox.handler(Some("invoice")).unwrap(),
+            input: Value::Null,
+        };
+        assert_eq!(job.argv(), ["/usr/bin/java", "-jar", "/opt/report.jar"]);
+        let report = job.complete(br#"{"status":"failure","message":"Account missing","outputs":{"partial":"row 1"}}"#).unwrap();
+        assert_eq!(report["result"], "Failed");
+        assert_eq!(report["outputs"]["partial"], "row 1");
+        assert!(
+            job.complete(br#"{"status":"success","message":"failed","outputs":{}}"#)
+                .is_err()
+        );
+    }
 
     #[test]
     fn gateway_errors_give_actionable_guidance_without_echoing_input() {
@@ -314,7 +399,7 @@ mod tests {
             "spec.environment\n │ contains newline or carriage return characters: private-value",
         )
         .0;
-        assert!(message.contains("Agent profiles") && !message.contains("private-value"));
+        assert!(message.contains("Sandbox profiles") && !message.contains("private-value"));
         assert!(
             provisioning_error("No space left on device")
                 .0

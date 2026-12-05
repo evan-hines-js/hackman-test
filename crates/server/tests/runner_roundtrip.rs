@@ -206,14 +206,22 @@ async fn searches_queue_independently_and_keep_the_evidence_they_used() {
 }
 
 async fn register(app: &Router) -> String {
-    let reg = ok(
-        app,
-        "POST",
-        "/api/orgs/octo/registration-token",
-        &format!("Bearer {ADMIN}"),
-        "",
-    )
-    .await;
+    register_in(app, None).await.0
+}
+async fn register_in(app: &Router, pool: Option<&str>) -> (String, String) {
+    let mut req = Request::post("/api/orgs/octo/registration-token")
+        .header("authorization", format!("Bearer {ADMIN}"));
+    if let Some(pool) = pool {
+        req = req.header("x-brokkr-runner-pool", pool);
+    }
+    let reply = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(reply.status().is_success());
+    let reg: Value =
+        serde_json::from_slice(&to_bytes(reply.into_body(), 8192).await.unwrap()).unwrap();
     let token = format!("RemoteAuth {}", reg["token"].as_str().unwrap());
     let enrolled = ok(
         app,
@@ -280,7 +288,7 @@ async fn register(app: &Router) -> String {
         .0,
         401
     );
-    listener
+    (listener, client["clientId"].as_str().unwrap().into())
 }
 fn config() -> Config {
     serde_json::from_value(json!({
@@ -1163,4 +1171,51 @@ async fn busy_listener_does_not_lease_the_next_job_while_its_worker_exits() {
     ok(&app, "POST", &format!("{detail}/cancel"), &admin, "").await;
     let stop = ok(&app, "GET", &format!("{queue}?status=Busy"), &listener, "").await;
     assert_eq!(stop["messageType"], "JobCancellation");
+}
+
+#[tokio::test]
+async fn a_repository_free_task_reaches_only_its_approved_runner() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let admin = format!("Bearer {ADMIN}");
+    let (listener, worker) = register_in(&app, Some("openshell-ci")).await;
+    let sandbox = json!({"source":{"template":"sim"},"policy":{"version":1},"tasks":{"ledger":{"program":"/usr/bin/java","args":["-jar","/opt/ledger.jar"]}}});
+    ok(&app,"PUT","/api/orgs/octo/sandbox-policies",&admin,json!({"revision":null,"governance":{"agents":{worker:{"labels":{},"sandbox":sandbox}},"policies":{},"exceptions":[]}}).to_string()).await;
+    let task = json!({"service":"ledger","input":{"month":"May","command":"payload only"}});
+    let workflow = json!({"permissions":"write-all","env":{"PRIVATE":"internal"},"jobs":{"audit":{"task":task}}});
+    let run = ok(
+        &app,
+        "POST",
+        "/api/orgs/octo/runs",
+        &admin,
+        json!({"workflow":workflow.to_string()}).to_string(),
+    )
+    .await;
+    let path = format!("/api/orgs/octo/runs/{}", run["run_id"].as_str().unwrap());
+    assert_eq!(
+        ok(&app, "GET", &path, &admin, "").await["jobs"][0]["service"],
+        "ledger"
+    );
+    let delivery = ok(
+        &app,
+        "GET",
+        "/octo/_apis/distributedtask/pools/1/messages?openshell=true",
+        &listener,
+        "",
+    )
+    .await;
+    let message: Value = serde_json::from_str(delivery["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        message["taskInvocation"]["Ready"]["payload"],
+        json!({"task_id":message["jobId"],"input":task["input"]})
+    );
+    assert_eq!(
+        message["brokkrAdmission"]["sandbox"]["tasks"]["ledger"]["program"],
+        "/usr/bin/java"
+    );
+    assert!(message.get("contextData").is_none() && message.get("environmentVariables").is_none());
+    let endpoint = &message["resources"]["endpoints"][0];
+    assert!(endpoint["data"].get("GenerateIdTokenUrl").is_none());
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
 }

@@ -1,7 +1,7 @@
 "use strict";
 
 async function policiesPage(areaName="security") {
-  titled(areaName==="platform"?"Agent profiles":"Sandbox policies");
+  titled(areaName==="platform"?"Sandbox profiles":"Sandbox policies");
   const yaml = await import("/assets/js-yaml-4.3.2.mjs");
   const path = operatorApi("/sandbox-policies");
   let snapshot = await (await request(path)).json();
@@ -71,15 +71,15 @@ async function policiesPage(areaName="security") {
     parent.append(form);
     let idBox;
     if(!id) {
-      idBox=field(form,"Enrolled agent ID",input("agent_id"));
+      idBox=field(form,"Enrolled worker ID",input("agent_id"));
       idBox.required=true;
     }
     if(admin) {
-      const read=documentEditor(form,"Agent profile YAML",profile);
-      save(form,id ? "Save agent" : "Register profile",async()=>{
+      const read=documentEditor(form,"Sandbox profile YAML",profile);
+      save(form,id ? "Save profile" : "Register profile",async()=>{
         const key=id || idBox.value.trim();
         const g=structuredClone(snapshot.governance);
-        if(!id && Object.hasOwn(g.agents,key)) throw Error("This agent already has a profile.");
+        if(!id && Object.hasOwn(g.agents,key)) throw Error("This worker already has a profile.");
         g.agents={...g.agents,[key]:read()};
         await write(g);
       },true);
@@ -135,7 +135,7 @@ async function policiesPage(areaName="security") {
     if(!g.exceptions.length) parent.append(el("p","No exceptions."));
     if(!admin || !Object.keys(g.agents).length || !Object.keys(g.policies).length) return;
     const f=editor();detail(parent,"Approve an exception").append(f);
-    const agents=field(f,"Agent",el("select")),rules=field(f,"Required policy",el("select"));
+    const agents=field(f,"Worker",el("select")),rules=field(f,"Required policy",el("select"));
     for(const id of Object.keys(g.agents)) agents.add(new Option(id,id));
     function matchRules(){rules.replaceChildren();
       for(const [name,rule] of Object.entries(g.policies)) if(Object.entries(rule.selector).every(([k,v])=>g.agents[agents.value].labels[k]===v)) rules.add(new Option(name,name));}
@@ -158,8 +158,8 @@ async function policiesPage(areaName="security") {
     area.replaceChildren();
     const g=snapshot.governance;
     if (areaName==="platform") {
-      const agents=panel("OpenShell agents");
-      if(!Object.keys(g.agents).length) agents.append(el("p","Register an enrolled OpenShell agent to configure its sandbox."));
+      const agents=panel("Worker profiles");
+      if(!Object.keys(g.agents).length) agents.append(el("p","Register an enrolled OpenShell worker to configure its sandbox."));
       const profiles=Object.entries(g.agents).sort(([id,a],[other,b])=>
         (a.labels?.name || a.labels?.role || id).localeCompare(b.labels?.name || b.labels?.role || other,undefined,{numeric:true}));
       for(const [id,profile] of profiles) {
@@ -167,7 +167,7 @@ async function policiesPage(areaName="security") {
         const entry=detail(agents,"");
         entry.className="profile-entry";
         const summary=entry.querySelector("summary"), identity=el("span",undefined,"profile-identity");
-        const title=labels.name || labels.role || "OpenShell agent";
+        const title=labels.name || labels.role || "OpenShell worker";
         identity.append(el("strong",title),el("code",id.slice(0,8)));
         const tags=el("span",undefined,"profile-tags");
         for(const [key,value] of Object.entries(labels)) {
@@ -178,7 +178,7 @@ async function policiesPage(areaName="security") {
         entry.append(el("p","Enrolled ID · "+id,"enrolled-id"));
         agentForm(entry,id,profile);
       }
-      if(admin) agentForm(detail(agents,"Register agent profile"),"",{labels:{},sandbox:{policy:defaultPolicy},additional:{}});
+      if(admin) agentForm(detail(agents,"Register worker profile"),"",{labels:{},sandbox:{policy:defaultPolicy,tasks:{},workflow_steps:false},additional:{}});
       return;
     }
     const rules=panel("Required policies");

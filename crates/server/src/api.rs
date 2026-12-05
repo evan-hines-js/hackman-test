@@ -169,6 +169,7 @@ pub fn router(state: App) -> Router {
 #[derive(Deserialize)]
 pub struct Submission {
     workflow: String,
+    #[serde(default)]
     event: Value,
 }
 #[derive(Deserialize)]
@@ -240,15 +241,6 @@ async fn submit(
 ) -> Result<Json<Value>> {
     s.authorize(&org, &h, crate::access::Action::Submit, true)
         .await?;
-    let repo = req.event["repo"]
-        .as_str()
-        .ok_or_else(|| bad("event.repo is required"))?;
-    if repo
-        .split_once('/')
-        .is_none_or(|(owner, name)| owner != org || name.is_empty() || name.contains('/'))
-    {
-        return Err(bad("repository owner must match organization"));
-    }
     if req.event.get("token").is_some() {
         return Err(bad(
             "checkout credentials belong in repository configuration",
@@ -271,32 +263,23 @@ pub(crate) fn agent_request_id(headers: &HeaderMap) -> Result<Uuid> {
         .ok_or_else(|| bad("Expected an agent request ID."))
 }
 
-pub(crate) async fn dispatch_agent(
+pub(crate) struct TaskJob<'a> {
+    pub key: &'a str,
+    pub task: hackman_task::Task,
+    pub minutes: u16,
+    pub pool: Option<String>,
+}
+
+pub(crate) async fn dispatch_task(
     s: &Api,
     org: &str,
     key: &str,
     title: &str,
-    job: &str,
-    agent: Value,
+    job: TaskJob<'_>,
     event: &Value,
 ) -> Result<String> {
-    let timeout_minutes = if job == "search" { 30 } else { 10 };
-    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":agent,"timeout-minutes":timeout_minutes}}});
-    dispatch(
-        s,
-        org,
-        key,
-        workflow.to_string(),
-        event,
-        Some(
-            s.config
-                .organizations
-                .get(org)
-                .and_then(|cfg| cfg.search_runner_pool.clone().filter(|_| job == "search"))
-                .unwrap_or_else(|| brokkr_agent::POOL.into()),
-        ),
-    )
-    .await
+    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job.key):{"task":job.task,"timeout-minutes":job.minutes}}});
+    dispatch(s, org, key, workflow.to_string(), event, job.pool).await
 }
 
 pub(crate) fn dispatch_id(org: &str, key: &str) -> Result<String> {
@@ -316,7 +299,7 @@ pub async fn dispatch(
 ) -> Result<String> {
     let id = dispatch_id(org, key)?;
     let mut plan = prepare(s, org, &workflow, event).await?;
-    let has_agent = plan.jobs.iter().any(|job| job.agent);
+    let has_task = plan.jobs.iter().any(|job| job.service.is_some());
     plan.pool = pool
         .or_else(|| {
             s.config
@@ -324,11 +307,11 @@ pub async fn dispatch(
                 .get(org)
                 .and_then(|o| o.default_runner_pool.clone())
         })
-        .or_else(|| has_agent.then(|| brokkr_agent::POOL.to_owned()));
-    if has_agent
-        && brokkr_agent::Backend::for_pool(plan.pool.as_deref()) != brokkr_agent::Backend::OpenShell
+        .or_else(|| has_task.then(|| hackman_task::POOL.to_owned()));
+    if has_task
+        && hackman_task::Backend::for_pool(plan.pool.as_deref()) != hackman_task::Backend::OpenShell
     {
-        return Err(bad("agent tasks require an OpenShell pool"));
+        return Err(bad("sandbox tasks require an OpenShell pool"));
     }
     let request = format!("submit/{id}");
     s.send(
@@ -347,6 +330,22 @@ pub async fn dispatch(
 async fn prepare(s: &Api, org: &str, yaml: &str, event: &Value) -> Result<PreparedWorkflow> {
     let workflow =
         brokkr_engine::process::CompiledWorkflow::parse(yaml).map_err(|e| bad(&e.to_string()))?;
+    match event.get("repo") {
+        Some(value)
+            if !value
+                .as_str()
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(owner, name)| {
+                    owner == org && !name.is_empty() && !name.contains('/')
+                }) =>
+        {
+            return Err(bad("repository owner must match organization"));
+        }
+        None if workflow.requires_repository() => {
+            return Err(bad("workflow steps require event.repo"));
+        }
+        _ => {}
+    }
     workflow
         .prepare(event, |bytes| s.chunks.put(org, bytes.into()))
         .await
@@ -389,8 +388,8 @@ async fn registration_token(
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let pool = runner_pool(&h)?;
-    let permission = match brokkr_agent::Backend::for_pool(pool.as_deref()) {
-        brokkr_agent::Backend::OpenShell => crate::access::Action::Policies,
+    let permission = match hackman_task::Backend::for_pool(pool.as_deref()) {
+        hackman_task::Backend::OpenShell => crate::access::Action::Policies,
         _ => crate::access::Action::Runners,
     };
     s.authorize(&org, &h, permission, true).await?;
@@ -434,7 +433,7 @@ async fn show(
             .await
             .map_err(unavailable)?;
         let mut steps = vec![];
-        for (i, step) in spec.steps.iter().enumerate() {
+        for (i, step) in spec.steps().iter().enumerate() {
             let rec = guid(&job, &format!("step{}", i + 1)).to_string();
             let (r, text) = s.logs.read(&plan, &rec).await.map_err(unavailable)?;
             let result = r["result"].as_str().map(crate::wire::conclusion);
@@ -447,7 +446,7 @@ async fn show(
         } else {
             "queued"
         };
-        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
+        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"service":j.service,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

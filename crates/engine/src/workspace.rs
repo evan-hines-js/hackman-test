@@ -86,7 +86,7 @@ impl Update {
             Self::Governance {
                 previous, document, ..
             } => {
-                let revision: brokkr_agent::policy::Revision = serde_json::from_str(document)?;
+                let revision: hackman_task::policy::Revision = serde_json::from_str(document)?;
                 revision.governance.validate()?;
                 ensure!(
                     items.get(State::GOVERNANCE, &0) == previous.as_ref(),

@@ -25,17 +25,27 @@ pub struct Step {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 struct Job {
-    #[serde(default)]
     name: Option<String>,
     needs: Option<Strings>,
-    runs_on: Option<Strings>,
-    #[serde(default)]
+    timeout_minutes: Option<f64>,
+    #[serde(flatten)]
+    body: JobBody,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum JobBody {
+    Task { task: hackman_task::Task },
+    Steps(StepJob),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct StepJob {
+    runs_on: Strings,
     steps: Vec<Step>,
-    agent: Option<brokkr_agent::AgentTask>,
-    uses: Option<String>,
-    with: Option<brokkr_agent::AgentTask>,
     strategy: Option<Strategy>,
     #[serde(default)]
     outputs: Map,
@@ -43,7 +53,6 @@ struct Job {
     env: Map,
     defaults: Option<Defaults>,
     permissions: Option<Value>,
-    timeout_minutes: Option<f64>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -86,48 +95,66 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<brokkr_agent::AgentTask>,
+    #[serde(flatten)]
+    pub execution: Execution,
     pub key: String,
     pub name: String,
     pub needs: Vec<usize>,
-    pub labels: Vec<String>,
     pub matrix: Map,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Execution {
+    Task { task: hackman_task::Task },
+    Steps(StepPlan),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepPlan {
+    pub labels: Vec<String>,
     pub steps: Vec<Step>,
     pub env: Map,
     pub defaults: BTreeMap<String, String>,
     pub outputs: Map,
     pub id_token: bool,
-    pub timeout_seconds: u64,
+}
+
+impl JobSpec {
+    pub fn task(&self) -> Option<&hackman_task::Task> {
+        match &self.execution {
+            Execution::Task { task } => Some(task),
+            Execution::Steps(_) => None,
+        }
+    }
+    pub fn step_plan(&self) -> Option<&StepPlan> {
+        match &self.execution {
+            Execution::Steps(plan) => Some(plan),
+            Execution::Task { .. } => None,
+        }
+    }
+    pub fn steps(&self) -> &[Step] {
+        self.step_plan().map_or(&[], |plan| plan.steps.as_slice())
+    }
+    pub fn id_token(&self) -> bool {
+        self.step_plan().is_some_and(|plan| plan.id_token)
+    }
 }
 
 impl Job {
-    fn agent_task(&self) -> Result<Option<&brokkr_agent::AgentTask>> {
-        let task = match (&self.agent, self.uses.as_deref(), &self.with) {
-            (None, None, None) => return Ok(None),
-            (Some(task), None, None) | (None, Some("brokkr/agent@v1"), Some(task)) => task,
-            _ => anyhow::bail!("expected agent or uses: brokkr/agent@v1 with task inputs"),
-        };
+    fn validate_task(&self, task: &hackman_task::Task) -> Result<()> {
         task.validate()?;
-        ensure!(
-            self.steps.is_empty()
-                && self.runs_on.is_none()
-                && self.outputs.is_empty()
-                && self.env.is_empty()
-                && self.strategy.is_none()
-                && self.defaults.is_none()
-                && self.permissions.is_none(),
-            "agent tasks accept name, needs, and timeout-minutes"
-        );
         if let Some(source) = &task.context {
             ensure!(
                 self.needs
                     .as_ref()
                     .is_some_and(|n| n.list().contains(&source.job)),
-                "agent context must name a direct dependency"
+                "task context must name a direct dependency"
             );
         }
-        Ok(Some(task))
+        Ok(())
     }
 }
 
@@ -141,19 +168,27 @@ impl Workflow {
         let mut specs = Vec::new();
         let mut groups = BTreeMap::new();
         for (key, job) in &self.jobs {
-            if job.agent_task()?.is_none() {
-                ensure!(
-                    job.runs_on.is_some() && !job.steps.is_empty(),
-                    "{key}: job requires runs-on and steps"
-                );
-            }
-            ensure!(
-                job.steps
-                    .iter()
-                    .all(|s| s.run.is_some() != s.uses.is_some()),
-                "{key}: each step requires one run or uses"
-            );
-            let matrix = combinations(job.strategy.as_ref())?;
+            let strategy = match &job.body {
+                JobBody::Task { task } => {
+                    job.validate_task(task)?;
+                    None
+                }
+                JobBody::Steps(steps) => {
+                    ensure!(
+                        !steps.runs_on.list().is_empty() && !steps.steps.is_empty(),
+                        "{key}: job requires runs-on and steps"
+                    );
+                    ensure!(
+                        steps
+                            .steps
+                            .iter()
+                            .all(|s| s.run.is_some() != s.uses.is_some()),
+                        "{key}: each step requires one run or uses"
+                    );
+                    steps.strategy.as_ref()
+                }
+            };
+            let matrix = combinations(strategy)?;
             let first = specs.len();
             ensure!(first + matrix.len() <= 256, "workflow exceeds 256 jobs");
             for values in matrix {
@@ -179,15 +214,6 @@ impl Workflow {
     }
 
     fn spec(&self, key: &str, job: &Job, matrix: Map) -> Result<JobSpec> {
-        let mut env = self.env.clone();
-        env.extend(job.env.clone());
-        let mut defaults = BTreeMap::new();
-        for level in [self.defaults.as_ref(), job.defaults.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            defaults.extend(level.run.clone());
-        }
         let base = job.name.as_deref().unwrap_or(key);
         let name = if matrix.is_empty() {
             base.into()
@@ -197,29 +223,43 @@ impl Workflow {
                 matrix.values().map(scalar).collect::<Vec<_>>().join(", ")
             )
         };
-        let perm = job.permissions.as_ref().or(self.permissions.as_ref());
         let minutes = job.timeout_minutes.unwrap_or(360.);
         ensure!(
             minutes.is_finite() && minutes > 0. && minutes <= 43200.,
             "invalid timeout for {key}"
         );
         Ok(JobSpec {
-            agent: job.agent_task()?.cloned(),
             key: key.into(),
             name,
             needs: vec![],
-            labels: job
-                .runs_on
-                .as_ref()
-                .map_or_else(Vec::new, |r| r.list().to_vec()),
+            execution: match &job.body {
+                JobBody::Task { task } => Execution::Task { task: task.clone() },
+                JobBody::Steps(steps) => Execution::Steps(self.step_plan(steps)),
+            },
             matrix,
+            timeout_seconds: (minutes * 60.).ceil() as u64,
+        })
+    }
+
+    fn step_plan(&self, job: &StepJob) -> StepPlan {
+        let mut env = self.env.clone();
+        env.extend(job.env.clone());
+        let mut defaults = BTreeMap::new();
+        for level in [self.defaults.as_ref(), job.defaults.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            defaults.extend(level.run.clone());
+        }
+        let perm = job.permissions.as_ref().or(self.permissions.as_ref());
+        StepPlan {
+            labels: job.runs_on.list().to_vec(),
             steps: job.steps.clone(),
             env,
             defaults,
             outputs: job.outputs.clone(),
             id_token: perm.is_some_and(|p| p == "write-all" || p["id-token"] == "write"),
-            timeout_seconds: (minutes * 60.).ceil() as u64,
-        })
+        }
     }
 
     pub fn matches(&self, event: &Value) -> Result<bool> {

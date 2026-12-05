@@ -396,13 +396,15 @@ async fn a_reconnected_runner_can_acknowledge_a_stop_after_replay() {
 async fn sandbox_admission_is_atomic_with_the_lease_across_replay() {
     for job in [
         "runs-on: self-hosted\n    steps: [{run: echo ok}]",
-        "uses: brokkr/agent@v1\n    with: {prompt: review}",
+        "task: {service: invoice, input: {month: May}}",
     ] {
-        simulate_sandbox(job).await;
+        for permits in [false, true] {
+            simulate_sandbox(job, permits).await;
+        }
     }
 }
 
-async fn simulate_sandbox(job: &str) {
+async fn simulate_sandbox(job: &str, permits: bool) {
     let rule = serde_json::json!({"selector":{"env":"prod"},"requires":{"/providers":[]}});
     let source = format!("on: push\njobs:\n  task:\n    {job}");
     let mut plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
@@ -443,8 +445,13 @@ async fn simulate_sandbox(job: &str) {
         .unwrap();
     let mut current = None;
     for (number, exception) in [false, true, false].into_iter().enumerate() {
-        let mut registry = serde_json::json!({"agents":{"sandbox":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1},"providers":["forge"]}}},
+        let mut registry = serde_json::json!({"agents":{"sandbox":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1},"source":{"template":"sim"},"workflow_steps":true,"tasks":{"invoice":{"program":"/usr/bin/java","args":["-jar","/opt/invoice.jar"]}},"providers":["forge"]}}},
                 "policies":{"production":rule},"exceptions":[]});
+        if !permits {
+            let sandbox = &mut registry["agents"]["sandbox"]["sandbox"];
+            sandbox["workflow_steps"] = serde_json::json!(false);
+            sandbox["tasks"] = serde_json::json!({"other":{"program":"/bin/true"}});
+        }
         if exception {
             registry["exceptions"] = serde_json::json!([{"agent":"sandbox","policy":"production","reason":"approved for test","expires_at":10,"approved_requirement":rule}]);
         }
@@ -462,12 +469,12 @@ async fn simulate_sandbox(job: &str) {
             .unwrap();
         let org = &world.orgs[0];
         for rows in [&org.rows, &org.replay()] {
-            check_sandbox_decisions(rows, exception);
+            check_sandbox_decisions(rows, exception, permits);
         }
     }
 }
 
-fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
+fn check_sandbox_decisions(rows: &Rows<State>, exception: bool, permits: bool) {
     let held = HeldRows::of(rows.clone());
     for now in [9_999, 10_000, 10_001] {
         for openshell in [false, true] {
@@ -483,7 +490,8 @@ fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
             };
             let mut ctx = Ctx::at(now, command.route(), 0, brando_crypto::sha256);
             let decision = Queue::decide(&state::items(&held), &command, &mut ctx);
-            let allowed = openshell && exception && now < 10_000;
+            let admitted = openshell && exception && now < 10_000;
+            let allowed = admitted && permits;
             assert_eq!(
                 decision
                     .facts()
@@ -494,6 +502,8 @@ fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
             if allowed {
                 assert!(matches!(decision.reply(), Some(Reply::Assignment(a)) if
                     a.admission.as_ref().is_some_and(|admission| admission.excepted == ["production"])));
+            } else if admitted {
+                assert!(matches!(decision.reply(), Some(Reply::Idle)));
             } else if openshell {
                 assert!(matches!(decision.reply(), Some(Reply::PolicyDenied(_))));
             } else {

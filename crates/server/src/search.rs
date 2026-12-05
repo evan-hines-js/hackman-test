@@ -52,13 +52,16 @@ async fn saved(
     s.authorize(&org, &h, Action::View, false).await?;
     let run = s.read(&org, &id).await?;
     let header = run.search_job(&repository(&org)).ok_or_else(missing)?;
-    let event: Value = s
+    let spec: brokkr_engine::workflow::JobSpec = s
         .chunks
-        .json(&org, &header.source.event)
+        .json(&org, &header.source.spec)
         .await
         .map_err(unavailable)?;
     Ok(Json(
-        event.get("search_evidence").cloned().ok_or_else(missing)?,
+        spec.task()
+            .and_then(|task| task.input.get("evidence"))
+            .cloned()
+            .ok_or_else(missing)?,
     ))
 }
 
@@ -96,10 +99,30 @@ async fn ask(
     let snapshot = crate::knowledge::capture(&s, &org, &catalog).await?;
     let records = serde_json::to_string(&snapshot).map_err(unavailable)?;
     let digest = brando_crypto::sha256_hex(records.as_bytes());
-    let prompt =
-        format!("Keep the answer under 150 words.\n\nEvidence:\n{records}\n\nQuestion: {question}");
-    let task = json!({"prompt":prompt,"skills":catalog.skills});
-    let event = json!({"repo":repository(&org),"name":"workflow_dispatch","ref":"refs/heads/knowledge-search","sha":&digest[..40],"search_evidence":snapshot,"publication":catalog.publication});
-    let id = crate::api::dispatch_agent(&s, &org, &key, question, "search", task, &event).await?;
+    let task = hackman_task::Task {
+        service: brokkr_engine::knowledge::SEARCH_SERVICE.into(),
+        context: None,
+        skills: Some(catalog.skills),
+        input: json!({"prompt":question,"evidence":snapshot}),
+    };
+    let event = json!({"repo":repository(&org),"name":"workflow_dispatch","ref":"refs/heads/knowledge-search","sha":&digest[..40],"publication":catalog.publication});
+    let id = crate::api::dispatch_task(
+        &s,
+        &org,
+        &key,
+        question,
+        crate::api::TaskJob {
+            key: "search",
+            task,
+            minutes: 30,
+            pool: s
+                .config
+                .organizations
+                .get(&org)
+                .and_then(|o| o.search_runner_pool.clone()),
+        },
+        &event,
+    )
+    .await?;
     Ok(Json(json!({"run_id":id})))
 }

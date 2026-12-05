@@ -128,8 +128,8 @@ impl Config {
             );
             for (source, target) in &cfg.runner_pool_routes {
                 ensure!(
-                    brokkr_agent::Backend::for_pool(Some(source))
-                        == brokkr_agent::Backend::for_pool(Some(target))
+                    hackman_task::Backend::for_pool(Some(source))
+                        == hackman_task::Backend::for_pool(Some(target))
                         && !cfg.runner_pool_routes.contains_key(target),
                     "pool routes must point directly to a pool with the same execution backend"
                 );

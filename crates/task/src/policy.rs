@@ -34,10 +34,10 @@ pub struct Profile {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct Sandbox {
+    pub tasks: BTreeMap<String, Entrypoint>,
+    pub workflow_steps: bool,
     pub policy: Value,
-    pub image: Option<String>,
-    pub template: Option<String>,
-    pub rootfs_archive: Option<String>,
+    pub source: Option<ImageSource>,
     pub provision_timeout_seconds: Option<std::num::NonZeroU32>,
     pub create_retry_seconds: Option<u32>,
     pub providers: Vec<String>,
@@ -49,10 +49,57 @@ pub struct Sandbox {
     pub driver_config: Option<Value>,
     pub expose: Option<u16>,
     pub expose_authorization_mode: Option<String>,
-    pub command: Vec<String>,
     pub restart_policy: Option<String>,
     pub tty: bool,
     pub approval_mode: Option<String>,
+}
+
+/// The profile owns argv. Workflow input is delivered exclusively on stdin.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entrypoint {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub output: OutputFormat,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Report,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    Image(String),
+    Template(String),
+    RootfsArchive(String),
+}
+
+pub struct Launch<'a> {
+    pub source: &'a ImageSource,
+    pub handler: Handler<'a>,
+}
+
+pub enum Handler<'a> {
+    WorkflowSteps,
+    Task(&'a Entrypoint),
+}
+
+impl Sandbox {
+    pub fn handler(&self, service: Option<&str>) -> Option<Launch<'_>> {
+        let source = self.source.as_ref()?;
+        let handler = match service {
+            Some(name) => self.tasks.get(name).map(Handler::Task),
+            None => self.workflow_steps.then_some(Handler::WorkflowSteps),
+        }?;
+        Some(Launch { source, handler })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -124,17 +171,15 @@ impl Sandbox {
         openshell_policy_schema::parse_policy_bytes(&serde_json::to_vec(&self.policy)?)
             .map_err(|e| anyhow::anyhow!("OpenShell policy: {e:#}"))?;
         ensure!(
-            [
-                self.image.is_some(),
-                self.template.is_some(),
-                self.rootfs_archive.is_some()
-            ]
-            .into_iter()
-            .filter(|v| *v)
-            .count()
-                <= 1,
-            "choose one sandbox source"
+            self.source.is_some() || (self.tasks.is_empty() && !self.workflow_steps),
+            "select a sandbox source before enabling workloads"
         );
+        if let Some(ImageSource::Template(name)) = &self.source {
+            ensure!(
+                !name.trim().is_empty() && !name.contains(['\0', '\n', '\r']),
+                "invalid sandbox template name"
+            );
+        }
         for (name, value) in &self.environment {
             ensure!(
                 !name.contains(['\n', '\r', '\0']),
@@ -145,7 +190,16 @@ impl Sandbox {
                 "OpenShell environment variable {name} must be single-line text. Use compact JSON for configuration."
             );
         }
-        if let Some(image) = &self.image {
+        for (name, entry) in &self.tasks {
+            ensure!(crate::valid_service(name), "invalid task service name");
+            ensure!(
+                entry.program.starts_with('/')
+                    && !entry.program.contains('\0')
+                    && entry.args.iter().all(|arg| !arg.contains('\0')),
+                "task {name} needs an absolute executable and valid argv"
+            );
+        }
+        if let Some(ImageSource::Image(image)) = &self.source {
             ensure!(
                 image
                     .rsplit_once("@sha256:")
@@ -157,7 +211,7 @@ impl Sandbox {
                 "sandbox image must be pinned by digest"
             );
         }
-        if let Some(name) = &self.rootfs_archive {
+        if let Some(ImageSource::RootfsArchive(name)) = &self.source {
             ensure!(
                 !name.starts_with('.')
                     && name

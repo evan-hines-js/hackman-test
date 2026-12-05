@@ -53,8 +53,8 @@ impl Process {
                 id: task.clone(),
                 name: Some(Label::new(&job.name)?),
                 kind: NodeKind::Task(Task::Service {
-                    job: JobType::new(if job.agent.is_some() {
-                        brokkr_agent::JOB_TYPE
+                    job: JobType::new(if job.task().is_some() {
+                        hackman_task::JOB_TYPE
                     } else {
                         "brokkr.job"
                     })?,
@@ -193,6 +193,10 @@ pub struct CompiledWorkflow {
     jobs: Vec<JobSpec>,
 }
 impl CompiledWorkflow {
+    pub fn requires_repository(&self) -> bool {
+        self.jobs.iter().any(|job| job.step_plan().is_some())
+    }
+
     pub fn parse(yaml: &str) -> Result<Self> {
         let workflow = crate::workflow::Workflow::parse(yaml)?;
         let jobs = workflow.plan()?;
@@ -224,17 +228,19 @@ impl CompiledWorkflow {
         for spec in self.jobs {
             let body = store(serde_json::to_vec(&spec)?).await?;
             jobs.push(PreparedJob {
-                agent: spec.agent.is_some(),
+                service: spec.task().map(|task| task.service.clone()),
+                labels: spec
+                    .step_plan()
+                    .map_or_else(Vec::new, |plan| plan.labels.clone()),
                 header: JobHeader {
+                    id_token: spec.id_token(),
                     key: spec.key,
                     needs: spec.needs,
-                    id_token: spec.id_token,
                     source: StoredPayload {
                         spec: body,
                         event: event_ref.clone(),
                     },
                 },
-                labels: spec.labels,
                 timeout_ms: i64::try_from(spec.timeout_seconds * 1000)?,
             });
         }

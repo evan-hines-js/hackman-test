@@ -55,7 +55,9 @@ pub fn page(
             status: run.status().into(),
             conclusion: run.outcome(),
             search_outcome: match run.jobs.as_slice() {
-                [job] if job.agent => job.outputs.get("search_outcome").cloned(),
+                [job] if job.service.as_deref() == Some(crate::knowledge::SEARCH_SERVICE) => {
+                    job.outputs.get("search_outcome").cloned()
+                }
                 _ => None,
             },
             submitted_ms: submitted,

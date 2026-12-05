@@ -1,10 +1,42 @@
 # Hackman
 
-Hackman queues questions for sandboxed agents and runs them on OpenShell, backed by Niro and Brando. The demo searches project records, client contacts, and signed contracts for Northline Construction, a fictional contractor. Platform publishes skills from Git and configures source access. Security manages sandbox policy and exceptions. The earlier Gitea review and Actions runner work is preserved on `archive/brokkr-gha`.
+Hackman runs finite workloads in policy-governed sandboxes. Niro tracks workflow dependencies. Hackman leases ready jobs to eligible workers, provisions OpenShell, runs the approved executable, records outputs, and removes the sandbox. Brando persists the control plane. A customer executable has no dependency on Brando, Niro, or an AI model.
+
+## Run a task
+
+The worker profile selects the sandbox source and the commands it can run. For example, these fields in a profile's `sandbox` section enable a Java report generator. The operator supplies the image digest and the native OpenShell `policy` for the filesystem and network access it needs.
+
+```yaml
+source:
+  image: registry.example.com/ledger@sha256:<digest>
+tasks:
+  quarterly-report:
+    program: /usr/bin/java
+    args: ["-jar", "/opt/ledger/report.jar"]
+    output: text
+```
+
+Submit the following workflow as the `workflow` string in an authenticated `POST /api/orgs/{org}/runs`. A workflow consisting entirely of named tasks can omit `event`. An optional `X-Brokkr-Runner-Pool` header selects the OpenShell pool. Use the returned run ID to retrieve status and outputs.
+
+```yaml
+name: Quarterly report
+jobs:
+  report:
+    timeout-minutes: 15
+    task:
+      service: quarterly-report
+      input: {quarter: 4}
+```
+
+The guest receives `{"task_id":"<job UUID>","input":{"quarter":4}}` on stdin. The ID stays stable across redelivery so an executable can deduplicate external writes. The profile sets a fixed argv and selects a digest-pinned OCI image, gateway template, or packaged rootfs archive. Images must support OpenShell sandbox execution and provide `/bin/sleep` for the sandbox lifetime. The executable's stdout becomes the `result` output on exit zero. For named outputs, set `output: report` and write `{"status":"success","outputs":{"file":"report.csv"}}`. A handled failure can return `{"status":"failure","message":"Missing ledger for Q4","outputs":{"partial":"October totals"}}` on exit zero. Each output value is a string bounded to 64 KiB.
+
+To pass a result into another task, declare `needs: report` on that job and `context: {job: report, output: file}` inside its `task`. Hackman includes the selected value as `context` alongside the new input. Published skill groups can contribute an optional `instructions` string. Executables implement the input contract they need. OpenShell profiles explicitly opt into Actions step execution with `workflow_steps: true`.
 
 ## Search workspace
 
-Open **Search** to ask an OpenShell agent a question across the organization’s published knowledge sources. Each submission creates an independent job in the organization's search queue with a 30-minute execution limit. The Northline lab has four search workers and four shared model inference slots. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages agent profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
+The Northline Construction demo uses the named `knowledge-search` task to investigate project records, client contacts, and signed contracts. The profile maps this task to the bundled OpenCode executable.
+
+Open **Search** to ask an OpenShell agent a question across the organization’s published knowledge sources. Each submission creates an independent job in the organization's search queue with a 30-minute execution limit. The Northline lab has four search workers and four shared model inference slots. Open its link to follow progress, inspect the answer and read the evidence captured when the job was submitted. **Queued and running** shows outstanding work. **All searches** includes completed, cancelled and failed jobs. **Platform** manages sandbox profiles, connections and workers. **Security** manages sandbox requirements and approved exceptions.
 
 Failed searches show the last stage in **Run details**. If the issue includes an `HM-…` worker reference, give it to ops. Ops can search the runner log for that exact string and use the sandbox name to inspect gateway events. For an HTTP service error, look up the reference in the Hackman server log. OpenShell profile validation identifies invalid environment keys without returning their values.
 

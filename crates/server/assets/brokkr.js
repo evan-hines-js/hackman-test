@@ -111,8 +111,8 @@ function runView(run, bpmn = endpoint + "/bpmn") {
   byId("title").textContent = run.workflow || run.id;
   document.title = byId("title").textContent + " · Hackman";
   const meta = el("div", undefined, "meta");
-  const searchOutcome = run.jobs.length === 1 && run.jobs[0].outputs?.search_outcome;
-  meta.append(badge(searchOutcome || run.conclusion || run.status));
+  const searchOutcome = job => job.service === "knowledge-search" && job.outputs?.search_outcome;
+  meta.append(badge((run.jobs.length === 1 && searchOutcome(run.jobs[0])) || run.conclusion || run.status));
   for (const value of [run.repository, run.ref, run.sha?.slice(0, 12)]) {
     if (value) meta.append(el("span", value));
   }
@@ -135,10 +135,11 @@ function runView(run, bpmn = endpoint + "/bpmn") {
   run.jobs.forEach((job, j) => {
     const card = el("article");
     const head = el("div", undefined, "job");
-    head.append(el("h2", job.name), badge(job.outputs?.search_outcome || job.conclusion || job.status));
+    head.append(el("h2", job.name), badge(searchOutcome(job) || job.conclusion || job.status));
     card.append(head);
+    if (job.service) card.append(el("p", "Task service · " + job.service, "meta"));
     if (job.runner) card.append(el("p", "Runner · " + job.runner, "meta"));
-    if (job.agent && job.status === "running" && job.started_ms) {
+    if (job.service && job.status === "running" && job.started_ms) {
       const timing = el("p", undefined, "meta");
       const clock = el("time");
       clock.dataset.started = job.started_ms;
@@ -154,10 +155,16 @@ function runView(run, bpmn = endpoint + "/bpmn") {
       const label = {failure:"Job failed.", timed_out:"Job reached its time limit.", cancelled:"Job was cancelled."};
       card.append(el("p", label[job.conclusion] + (job.log || job.steps.length || job.issues?.length ? "" : " No diagnostic log was recorded.")));
     }
-    if (job.agent && job.outputs?.result) {
-      card.append(el("h3", "Agent response"), el("pre", job.outputs.result));
+    if (job.service && job.outputs) {
+      if (job.outputs.source_reads !== undefined && job.service === "knowledge-search") {
+        if (job.outputs.result) card.append(el("h3", "Answer"), el("pre", job.outputs.result));
+        searchArtifacts(job.outputs, card);
+      } else {
+        for (const [name, value] of Object.entries(job.outputs)) {
+          card.append(el("h3", name === "result" ? "Result" : name), el("pre", value));
+        }
+      }
     }
-    if (job.agent) searchArtifacts(job.outputs, card);
     job.steps.forEach((step, i) => {
       const detail = el("details");
       detail.id = "log-" + j + "-" + i;
@@ -220,7 +227,7 @@ async function init() {
   const manages = ["owner","admin","maintainer"].includes(role);
   const areas = [
     {home:"search", pages:[["search","Knowledge base"],["reviews","Pull requests"]]},
-    {home:"knowledge", pages:[["knowledge","Knowledge catalog"],["profiles","Agent profiles"],["repositories","Connections"],["runners","Workers"],["runs","Run history"]]},
+    {home:"knowledge", pages:[["knowledge","Knowledge catalog"],["profiles","Sandbox profiles"],["repositories","Connections"],["runners","Workers"],["runs","Run history"]]},
     {home:"policies", pages:[["policies","Sandbox policies"]]}
   ];
   const area = areas.find(a=>a.pages.some(([route])=>route===page));

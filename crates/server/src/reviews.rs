@@ -206,7 +206,7 @@ async fn draft(
     );
     let event = json!({"repo":format!("{org}/{}",repo.name),"name":"workflow_dispatch","ref":format!("refs/pull/{n}/head"),"sha":revision.head});
     let key = crate::api::agent_request_id(&h)?;
-    let run = crate::api::dispatch_agent(
+    let run = crate::api::dispatch_task(
         &s,
         &org,
         &format!(
@@ -214,8 +214,17 @@ async fn draft(
             revision.base, revision.head
         ),
         &format!("Review {} #{n}", repo.name),
-        "review",
-        json!({"prompt":prompt}),
+        crate::api::TaskJob {
+            key: "review",
+            minutes: 10,
+            pool: Some(hackman_task::POOL.into()),
+            task: hackman_task::Task {
+                service: "review-change".into(),
+                input: json!({"prompt":prompt}),
+                context: None,
+                skills: None,
+            },
+        },
         &event,
     )
     .await?;
@@ -234,7 +243,7 @@ async fn publish(
 ) -> Result<Json<Value>> {
     s.authorize(&org, &h, Action::Submit, true).await?;
     let body = review.body.trim();
-    if body.is_empty() || body.len() > brokkr_agent::RESULT_LIMIT {
+    if body.is_empty() || body.len() > hackman_task::RESULT_LIMIT {
         return Err(bad("A review must contain 1 to 65536 bytes."));
     }
     let repo = Repository::open(&s, &org, &id).await?;

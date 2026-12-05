@@ -90,8 +90,8 @@ impl Listener {
             &B64.decode(token.split('.').nth(1).context("enrollment claims")?)?,
         )?;
         ensure!(
-            brokkr_agent::Backend::for_pool(claims["pool"].as_str())
-                != brokkr_agent::Backend::Stock,
+            hackman_task::Backend::for_pool(claims["pool"].as_str())
+                != hackman_task::Backend::Stock,
             "worker requires a native runner registration pool"
         );
         let key = RsaKeyPair::generate(KeySize::Rsa2048)

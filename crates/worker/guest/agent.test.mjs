@@ -39,12 +39,23 @@ const read = (tool, records) => ({type:"tool_use", part:{tool, state:{
 function simulate(turns, {budget = 6, snapshot = [], live = true, model = "demo/fixture"} = {}) {
   const guest = fileURLToPath(new URL("./agent.mjs", import.meta.url));
   const result = spawnSync(process.execPath, ["--import", "data:text/javascript,"+encodeURIComponent(fixture), guest], {
-    input:JSON.stringify({prompt:"Find the linked records", search:{snapshot_refs:snapshot, live}}),
+    input:JSON.stringify({input:{prompt:"Find the linked records", evidence:{sources:Object.groupBy(snapshot.map(ref => {const i=ref.indexOf("/"); return {source:ref.slice(0,i), id:ref.slice(i+1)};}), row=>row.source), tool_sources:live?{catalog:"catalog"}:{}}}}),
     encoding:"utf8", env:{...process.env, OPENCODE_CONFIG_CONTENT:JSON.stringify({model}),
       HACKMAN_SEARCH_TOOL_BUDGET:String(budget), TURNS:JSON.stringify(turns)}
   });
   assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
+  const report = JSON.parse(result.stdout);
+  const outputs = report.outputs;
+  if (report.status === "failure") assert.ok(report.message.length);
+  if (outputs.draft) assert.notEqual(outputs.result, outputs.draft);
+  return {
+    outcome: report.status === "failure" ? {kind:"failed", code:outputs.error_code, draft:outputs.draft}
+      : outputs.search_outcome === "resolved" ? {kind:"resolved", answer:outputs.result}
+      : {kind:outputs.search_outcome, draft:outputs.draft},
+    evidence:JSON.parse(outputs.source_reads), limitations:JSON.parse(outputs.limitations),
+    tool_budget:{used:Number(outputs.tool_calls_used), limit:Number(outputs.tool_call_limit)},
+    omitted_reads:Number(outputs.omitted_reads || 0)
+  };
 }
 
 test("a resumed search can finish early citing live and snapshot records", () => {

@@ -1,8 +1,8 @@
-//! The workflow-to-worker contract for an agent service task.
+//! The workflow-to-worker contract for a policy-bound sandbox task.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const JOB_TYPE: &str = "brokkr.agent";
+pub const JOB_TYPE: &str = "hackman.task";
 pub const POOL: &str = "openshell-ci";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,8 +26,9 @@ pub const RESULT_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentTask {
-    pub prompt: String,
+pub struct Task {
+    pub service: String,
+    pub input: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<skills::Skills>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,46 +42,46 @@ pub struct OutputRef {
     pub output: String,
 }
 
-/// Only this value crosses the sandbox boundary.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentInput {
-    pub prompt: String,
-    pub context: Option<String>,
+pub struct TaskInput {
+    pub task_id: String,
+    pub input: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub search: Option<SearchInput>,
+    pub context: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub instructions: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SearchInput {
-    pub live: bool,
-    pub snapshot_refs: Vec<String>,
-}
-
-/// Explicitly represents failure to resolve a required predecessor output.
-#[derive(Debug, Serialize, Deserialize)]
-pub enum AgentInvocation {
-    Ready(AgentInput),
+pub enum Invocation {
+    Ready { service: String, payload: TaskInput },
     MissingContext,
 }
 
-impl AgentTask {
+pub fn valid_service(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+impl Task {
     pub fn validate(&self) -> Result<()> {
+        ensure!(valid_service(&self.service), "invalid task service name");
+        let instructions = self
+            .skills
+            .as_ref()
+            .map_or(0, skills::Skills::maximum_instruction_bytes);
         ensure!(
-            !self.prompt.trim().is_empty() && self.prompt.len() <= RESULT_LIMIT,
-            "agent prompt must contain 1 to 65536 bytes"
+            serde_json::to_vec(&self.input)?.len() + instructions <= 4 * 1024 * 1024,
+            "task input and published instructions exceed 4 MiB"
         );
-        if let Some(skills) = &self.skills {
-            ensure!(
-                self.prompt.len() + 2 + skills.maximum_instruction_bytes() <= RESULT_LIMIT,
-                "agent prompt and published instructions exceed 64 KiB"
-            );
-        }
         if let Some(source) = &self.context {
             ensure!(
                 !source.job.is_empty() && !source.output.is_empty(),
-                "agent context requires a job and an output"
+                "task context requires a job and an output"
             );
         }
         Ok(())

@@ -96,7 +96,7 @@ async function reviewsPage() {
           await new Promise(resolve=>setTimeout(resolve,5000));
           continue;
         }
-        const job=run.jobs.find(job=>job.agent);
+        const job=run.jobs.find(job=>job.service);
         if (run.conclusion) {
           finishedId=id;
           const result=job?.outputs?.result;

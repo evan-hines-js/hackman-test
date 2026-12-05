@@ -197,7 +197,7 @@ async fn listener(
     match (method.as_str(), path) {
         ("GET", ["backend"]) => {
             let credential = s.runner(org, rid).await?;
-            Ok(json_response(json!(brokkr_agent::Backend::for_pool(
+            Ok(json_response(json!(hackman_task::Backend::for_pool(
                 credential.pool.as_deref()
             ))))
         }
@@ -310,10 +310,19 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> 
                 s.chunks.json::<Value>(org, &source.event),
             )
             .map_err(unavailable)?;
-            let ws = if spec.agent.is_some() {
+            let ws = if spec.task().is_some() {
                 message::Workspace::default()
             } else {
-                crate::workspace::resolve(s, org, &assignment.repo, &assignment.workspace).await?
+                crate::workspace::resolve(
+                    s,
+                    org,
+                    &assignment.repo,
+                    assignment
+                        .workspace
+                        .as_ref()
+                        .ok_or_else(|| unavailable("missing workflow workspace"))?,
+                )
+                .await?
             };
             let plan = message::guid(id, "plan").to_string();
             let access=auth::mint(&s.key,"job",org,assignment.started/1000,assignment.timeout_ms/1000+600,json!({"id":id,"orch_id":plan,"scp":format!("Actions.Results:{}:{}",id.run,message::guid(id,"job"))})).map_err(unavailable)?;
@@ -331,7 +340,7 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> 
             }
             msg["resources"]["endpoints"][0]["data"]["ResultsServiceUrl"] =
                 json!(s.config.public_url.as_str());
-            if s.oidc.is_some() && spec.id_token {
+            if s.oidc.is_some() && spec.id_token() {
                 msg["resources"]["endpoints"][0]["data"]["GenerateIdTokenUrl"] =
                     json!(format!("{}/oidc/token?api-version=2.0", s.config.origin()));
             }

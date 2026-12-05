@@ -138,12 +138,69 @@ fn exported_bpmn_names_the_jobs_and_escapes_their_display_names() {
 }
 
 #[test]
-fn previously_stored_bpmn_and_typed_jobs_compile_to_the_same_definition() {
-    let legacy = niro::compile(niro::Xml::new(include_str!("fixtures/legacy_needs.bpmn"))).unwrap();
+fn dependency_workflow_matches_its_bpmn_fixture() {
+    let expected = niro::compile(niro::Xml::new(include_str!("fixtures/needs.bpmn"))).unwrap();
     let jobs = Workflow::parse(include_str!("../../../conformance/00020_needs.yaml"))
         .unwrap()
         .plan()
         .unwrap();
     let current = Process::compile(&jobs).unwrap();
-    assert_eq!(legacy, current.definition);
+    assert_eq!(expected, current.definition);
+}
+
+#[test]
+fn named_tasks_compose_without_inheriting_workflow_privileges() {
+    let yaml = r#"
+env: {PRIVATE: internal}
+permissions: write-all
+jobs:
+  prepare:
+    runs-on: local
+    steps: [{run: build}]
+  report:
+    needs: prepare
+    task:
+      service: ledger
+      input: {quarter: 4}
+      context: {job: prepare, output: artifact}
+  deliver:
+    needs: report
+    task: {service: notify, input: null, context: {job: report, output: result}}
+"#;
+    let jobs = Workflow::parse(yaml).unwrap().plan().unwrap();
+    let build = &jobs.iter().find(|j| j.key == "prepare").unwrap();
+    assert!(build.id_token());
+    assert_eq!(build.step_plan().unwrap().env["PRIVATE"], "internal");
+    for job in jobs.iter().filter(|j| j.task().is_some()) {
+        assert!(!job.id_token());
+        let saved = serde_json::to_value(job).unwrap();
+        assert!(
+            saved.get("env").is_none()
+                && saved.get("steps").is_none()
+                && saved.get("id_token").is_none()
+        );
+        let restored: brokkr_engine::workflow::JobSpec = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            restored.task().unwrap().service,
+            job.task().unwrap().service
+        );
+    }
+    let process = Process::compile(&jobs).unwrap();
+    assert_eq!(
+        niro::compile(niro::Xml::new(&process.xml)).unwrap(),
+        process.definition
+    );
+    for extra in [
+        "steps: []",
+        "permissions: write-all",
+        "runs-on: local",
+        "program: /bin/sh",
+    ] {
+        assert!(
+            Workflow::parse(&format!(
+                "jobs:\n  test:\n    task: {{service: audit, input: null}}\n    {extra}"
+            ))
+            .is_err()
+        );
+    }
 }

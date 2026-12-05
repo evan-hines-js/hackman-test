@@ -1,6 +1,6 @@
 //! Stock actions/runner evaluates template tokens and executes the original
 //! steps. The control plane supplies their typed wire representation.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use brokkr_engine::{
     queue::{Assignment, JobId},
     workflow::{JobSpec, Step, scalar},
@@ -177,19 +177,6 @@ pub struct Workspace {
     pub vars: BTreeMap<String, String>,
     pub checkout_token: Option<String>,
 }
-fn snapshot_refs(sources: &Value) -> Vec<String> {
-    let mut refs = Vec::new();
-    for (source, docs) in sources.as_object().into_iter().flatten() {
-        let ids = docs
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|doc| doc["id"].as_str());
-        refs.extend(ids.map(|id| format!("{source}/{id}")));
-    }
-    refs
-}
-
 pub fn build(
     assignment: &Assignment,
     spec: &JobSpec,
@@ -199,6 +186,40 @@ pub fn build(
     workspace: &Workspace,
 ) -> Result<Value> {
     let id = &assignment.id;
+    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":spec.key,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"steps":[]});
+    msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
+    if let Some(task) = spec.task() {
+        // Missing predecessor output is a task failure, never a failed poll that strands a lease.
+        let context = task.context.as_ref().and_then(|source| {
+            assignment
+                .needs
+                .get(&source.job)?
+                .outputs
+                .get(&source.output)
+        });
+        msg["taskInvocation"] = json!(if task.context.is_some() && context.is_none() {
+            hackman_task::Invocation::MissingContext
+        } else {
+            hackman_task::Invocation::Ready {
+                service: task.service.clone(),
+                payload: hackman_task::TaskInput {
+                    task_id: guid(id, "job").to_string(),
+                    input: task.input.clone(),
+                    instructions: match &task.skills {
+                        Some(skills) => skills.instructions(
+                            assignment
+                                .admission
+                                .as_ref()
+                                .context("missing task admission")?,
+                        ),
+                        None => String::new(),
+                    },
+                    context: context.cloned(),
+                },
+            }
+        });
+        return Ok(msg);
+    }
     let repo = assignment.repo.as_str();
     let git_ref = event["ref"].as_str().unwrap_or("refs/heads/main");
     let token = workspace.checkout_token.as_deref().unwrap_or_default();
@@ -211,51 +232,30 @@ pub fn build(
     if spec.needs.is_empty() {
         context_data.as_object_mut().map(|m| m.remove("needs"));
     }
-    let env = if spec.env.is_empty() {
-        vec![]
-    } else {
-        vec![mapping(&json!(spec.env))]
-    };
-    let defaults = if spec.defaults.is_empty() {
-        vec![]
-    } else {
-        vec![mapping(&json!({"run":spec.defaults}))]
-    };
-    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":spec.key,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Vec<_>>()});
-    msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
-    if let Some(task) = &spec.agent {
-        // Missing predecessor output is a task failure, never a failed poll that strands a lease.
-        let context = task.context.as_ref().and_then(|source| {
-            assignment
-                .needs
-                .get(&source.job)?
-                .outputs
-                .get(&source.output)
-        });
-        msg["agentInvocation"] = json!(if task.context.is_some() && context.is_none() {
-            brokkr_agent::AgentInvocation::MissingContext
-        } else {
-            brokkr_agent::AgentInvocation::Ready(brokkr_agent::AgentInput {
-                prompt: match (&task.skills, &assignment.admission) {
-                    (Some(skills), Some(admission)) => {
-                        format!("{}\n\n{}", skills.instructions(admission), task.prompt)
-                    }
-                    _ => task.prompt.clone(),
-                },
-                context: context.cloned(),
-                search: event
-                    .get("search_evidence")
-                    .map(|evidence| brokkr_agent::SearchInput {
-                        live: evidence["tool_sources"]
-                            .as_object()
-                            .is_some_and(|sources| !sources.is_empty()),
-                        snapshot_refs: snapshot_refs(&evidence["sources"]),
-                    }),
-            })
-        });
-    }
-    if !spec.outputs.is_empty() {
-        msg["jobOutputs"] = mapping(&json!(spec.outputs));
+    let plan = spec.step_plan().context("missing workflow steps")?;
+    msg["variables"] = variables;
+    msg["contextData"] = context_data;
+    msg["environmentVariables"] = json!(
+        (!plan.env.is_empty())
+            .then(|| mapping(&json!(plan.env)))
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    msg["defaults"] = json!(
+        (!plan.defaults.is_empty())
+            .then(|| mapping(&json!({"run":plan.defaults})))
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    msg["steps"] = json!(
+        plan.steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| step(id, i, s))
+            .collect::<Vec<_>>()
+    );
+    if !plan.outputs.is_empty() {
+        msg["jobOutputs"] = mapping(&json!(plan.outputs));
     }
     Ok(msg)
 }

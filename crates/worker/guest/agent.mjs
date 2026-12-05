@@ -4,18 +4,29 @@ import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 
-const {prompt, context, search} = JSON.parse(fs.readFileSync(0, "utf8"));
-const input = context == null ? prompt : prompt + "\n\nWorkflow input:\n" + context;
+const {input: {prompt, evidence: search}, context, instructions: skills} = JSON.parse(fs.readFileSync(0, "utf8"));
+const input = [skills, search && "Evidence:\n" + JSON.stringify(search), prompt, context == null ? null : "Workflow input:\n" + context].filter(Boolean).join("\n\n");
+function publish(outputs, message) {
+  const report = message ? {status:"failure", message, outputs} : {status:"success", outputs};
+  process.stdout.write(JSON.stringify(report));
+}
+const errors = {
+  missing_model:"Choose a provider/model in the sandbox profile’s OpenCode configuration, then retry.",
+  invalid_search_budget:"Set HACKMAN_SEARCH_TOOL_BUDGET in the profile to an integer from 0 through 64.",
+  search_stalled:"Search stopped with unused tool calls. Inspect the saved draft and reads, then check tool discovery and the model’s tool-calling behavior before retrying.",
+  agent_interrupted:"OpenCode stopped before completing the investigation. Check the model endpoint and tool availability. Review the saved work before retrying.",
+  answer_too_large:"The answer exceeded 64 KiB. Inspect the saved draft or queue a narrower question.",
+};
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
 if (typeof config.model !== "string" || !config.model.trim()) {
-  process.stdout.write(JSON.stringify({configuration_error:"missing_model"}));
+  publish({error_code:"missing_model"}, errors.missing_model);
   process.exit(0);
 }
 config.share = "disabled";
-const liveSearch = search?.live;
+const liveSearch = Object.keys(search?.tool_sources ?? {}).length > 0;
 const budget = liveSearch ? Number(process.env.HACKMAN_SEARCH_TOOL_BUDGET ?? 6) : 0;
 if (!Number.isInteger(budget) || budget < 0 || budget > 64) {
-  process.stdout.write(JSON.stringify({outcome:{kind:"failed", code:"invalid_search_budget"}}));
+  publish({error_code:"invalid_search_budget"}, errors.invalid_search_budget);
   process.exit(0);
 }
 const ledger = search ? fs.mkdtempSync(path.join(os.tmpdir(), "hackman-calls-")) : null;
@@ -26,7 +37,7 @@ const limit = 64 * 1024;
 const evidence = [];
 let evidenceBytes = 2;
 let omittedReads = 0;
-const references = new Set(search?.snapshot_refs);
+const references = new Set(Object.entries(search?.sources ?? {}).flatMap(([source, records]) => records.map(row => source + "/" + row.id)));
 const failedTools = new Set();
 const instructions = [
   "Use whichever available sources the question needs. Answer in plain language.",
@@ -119,7 +130,21 @@ function finish(outcome, notes = []) {
     outcome.draft = encoded.length <= limit ? draft :
       new TextDecoder().decode(encoded.subarray(0, limit - 64), {stream:true}) + "\n[Draft truncated]";
   }
-  process.stdout.write(JSON.stringify(response));
+  const outputs = {
+    source_reads:JSON.stringify(evidence), limitations:JSON.stringify(response.limitations),
+    tool_calls_used:String(response.tool_budget.used), tool_call_limit:String(budget),
+  };
+  if (omittedReads) outputs.omitted_reads = String(omittedReads);
+  if (outcome.draft) outputs.draft = outcome.draft;
+  if (outcome.kind === "failed") {
+    outputs.error_code = outcome.code;
+    publish(outputs, errors[outcome.code]);
+  } else {
+    outputs.search_outcome = outcome.kind;
+    outputs.result = outcome.kind === "resolved" ? outcome.answer :
+      "Inconclusive. The saved evidence does not establish a complete answer. Review the evidence gaps and the model’s draft.";
+    publish(outputs);
+  }
 }
 function citationsIn(answer) {
   return [...answer.matchAll(/\[([^\]\n]+)\]/g)]
@@ -172,5 +197,5 @@ if (search) {
 } else {
   const result = run(input);
   if (!result || Buffer.byteLength(result) > limit) throw Error("Invalid OpenCode result size");
-  process.stdout.write(JSON.stringify({result}));
+  publish({result});
 }

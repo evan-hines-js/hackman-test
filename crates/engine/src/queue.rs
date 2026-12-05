@@ -121,8 +121,8 @@ pub struct Lease {
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Job {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     pub spec: Json,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
@@ -149,7 +149,9 @@ impl Run {
         let [job] = self.jobs.as_slice() else {
             return None;
         };
-        if !job.agent || self.event.tree().ok()?["repo"].as_str()? != repository {
+        if job.service.as_deref() != Some(crate::knowledge::SEARCH_SERVICE)
+            || self.event.tree().ok()?["repo"].as_str()? != repository
+        {
             return None;
         }
         let header: JobHeader = job.spec.read().ok()?;
@@ -906,11 +908,8 @@ fn claim(
     pool: Option<&str>,
     pool_routes: &BTreeMap<String, String>,
     now: i64,
+    admission: Option<&hackman_task::policy::Admission>,
 ) -> Result<(Then<Queue>, Reply)> {
-    let runner_key = runner.to_owned();
-    if let Some(id) = items.get(State::STOP, &runner_key) {
-        return Ok((Then::new(), Reply::Stop { id: id.clone() }));
-    }
     let mut candidate = None;
     for (id, run) in items.each(State::RUN) {
         let destination = run
@@ -922,14 +921,19 @@ fn claim(
                 run: id.clone(),
                 index,
             };
+            let eligible = admission.map_or(job.service.is_none(), |a| {
+                a.sandbox.handler(job.service.as_deref()).is_some()
+            });
             if let Some(lease) = &job.lease
                 && lease.runner == runner
             {
-                return Ok((Then::new(), redeliver(key, lease, run.cancelled, now)));
+                return Ok((
+                    Then::new(),
+                    redeliver(key, lease, run.cancelled, eligible, now),
+                ));
             }
             if pool == destination
-                && (!job.agent
-                    || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::OpenShell)
+                && eligible
                 && job.lease.is_none()
                 && candidate.is_none()
                 && job.result.is_none()
@@ -968,9 +972,11 @@ fn claim(
     ))
 }
 
-fn redeliver(id: JobId, lease: &Lease, cancelled: bool, now: i64) -> Reply {
+fn redeliver(id: JobId, lease: &Lease, cancelled: bool, eligible: bool, now: i64) -> Reply {
     if cancelled || lease.acknowledged || now >= lease.expires.min(lease.deadline) {
         Reply::Idle
+    } else if !eligible {
+        Reply::PolicyDenied("The profile no longer permits this workload.".into())
     } else {
         Reply::Job {
             id,
@@ -982,7 +988,7 @@ fn redeliver(id: JobId, lease: &Lease, cancelled: bool, now: i64) -> Reply {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assignment {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub admission: Option<brokkr_agent::policy::Admission>,
+    pub admission: Option<hackman_task::policy::Admission>,
     pub id: JobId,
     pub started: i64,
     pub workflow: String,
@@ -991,7 +997,7 @@ pub struct Assignment {
     pub job_count: usize,
     pub timeout_ms: i64,
     pub needs: BTreeMap<String, Dependency>,
-    pub workspace: crate::workspace::DeliveryWorkspace,
+    pub workspace: Option<crate::workspace::DeliveryWorkspace>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1013,24 +1019,16 @@ fn pickup(
         return Ok((Then::new(), Reply::Unregistered));
     };
     if openshell
-        != (brokkr_agent::Backend::for_pool(credential.pool.as_deref())
-            == brokkr_agent::Backend::OpenShell)
+        != (hackman_task::Backend::for_pool(credential.pool.as_deref())
+            == hackman_task::Backend::OpenShell)
     {
         return Ok((Then::new(), Reply::Unregistered));
     }
-    let (mut round, reply) = claim(
-        items,
-        runner,
-        &credential.labels,
-        credential.pool.as_deref(),
-        pool_routes,
-        now,
-    )?;
-    let Reply::Job { id, started } = reply else {
-        return Ok((round, reply));
-    };
+    if let Some(id) = items.get(State::STOP, runner) {
+        return Ok((Then::new(), Reply::Stop { id: id.clone() }));
+    }
     let admission = if openshell {
-        let registry: brokkr_agent::policy::Revision = items
+        let registry: hackman_task::policy::Revision = items
             .get(State::GOVERNANCE, &0)
             .map(|raw| serde_json::from_str(raw))
             .transpose()?
@@ -1042,18 +1040,30 @@ fn pickup(
     } else {
         None
     };
+    let (mut round, reply) = claim(
+        items,
+        runner,
+        &credential.labels,
+        credential.pool.as_deref(),
+        pool_routes,
+        now,
+        admission.as_ref(),
+    )?;
+    let Reply::Job { id, started } = reply else {
+        return Ok((round, reply));
+    };
     let run = items
         .get(State::RUN, &id.run)
         .context("claimed run missing")?;
     let job = &run.jobs[id.index];
     let event = run.event.tree()?;
-    let repo = event["repo"]
-        .as_str()
-        .context("missing repository")?
-        .to_owned();
-    let workspace = if let Some(v) = items.get(State::DELIVERY, &id) {
-        v.clone()
+    let repo = event["repo"].as_str().unwrap_or_default().to_owned();
+    let workspace = if job.service.is_some() {
+        None
+    } else if let Some(v) = items.get(State::DELIVERY, &id) {
+        Some(v.clone())
     } else {
+        ensure!(!repo.is_empty(), "workflow steps require a repository");
         let workspace = DeliveryWorkspace::Layers {
             organization: items
                 .get(State::SETTINGS, &String::new())
@@ -1069,7 +1079,7 @@ fn pickup(
             job: id.clone(),
             workspace: workspace.clone(),
         });
-        workspace
+        Some(workspace)
     };
     let header: JobHeader = job.spec.read()?;
     let mut needs = BTreeMap::new();
@@ -1133,8 +1143,8 @@ pub struct PreparedWorkflow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedJob {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     pub header: JobHeader,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
@@ -1147,7 +1157,7 @@ impl PreparedWorkflow {
             .iter()
             .map(|input| {
                 Ok(Job {
-                    agent: input.agent,
+                    service: input.service.clone(),
                     spec: Json::of(&input.header)?,
                     labels: input.labels.clone(),
                     timeout_ms: input.timeout_ms,

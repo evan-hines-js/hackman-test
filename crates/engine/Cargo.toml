@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 [dependencies]
-brokkr-agent = { path = "../agent" }
+hackman-task = { path = "../task" }
 anyhow.workspace = true
 brando.workspace = true
 brando-core.workspace = true

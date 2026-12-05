@@ -4,7 +4,6 @@ mod client;
 mod guest;
 mod openshell;
 mod progress;
-mod search_result;
 use anyhow::{Context, Result, ensure};
 use client::{Listener, string};
 use guest::Guest;
@@ -180,24 +179,24 @@ impl Executor {
         match self {
             Self::Guest(guest) => {
                 ensure!(
-                    job.get("brokkrAdmission").is_none() && job.get("agentInvocation").is_none(),
+                    job.get("brokkrAdmission").is_none() && job.get("taskInvocation").is_none(),
                     "governed assignment requires OpenShell"
                 );
                 guest.run(job, actions).await
             }
             Self::OpenShell(shell) => {
-                let admission = serde_json::from_value(
+                let admission: hackman_task::policy::Admission = serde_json::from_value(
                     job.get("brokkrAdmission")
                         .context("missing broker admission")?
                         .clone(),
                 )?;
-                let workload = match job.get("agentInvocation") {
-                    None => openshell::Workload::Workflow(guest::assignment(job, actions)?),
+                let (service, input) = match job.get("taskInvocation") {
+                    None => (None, guest::assignment(job, actions)?),
                     Some(invocation) => match serde_json::from_value(invocation.clone())? {
-                        brokkr_agent::AgentInvocation::Ready(input) => {
-                            openshell::Workload::Agent(input)
+                        hackman_task::Invocation::Ready { service, payload } => {
+                            (Some(service), json!(payload))
                         }
-                        brokkr_agent::AgentInvocation::MissingContext => {
+                        hackman_task::Invocation::MissingContext => {
                             return Err(openshell::StageError(
                                 "The required upstream output is missing. Check the predecessor job and its output name before retrying.",
                             )
@@ -205,6 +204,11 @@ impl Executor {
                         }
                     },
                 };
+                let launch = admission
+                    .sandbox
+                    .handler(service.as_deref())
+                    .context("profile does not permit this task")?;
+                let workload = openshell::Workload { launch, input };
                 shell.run(job, workload, &admission, log).await
             }
         }
@@ -304,27 +308,16 @@ async fn main() -> Result<()> {
         println!("{}", listener.identity()?);
         return Ok(());
     }
-    let backend: brokkr_agent::Backend = serde_json::from_value(
+    let backend: hackman_task::Backend = serde_json::from_value(
         listener
             .call(Method::GET, "backend")
             .await?
             .context("missing registered runner backend")?,
     )?;
     let guest = match backend {
-        brokkr_agent::Backend::OpenShell => {
-            let image = env::var("BROKKR_OPENSHELL_IMAGE")
-                .context("OpenShell image is required for this runner identity")?;
-            ensure!(
-                image == "/usr/local/share/brokkr/agent-rootfs.tar.gz"
-                    || image.rsplit_once("@sha256:").is_some_and(
-                        |(_, d)| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())
-                    ),
-                "provide the packaged rootfs or pin the sandbox image by digest"
-            );
-            Executor::OpenShell(openshell::OpenShell { image })
-        }
-        brokkr_agent::Backend::Stock => anyhow::bail!("identity is registered for a stock runner"),
-        brokkr_agent::Backend::Libkrun => Executor::Guest(Guest {
+        hackman_task::Backend::OpenShell => Executor::OpenShell(openshell::OpenShell),
+        hackman_task::Backend::Stock => anyhow::bail!("identity is registered for a stock runner"),
+        hackman_task::Backend::Libkrun => Executor::Guest(Guest {
             launcher: env::var("BROKKR_VM")
                 .unwrap_or_else(|_| "brokkr-vm".into())
                 .into(),
@@ -337,7 +330,7 @@ async fn main() -> Result<()> {
                 .transpose()?,
         }),
     };
-    let poll = if backend == brokkr_agent::Backend::OpenShell {
+    let poll = if backend == hackman_task::Backend::OpenShell {
         "messages?openshell=true"
     } else {
         "messages"
@@ -362,7 +355,7 @@ async fn main() -> Result<()> {
             },
             Ok(None) => {}
             Err(e)
-                if backend == brokkr_agent::Backend::OpenShell
+                if backend == hackman_task::Backend::OpenShell
                     && e.downcast_ref::<reqwest::Error>()
                         .and_then(reqwest::Error::status)
                         == Some(reqwest::StatusCode::FORBIDDEN) =>

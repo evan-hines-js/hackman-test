@@ -139,7 +139,7 @@ async fn publish(s: &Api, org: &str, revision: GitRevision) -> Result<Catalog> {
     let raw = git_file(s, org, &revision, "hackman.yaml").await?;
     let manifest =
         brokkr_engine::knowledge::manifest(&raw).map_err(|e| bad(&format!("hackman.yaml: {e}")))?;
-    let mut skills = brokkr_agent::skills::Skills {
+    let mut skills = hackman_task::skills::Skills {
         platform: manifest.labels,
         ..Default::default()
     };
@@ -160,7 +160,7 @@ async fn publish(s: &Api, org: &str, revision: GitRevision) -> Result<Catalog> {
         }
         skills.groups.insert(
             name,
-            brokkr_agent::skills::Group {
+            hackman_task::skills::Group {
                 selector: group.selector,
                 files,
             },

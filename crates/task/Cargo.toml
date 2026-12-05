@@ -1,5 +1,5 @@
 [package]
-name = "brokkr-agent"
+name = "hackman-task"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true

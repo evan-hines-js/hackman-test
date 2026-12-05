@@ -145,7 +145,7 @@ async function searchPage() {
         status.textContent="Reconnecting to search.";
         await new Promise(resolve=>setTimeout(resolve,3500)); continue;
       }
-      const job=run.jobs.find(j=>j.agent && j.name==="search");
+      const job=run.jobs.find(j=>j.service && j.name==="search");
       if(!job) throw Error("This job has no search task.");
       title.textContent=run.workflow;
       document.title=run.workflow+" · Hackman";
