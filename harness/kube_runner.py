@@ -1,4 +1,4 @@
-"""Disposable upstream Actions runners in the isolated Brokkr lab namespace."""
+"""Disposable upstream Actions runners in the isolated Hackman lab namespace."""
 from contextlib import contextmanager
 import json
 import time

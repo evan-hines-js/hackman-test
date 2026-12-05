@@ -53,7 +53,11 @@ impl Process {
                 id: task.clone(),
                 name: Some(Label::new(&job.name)?),
                 kind: NodeKind::Task(Task::Service {
-                    job: JobType::new("brokkr.job")?,
+                    job: JobType::new(if job.agent.is_some() {
+                        brokkr_agent::JOB_TYPE
+                    } else {
+                        "brokkr.job"
+                    })?,
                 }),
             });
             let completed = if job.needs.is_empty() {
@@ -177,5 +181,70 @@ impl Graph {
         self.flow(skip, &guard, &merge, None);
         self.link(task, &merge)?;
         Ok(merge)
+    }
+}
+
+/// The GHA adapter compiles one process. Live and simulated submissions use the
+/// same materialization step with different immutable payload stores.
+pub struct CompiledWorkflow {
+    name: String,
+    xml: String,
+    source_sha: String,
+    jobs: Vec<JobSpec>,
+}
+impl CompiledWorkflow {
+    pub fn parse(yaml: &str) -> Result<Self> {
+        let workflow = crate::workflow::Workflow::parse(yaml)?;
+        let jobs = workflow.plan()?;
+        Ok(Self {
+            xml: Process::compile(&jobs)?.xml,
+            name: workflow.name.unwrap_or_default(),
+            source_sha: brando_crypto::sha256_hex(yaml.as_bytes()),
+            jobs,
+        })
+    }
+
+    pub async fn prepare<Fut>(
+        self,
+        event: &serde_json::Value,
+        mut store: impl FnMut(Vec<u8>) -> Fut,
+    ) -> Result<crate::queue::PreparedWorkflow>
+    where
+        Fut: Future<Output = Result<crate::artifacts::Chunk>> + Send,
+    {
+        use crate::queue::{JobHeader, PreparedJob, PreparedWorkflow, StoredPayload};
+        let event_ref = store(serde_json::to_vec(event)?).await?;
+        let mut metadata = serde_json::Map::new();
+        for key in ["repo", "ref", "sha", "actor", "name", "workflow_path"] {
+            if let Some(v) = event.get(key) {
+                metadata.insert(key.into(), v.clone());
+            }
+        }
+        let mut jobs = Vec::with_capacity(self.jobs.len());
+        for spec in self.jobs {
+            let body = store(serde_json::to_vec(&spec)?).await?;
+            jobs.push(PreparedJob {
+                agent: spec.agent.is_some(),
+                header: JobHeader {
+                    key: spec.key,
+                    needs: spec.needs,
+                    id_token: spec.id_token,
+                    source: StoredPayload {
+                        spec: body,
+                        event: event_ref.clone(),
+                    },
+                },
+                labels: spec.labels,
+                timeout_ms: i64::try_from(spec.timeout_seconds * 1000)?,
+            });
+        }
+        Ok(PreparedWorkflow {
+            pool: None,
+            name: self.name,
+            xml: self.xml,
+            event: brando_core::json::Json::from(&serde_json::Value::Object(metadata)),
+            jobs,
+            source_sha: self.source_sha,
+        })
     }
 }

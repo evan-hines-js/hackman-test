@@ -30,8 +30,12 @@ struct Job {
     #[serde(default)]
     name: Option<String>,
     needs: Option<Strings>,
-    runs_on: Strings,
+    runs_on: Option<Strings>,
+    #[serde(default)]
     steps: Vec<Step>,
+    agent: Option<brokkr_agent::AgentTask>,
+    uses: Option<String>,
+    with: Option<brokkr_agent::AgentTask>,
     strategy: Option<Strategy>,
     #[serde(default)]
     outputs: Map,
@@ -82,6 +86,8 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<brokkr_agent::AgentTask>,
     pub key: String,
     pub name: String,
     pub needs: Vec<usize>,
@@ -95,6 +101,36 @@ pub struct JobSpec {
     pub timeout_seconds: u64,
 }
 
+impl Job {
+    fn agent_task(&self) -> Result<Option<&brokkr_agent::AgentTask>> {
+        let task = match (&self.agent, self.uses.as_deref(), &self.with) {
+            (None, None, None) => return Ok(None),
+            (Some(task), None, None) | (None, Some("brokkr/agent@v1"), Some(task)) => task,
+            _ => anyhow::bail!("expected agent or uses: brokkr/agent@v1 with task inputs"),
+        };
+        task.validate()?;
+        ensure!(
+            self.steps.is_empty()
+                && self.runs_on.is_none()
+                && self.outputs.is_empty()
+                && self.env.is_empty()
+                && self.strategy.is_none()
+                && self.defaults.is_none()
+                && self.permissions.is_none(),
+            "agent tasks accept name, needs, and timeout-minutes"
+        );
+        if let Some(source) = &task.context {
+            ensure!(
+                self.needs
+                    .as_ref()
+                    .is_some_and(|n| n.list().contains(&source.job)),
+                "agent context must name a direct dependency"
+            );
+        }
+        Ok(Some(task))
+    }
+}
+
 impl Workflow {
     pub fn parse(yaml: &str) -> Result<Self> {
         Ok(serde_yaml::from_str(yaml)?)
@@ -105,7 +141,12 @@ impl Workflow {
         let mut specs = Vec::new();
         let mut groups = BTreeMap::new();
         for (key, job) in &self.jobs {
-            ensure!(!job.steps.is_empty(), "{key}: no steps");
+            if job.agent_task()?.is_none() {
+                ensure!(
+                    job.runs_on.is_some() && !job.steps.is_empty(),
+                    "{key}: job requires runs-on and steps"
+                );
+            }
             ensure!(
                 job.steps
                     .iter()
@@ -163,10 +204,14 @@ impl Workflow {
             "invalid timeout for {key}"
         );
         Ok(JobSpec {
+            agent: job.agent_task()?.cloned(),
             key: key.into(),
             name,
             needs: vec![],
-            labels: job.runs_on.list().to_vec(),
+            labels: job
+                .runs_on
+                .as_ref()
+                .map_or_else(Vec::new, |r| r.list().to_vec()),
             matrix,
             steps: job.steps.clone(),
             env,

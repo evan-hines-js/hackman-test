@@ -1,4 +1,4 @@
-"""Run Brokkr's original fixture assertions on suite-scoped stock runners."""
+"""Run Hackman's original fixture assertions on suite-scoped stock runners."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor

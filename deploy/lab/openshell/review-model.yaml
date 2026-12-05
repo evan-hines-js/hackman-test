@@ -1,0 +1,16 @@
+environment:
+  OPENCODE_CONFIG_CONTENT: >-
+    {"default_agent":"analyst","agent":{"analyst":{"mode":"primary","description":"Analyze supplied evidence","prompt":"Answer the assigned task using the supplied evidence. Cite specific records or code when supporting a conclusion. State any gaps.","permission":{"*":"deny"}}}}
+  BROKKR_MODEL: qwen3:4b-instruct-2507-q4_K_M
+  BROKKR_MODEL_BASE_URL: http://review-model.brokkr-lab.svc.cluster.local:11434/v1
+network_policy:
+  endpoints:
+    - host: review-model.brokkr-lab.svc.cluster.local
+      port: 11434
+      protocol: rest
+      enforcement: enforce
+      rules:
+        - allow: {method: POST, path: /v1/chat/completions}
+  binaries:
+    - {path: /opt/brokkr/opencode}
+    - {path: /usr/local/bin/opencode}

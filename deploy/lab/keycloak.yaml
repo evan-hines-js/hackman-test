@@ -1,0 +1,67 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: brokkr-identity-db, namespace: brokkr-lab}
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.15-202610120828-standard-trixie
+  bootstrap:
+    initdb: {database: keycloak, owner: keycloak}
+  storage: {size: 2Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: brokkr-identity, namespace: brokkr-lab}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: brokkr-identity}}
+  template:
+    metadata: {labels: {app: brokkr-identity}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85
+          args: [start, --import-realm]
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: KC_HOSTNAME, value: "https://brokkr.demo.faultdomain.io/identity"}
+            - {name: KC_HTTP_RELATIVE_PATH, value: /identity}
+            - {name: KC_HTTP_ENABLED, value: "true"}
+            - {name: KC_PROXY_HEADERS, value: xforwarded}
+            - {name: KC_DB, value: postgres}
+            - {name: KC_DB_URL, value: "jdbc:postgresql://brokkr-identity-db-rw:5432/keycloak"}
+            - {name: KC_DB_USERNAME, valueFrom: {secretKeyRef: {name: brokkr-identity-db-app, key: username}}}
+            - {name: KC_DB_PASSWORD, valueFrom: {secretKeyRef: {name: brokkr-identity-db-app, key: password}}}
+            - {name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin}
+            - {name: KC_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: {secretKeyRef: {name: brokkr-identity-admin, key: password}}}
+            - {name: KC_CACHE, value: local}
+          readinessProbe: {httpGet: {path: /identity/realms/brokkr/.well-known/openid-configuration, port: http}, periodSeconds: 4}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 1536Mi}}
+          securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}]
+      volumes: [{name: realm, secret: {secretName: brokkr-identity-realm}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: brokkr-identity, namespace: brokkr-lab}
+spec:
+  selector: {app: brokkr-identity}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: brokkr-identity, namespace: brokkr-lab}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [brokkr.demo.faultdomain.io], secretName: brokkr-faultdomain-tls}]
+  rules:
+    - host: brokkr.demo.faultdomain.io
+      http:
+        paths:
+          - path: /identity/realms/brokkr
+            pathType: Prefix
+            backend: {service: {name: brokkr-identity, port: {name: http}}}
+          - path: /identity/resources
+            pathType: Prefix
+            backend: {service: {name: brokkr-identity, port: {name: http}}}

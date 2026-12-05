@@ -134,25 +134,6 @@ impl Logs {
         }
         Ok(())
     }
-    pub async fn worker(&self, plan: &str, job: &str) -> Result<Option<String>> {
-        match self {
-            Self::Postgres(db) => Ok(sqlx::query_scalar::<_, Option<String>>(
-                "SELECT record->>'workerName' FROM brokkr_timeline WHERE plan=$1 AND id=$2",
-            )
-            .bind(plan)
-            .bind(job)
-            .fetch_optional(db)
-            .await?
-            .flatten()),
-            Self::Memory(buf) => Ok(buf
-                .lock()
-                .map_err(|_| anyhow::anyhow!("log store unavailable"))?
-                .records
-                .get(&(plan.into(), job.into()))
-                .and_then(|r| r["workerName"].as_str())
-                .map(str::to_owned)),
-        }
-    }
     pub async fn read(&self, plan: &str, record: &str) -> Result<(Value, String)> {
         match self {
             Self::Postgres(db) => {

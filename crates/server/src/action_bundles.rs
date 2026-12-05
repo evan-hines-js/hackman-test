@@ -1,4 +1,4 @@
-//! First-party action archives for workflows using Brokkr's native services.
+//! First-party action archives for workflows using Hackman's native services.
 use crate::api::{Result, missing};
 use axum::{
     Router,

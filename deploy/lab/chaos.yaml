@@ -25,6 +25,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata: {name: worker-chaos, namespace: brokkr-lab}
 spec:
+  suspend: true
   schedule: "*/10 * * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1

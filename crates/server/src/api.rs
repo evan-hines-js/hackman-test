@@ -146,6 +146,7 @@ pub fn router(state: App) -> Router {
         .merge(crate::wire::router())
         .merge(crate::access::router())
         .merge(crate::ui::router())
+        .merge(crate::policies::router())
         .merge(crate::events::router())
         .merge(crate::connections::router())
         .merge(crate::artifact_storage::router())
@@ -153,9 +154,12 @@ pub fn router(state: App) -> Router {
         .merge(crate::oidc::router())
         .merge(crate::provenance::router())
         .merge(crate::webhook::router())
+        .merge(crate::reviews::router())
+        .merge(crate::search::router())
         .merge(crate::workspace::router())
         .layer(DefaultBodyLimit::max(4 << 20))
         .merge(crate::artifacts::router())
+        .layer(axum::middleware::from_fn(crate::ui::browser_sign_in))
         .with_state(state)
 }
 #[derive(Deserialize)]
@@ -243,6 +247,35 @@ async fn submit(
     let id = dispatch(&s, &org, &key, req.workflow, &req.event, runner_pool(&h)?).await?;
     Ok(Json(json!({"run_id":id,"org":org})))
 }
+pub(crate) fn agent_request_id(headers: &HeaderMap) -> Result<Uuid> {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(|| bad("Expected an agent request ID."))
+}
+
+pub(crate) async fn dispatch_agent(
+    s: &Api,
+    org: &str,
+    key: &str,
+    title: &str,
+    job: &str,
+    prompt: &str,
+    event: &Value,
+) -> Result<String> {
+    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":{"prompt":prompt},"timeout-minutes":10}}});
+    dispatch(
+        s,
+        org,
+        key,
+        workflow.to_string(),
+        event,
+        Some(brokkr_agent::POOL.into()),
+    )
+    .await
+}
+
 pub async fn dispatch(
     s: &Api,
     org: &str,
@@ -255,90 +288,42 @@ pub async fn dispatch(
     let id = Uuid::from_slice(&digest[..16])
         .map_err(unavailable)?
         .to_string();
-    let unpooled = pool.is_none();
     let mut plan = prepare(s, org, &workflow, event).await?;
-    plan.pool = pool;
-    let request = format!("submit/{id}");
-    let result = s
-        .send(
-            org,
-            request.clone(),
-            Operation::Start {
-                run: id.clone(),
-                plan: Box::new(plan),
-            },
-        )
-        .await;
-    // A retried pre-upgrade submission still has the original command digest.
-    if unpooled
-        && matches!(&result,Err(Error(StatusCode::CONFLICT, why)) if why=="request identity reused")
+    let has_agent = plan.jobs.iter().any(|job| job.agent);
+    plan.pool = pool
+        .or_else(|| {
+            s.config
+                .organizations
+                .get(org)
+                .and_then(|o| o.default_runner_pool.clone())
+        })
+        .or_else(|| has_agent.then(|| brokkr_agent::POOL.to_owned()));
+    if has_agent
+        && brokkr_agent::Backend::for_pool(plan.pool.as_deref()) != brokkr_agent::Backend::OpenShell
     {
-        s.send(
-            org,
-            request,
-            Operation::Submit {
-                run: id.clone(),
-                workflow,
-                event: brando_core::json::Json::from(event),
-            },
-        )
-        .await?;
-    } else {
-        result?;
+        return Err(bad("agent tasks require an OpenShell pool"));
     }
+    let request = format!("submit/{id}");
+    s.send(
+        org,
+        request,
+        Operation::Start {
+            run: id.clone(),
+            plan: Box::new(plan),
+        },
+    )
+    .await?;
     s.signal();
     s.events.changed(org);
     Ok(id)
 }
 async fn prepare(s: &Api, org: &str, yaml: &str, event: &Value) -> Result<PreparedWorkflow> {
-    use brokkr_engine::{
-        process::Process,
-        queue::{JobHeader, PreparedJob, StoredPayload},
-        workflow::Workflow,
-    };
-    let workflow = Workflow::parse(yaml).map_err(|e| bad(&e.to_string()))?;
-    let specs = workflow.plan().map_err(|e| bad(&e.to_string()))?;
-    let process = Process::compile(&specs).map_err(|e| bad(&e.to_string()))?;
-    let event_ref = s
-        .chunks
-        .put(org, serde_json::to_vec(event).map_err(unavailable)?.into())
+    let workflow =
+        brokkr_engine::process::CompiledWorkflow::parse(yaml).map_err(|e| bad(&e.to_string()))?;
+    workflow
+        .prepare(event, |bytes| s.chunks.put(org, bytes.into()))
         .await
-        .map_err(unavailable)?;
-    let mut metadata = serde_json::Map::new();
-    for key in ["repo", "ref", "sha", "actor", "name", "workflow_path"] {
-        if let Some(v) = event.get(key) {
-            metadata.insert(key.into(), v.clone());
-        }
-    }
-    let mut jobs = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let body = s
-            .chunks
-            .put(org, serde_json::to_vec(&spec).map_err(unavailable)?.into())
-            .await
-            .map_err(unavailable)?;
-        jobs.push(PreparedJob {
-            header: JobHeader {
-                key: spec.key,
-                needs: spec.needs,
-                id_token: spec.id_token,
-                source: Some(StoredPayload {
-                    spec: body,
-                    event: event_ref.clone(),
-                }),
-            },
-            labels: spec.labels,
-            timeout_ms: i64::try_from(spec.timeout_seconds * 1000).map_err(unavailable)?,
-        });
-    }
-    Ok(PreparedWorkflow {
-        pool: None,
-        name: workflow.name.unwrap_or_default(),
-        xml: process.xml,
-        event: brando_core::json::Json::from(&Value::Object(metadata)),
-        jobs,
-        source_sha: brando_crypto::sha256_hex(yaml.as_bytes()),
-    })
+        .map_err(unavailable)
 }
 
 async fn cancel(
@@ -376,9 +361,12 @@ async fn registration_token(
     Path(org): Path<String>,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    s.authorize(&org, &h, crate::access::Action::Runners, true)
-        .await?;
     let pool = runner_pool(&h)?;
+    let permission = match brokkr_agent::Backend::for_pool(pool.as_deref()) {
+        brokkr_agent::Backend::OpenShell => crate::access::Action::Policies,
+        _ => crate::access::Action::Runners,
+    };
+    s.authorize(&org, &h, permission, true).await?;
     let token = crate::auth::mint(
         &s.key,
         "registration",
@@ -403,22 +391,19 @@ async fn show(
     let mut jobs = vec![];
     for (index, j) in run.jobs.iter().enumerate() {
         let header: brokkr_engine::queue::JobHeader = j.spec.read().map_err(unavailable)?;
-        let spec: JobSpec = match header.source {
-            Some(source) => s
-                .chunks
-                .json(&org, &source.spec)
-                .await
-                .map_err(unavailable)?,
-            None => j.spec.read().map_err(unavailable)?,
-        };
+        let spec: JobSpec = s
+            .chunks
+            .json(&org, &header.source.spec)
+            .await
+            .map_err(unavailable)?;
         let job = JobId {
             run: id.clone(),
             index,
         };
         let plan = guid(&job, "plan").to_string();
-        let worker = s
+        let (record, log) = s
             .logs
-            .worker(&plan, &guid(&job, "job").to_string())
+            .read(&plan, &guid(&job, "job").to_string())
             .await
             .map_err(unavailable)?;
         let mut steps = vec![];
@@ -435,7 +420,7 @@ async fn show(
         } else {
             "queued"
         };
-        jobs.push(json!({"name":spec.name,"runner":worker,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
+        jobs.push(json!({"name":spec.name,"runner":record["workerName"],"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

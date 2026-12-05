@@ -4,3 +4,4 @@ permit(principal == Role::"maintainer", action in [
   Action::"manage_secrets", Action::"manage_variables"
 ], resource);
 permit(principal, action == Action::"view_runs", resource) when { [Role::"member", Role::"viewer"].contains(principal) };
+permit(principal, action == Action::"search_claims", resource) when { [Role::"member", Role::"maintainer"].contains(principal) };

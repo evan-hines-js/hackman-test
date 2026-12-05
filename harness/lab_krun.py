@@ -9,14 +9,25 @@ import subprocess
 
 from conformance import Tenant
 from krun_runner import pod_spec
-from lab_deploy import MANIFESTS, ORIGIN
-from lab_load import GENERAL_RUNNERS, apply
+from lab_deploy import GENERAL_RUNNERS, MANIFESTS, ORIGIN
+from lab_load import apply
 from lab_run import NAMESPACE, ROOT, kubectl
 
 
-def enroll_worker(image, tenant, name, *, chaos=False):
+def identity_secret(tenant, name):
     secret = name + "-identity"
-    if not kubectl("get", "secret", secret, "--ignore-not-found", "-o", "name", capture_output=True).stdout:
+    existing = kubectl("get", "secret", secret, "--ignore-not-found", "-o", "json", capture_output=True).stdout
+    if existing:
+        record = json.loads(existing)
+        identity = json.loads(base64.b64decode(record["data"]["identity.json"]))
+        base = f"{ORIGIN}/{tenant.org}/"
+        if identity["base"] != base:
+            identity["base"] = base
+            patch = [{"op": "test", "path": "/metadata/resourceVersion", "value": record["metadata"]["resourceVersion"]},
+                     {"op": "replace", "path": "/data/identity.json", "value": base64.b64encode(json.dumps(identity).encode()).decode()}]
+            kubectl("patch", "secret", secret, "--type=json", "--patch-file=/dev/stdin",
+                    input=json.dumps(patch), capture_output=True)
+    else:
         binary = os.getenv("BROKKR_ENROLL_BIN", "brokkr-worker")
         identity = subprocess.run([binary, "enroll"], input=tenant.registration() + "\n", text=True,
                                   env={**os.environ, "BROKKR_URL": ORIGIN, "BROKKR_ORG": tenant.org},
@@ -24,6 +35,11 @@ def enroll_worker(image, tenant, name, *, chaos=False):
         kubectl("create", "-f", "-", capture_output=True, input=json.dumps({
             "apiVersion": "v1", "kind": "Secret", "metadata": {"name": secret, "namespace": NAMESPACE},
             "stringData": {"identity.json": identity}}))
+    return secret
+
+
+def enroll_worker(image, tenant, name, *, chaos=False):
+    secret = identity_secret(tenant, name)
     labels = {"app": name}
     spec = pod_spec(image, ORIGIN, tenant.org, secret, persistent=True)
     if chaos:
@@ -108,7 +124,8 @@ def main():
     raw = kubectl("get", "secret", "brokkr-config", "-o", r"jsonpath={.data.config\.json}", capture_output=True).stdout
     admin = json.loads(base64.b64decode(raw))["organizations"]["octo"]["admin_token"]
     # The fourth persistent identity was enrolled in the Docker pool.
-    for i in range(1, GENERAL_RUNNERS + 2):
+    general_ids = [i if i < 4 else i + 1 for i in range(1, GENERAL_RUNNERS + 1)]
+    for i in [4, *general_ids]:
         pool = "docker" if i == 4 else "general"
         enroll_worker(image, Tenant("octo", admin, pool="libkrun-load-" + pool), f"libkrun-load-runner-{i}")
     # Patch individual keys to preserve the stock controller's corpus and persisted waves.

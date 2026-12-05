@@ -1,4 +1,4 @@
-"""Install Brokkr's isolated durable lab services using the published server digest."""
+"""Install Hackman's isolated durable lab services using the published server digest."""
 import argparse
 import base64
 import json
@@ -8,9 +8,11 @@ from pathlib import Path
 from lab_run import NAMESPACE, ROOT, kubectl
 from local import STATE, initialize
 
-ORIGIN = "https://brokkr.demo.pledgeclaims.com"
+ORIGIN = "https://brokkr.demo.faultdomain.io"
 LAB_STATE = STATE / "cluster"
 MANIFESTS = ROOT / "deploy/lab"
+GENERAL_RUNNERS = 2
+
 
 
 def ensure_secret(name, files):
@@ -29,6 +31,10 @@ def main():
     STATE.mkdir(mode=0o700, exist_ok=True)
     initialize(LAB_STATE)
     cfg=json.loads((LAB_STATE/"config.json").read_text())
+    if not GENERAL_RUNNERS:
+        cfg["organizations"]["octo"]["runner_pool_routes"] = {
+            "load-general": "load-docker", "libkrun-load-general": "libkrun-load-docker"
+        }
     cfg.update(public_url=ORIGIN,listen="0.0.0.0:8080")
     cfg["organizations"]["octo"]["repositories"]={"octo/checkout-demo":{"checkout_token":"public-conformance-fixture"}}
     password=(LAB_STATE/"postgres.env").read_text().strip().split("=",1)[1]

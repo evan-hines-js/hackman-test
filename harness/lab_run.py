@@ -1,4 +1,4 @@
-"""Launch Brokkr and the unmodified Actions runner in a disposable Pledge lab pod."""
+"""Launch Hackman and the unmodified Actions runner in a disposable Pledge lab pod."""
 import argparse
 import contextlib
 import json

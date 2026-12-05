@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use brokkr_engine::{
-    queue::{JobId, Operation, Selection, View},
+    queue::{Operation, Selection, View},
     workspace::{DeliveryWorkspace, Kind, Settings, Update},
 };
 use serde::Deserialize;
@@ -110,7 +110,6 @@ async fn list_vars(
 }
 
 const SECRET: &str = "brokkr.workspace.secret.v1";
-const DELIVERY: &str = "brokkr.workspace.delivery.v1";
 pub(crate) fn seal(s: &Api, label: &str, aad: &[u8], plaintext: &[u8]) -> Result<String> {
     brando_crypto::seal::seal(&s.key, label, brando_crypto::random_bytes(), aad, plaintext)
         .map(|v| STANDARD.encode(v))
@@ -261,14 +260,9 @@ pub async fn resolve(
     s: &Api,
     org: &str,
     repo: &str,
-    job: &JobId,
     snapshot: &DeliveryWorkspace,
 ) -> Result<Workspace> {
     match snapshot {
-        DeliveryWorkspace::Sealed(sealed) => {
-            let aad = serde_json::to_vec(&(org, repo, job)).map_err(unavailable)?;
-            serde_json::from_slice(&open(s, DELIVERY, &aad, sealed)?).map_err(unavailable)
-        }
         DeliveryWorkspace::Layers {
             organization,
             defaults,

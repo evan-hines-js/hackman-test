@@ -5,13 +5,14 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+brokkr-agent = { path = "../agent" }
 anyhow.workspace = true
 serde_json.workspace = true
 aws-lc-rs = "1"
 base64 = "0.22"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "time", "io-util"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "time", "io-util", "signal", "sync"] }
 url = "2"
 
 [lints]

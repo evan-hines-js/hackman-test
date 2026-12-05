@@ -407,6 +407,8 @@ mod tests {
             request(
                 key,
                 Operation::Pickup {
+                    openshell: false,
+                    pool_routes: Default::default(),
                     runner: runner.into(),
                     defaults: None,
                 },

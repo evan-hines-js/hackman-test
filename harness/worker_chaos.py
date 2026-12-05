@@ -6,7 +6,7 @@ from pathlib import Path
 import random
 import ssl
 import time
-from urllib import request
+from urllib import error, request
 from uuid import uuid4
 
 import workflow_fuzz as fuzz
@@ -28,10 +28,26 @@ def kube(resource, method="GET", body=None):
         return json.load(res)
 
 
+def probe_call(path, **kwargs):
+    # Submissions carry a stable idempotency key, so a lost reply is retryable.
+    for attempt in range(5):
+        try:
+            return call(path, **kwargs)
+        except error.HTTPError as exc:
+            if exc.code != 429 and exc.code < 500:
+                raise
+            if attempt == 4:
+                raise
+        except OSError:
+            if attempt == 4:
+                raise
+        time.sleep(2 ** attempt)
+
+
 def observe(run_id, predicate, seconds=360):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
-        run = call("/runs/" + run_id)
+        run = probe_call("/runs/" + run_id)
         if predicate(run):
             return run
         if run["status"] == "completed":
@@ -40,16 +56,16 @@ def observe(run_id, predicate, seconds=360):
     raise TimeoutError("run did not reach its expected state")
 
 
-def trial(backend, campaign, delay, mode):
+def trial(backend, campaign, delay, mode, result):
     pool = "libkrun-chaos" if backend == "libkrun" else "stock-chaos"
     pod = "pods/chaos-" + backend + "-0"
     uid = kube(pod)["metadata"]["uid"]
     def submit(label, command):
         workflow = {"name": "Worker recovery " + label, "on": "push", "jobs": {"test": {"runs-on": "self-hosted",
                     "steps": [{"name": "Probe", "run": command}]}}}
-        return call("/runs", data={"workflow": json.dumps(workflow), "event": fuzz.EVENT},
+        return probe_call("/runs", data={"workflow": json.dumps(workflow), "event": fuzz.EVENT},
                     headers={"X-Brokkr-Runner-Pool": pool, "Idempotency-Key": f"chaos/{campaign}/{backend}/{label}"})["run_id"]
-    result = {"mode": mode}
+    result.update(mode=mode, previous_pod=uid)
     if mode == "running":
         result["interrupted"] = submit("interrupt", "sleep 180")
         observe(result["interrupted"], lambda r: any(j["status"] == "running" for j in r["jobs"]))
@@ -66,7 +82,8 @@ def trial(backend, campaign, delay, mode):
         lost = observe(result["interrupted"], lambda r: r["status"] == "completed")
         result["interrupted_conclusion"] = lost["conclusion"]
         healthy = healthy and lost["conclusion"] == "failure"
-    result["passed"] = healthy and kube(pod)["metadata"]["uid"] != uid
+    result["replacement_pod"] = kube(pod)["metadata"]["uid"]
+    result["passed"] = healthy and result["replacement_pod"] != uid
     return result
 
 
@@ -86,14 +103,21 @@ def main():
     state.update(phase="Running", current=row)
     publish()
     with ThreadPoolExecutor(2) as executor:
-        tasks = {key: executor.submit(trial, key, campaign, delay, mode) for key in fuzz.POOLS}
+        observations = {key: {} for key in fuzz.POOLS}
+        tasks = {key: executor.submit(trial, key, campaign, delay, mode, observations[key]) for key in fuzz.POOLS}
         for key, future in tasks.items():
             try:
                 row["results"][key] = future.result()
             except (OSError, ValueError, RuntimeError, KeyError) as exc:
-                row["results"][key] = {"error": type(exc).__name__, "passed": False}
+                row["results"][key] = {**observations[key], "error": type(exc).__name__}
             publish()
-    state["phase"] = "Passed" if all(r["passed"] for r in row["results"].values()) else "Failed"
+    results = list(row["results"].values())
+    if any(r.get("passed") is False for r in results):
+        state["phase"] = "Failed"
+    elif any("error" in r for r in results):
+        state["phase"] = "Inconclusive"
+    else:
+        state["phase"] = "Passed"
     state["history"] = (state.get("history", []) + [row])[-20:]
     publish()
 

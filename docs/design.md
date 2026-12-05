@@ -1,4 +1,4 @@
-# Brokkr control plane
+# Hackman control plane
 
 ## Execution model
 

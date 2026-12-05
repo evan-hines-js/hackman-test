@@ -706,6 +706,26 @@ async fn run_history_is_tenant_scoped_and_live_lines_survive_reordered_callbacks
         )
         .await;
     }
+    let job_record = msg["jobId"].as_str().unwrap();
+    let timeline =
+        format!("/octo/_apis/distributedtask/scope/build/plans/{plan}/timelines/t/records");
+    ok(
+        &app,
+        "POST",
+        &format!("{timeline}/{job_record}/feed"),
+        &auth,
+        json!({"startLine":1,"value":["Starting sandbox"]}).to_string(),
+    )
+    .await;
+    ok(
+        &app,
+        "PATCH",
+        &timeline,
+        &auth,
+        json!([{"id":job_record,"issues":[{"type":"error","message":"Provisioning failed"}]}])
+            .to_string(),
+    )
+    .await;
     let shown = ok(
         &app,
         "GET",
@@ -714,6 +734,11 @@ async fn run_history_is_tenant_scoped_and_live_lines_survive_reordered_callbacks
         "",
     )
     .await;
+    assert_eq!(shown["jobs"][0]["log"], "Starting sandbox\n");
+    assert_eq!(
+        shown["jobs"][0]["issues"][0]["message"],
+        "Provisioning failed"
+    );
     assert_eq!(shown["jobs"][0]["steps"][0]["log"], "one\ntwo\n");
     ok(&app, "POST", "/api/orgs/octo/runs", &admin, req.to_string()).await;
     let p1 = ok(&app, "GET", "/api/orgs/octo/runs?limit=1", &admin, "").await;
@@ -912,89 +937,6 @@ async fn a_store_change_preserves_the_artifact_destination_and_redacts_its_crede
 }
 
 #[tokio::test]
-async fn an_existing_lease_keeps_its_pre_upgrade_workspace_and_inline_steps() {
-    use brokkr_engine::queue::{JobId, Operation, Reply, Request as Command};
-    use brokkr_engine::workspace::Update;
-    let host = Host::open(true).await.unwrap();
-    let key = config().validate().unwrap();
-    let app = api::application(config(), &host).await.unwrap();
-    let listener = register(&app).await;
-    let claims = brokkr::auth::verify(
-        &key,
-        listener.strip_prefix("Bearer ").unwrap(),
-        "listener",
-        chrono::Utc::now().timestamp(),
-    )
-    .unwrap();
-    let runner = claims["rid"].as_str().unwrap();
-    let request = |key: &str, op| Command {
-        org: "octo".into(),
-        request: key.into(),
-        operation: op,
-    };
-    let id = JobId {
-        run: "previous".into(),
-        index: 0,
-    };
-    brokkr::host::ask(
-        &host.asker,
-        &request(
-            "old/run",
-            Operation::Submit {
-                run: id.run.clone(),
-                workflow: include_str!("../../../conformance/00000_echo.yaml").into(),
-                event: brando_core::json::Json::from(&json!({"repo":"octo/demo","name":"push"})),
-            },
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        brokkr::host::ask(
-            &host.asker,
-            &request(
-                "old/claim",
-                Operation::Claim {
-                    runner: runner.into(),
-                    labels: vec!["self-hosted".into()]
-                }
-            )
-        )
-        .await
-        .unwrap(),
-        Reply::Job { .. }
-    ));
-    let sealed = brando_crypto::seal::seal(
-        &key,
-        "brokkr.workspace.delivery.v1",
-        brando_crypto::random_bytes(),
-        &serde_json::to_vec(&("octo", "octo/demo", &id)).unwrap(),
-        br#"{"checkout_token":"previous-token"}"#,
-    )
-    .unwrap();
-    brokkr::host::ask(
-        &host.asker,
-        &request(
-            "old/pin",
-            Operation::Workspace(Update::Pin {
-                job: id,
-                sealed: STANDARD.encode(sealed),
-            }),
-        ),
-    )
-    .await
-    .unwrap();
-    let (job, _) = delivered_job(&app, &listener).await;
-    assert_eq!(
-        job["variables"]["system.github.token"]["value"],
-        "previous-token"
-    );
-    assert!(job["steps"].to_string().contains("hello, brokkr"));
-    host.stop.request();
-    host.owner.await.unwrap().unwrap();
-}
-
-#[tokio::test]
 async fn workspace_and_suite_runners_only_claim_work_from_their_own_pool() {
     use brokkr_engine::queue::{Operation, Reply, Request as Command};
     let key = config().validate().unwrap();
@@ -1021,6 +963,8 @@ async fn workspace_and_suite_runners_only_claim_work_from_their_own_pool() {
             org: "octo".into(),
             request: uuid::Uuid::new_v4().to_string(),
             operation: Operation::Pickup {
+                openshell: false,
+                pool_routes: Default::default(),
                 runner: claims["rid"].as_str().unwrap().into(),
                 defaults: None,
             },

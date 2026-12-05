@@ -21,6 +21,9 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Organization {
+    #[serde(default)]
+    pub runner_pool_routes: BTreeMap<String, String>,
+    pub default_runner_pool: Option<String>,
     pub github_id: Option<u64>,
     pub admin_token: String,
     #[serde(default)]
@@ -114,6 +117,14 @@ impl Config {
                 cfg.admin_token.len() >= 32,
                 "use a random admin token of at least 32 characters"
             );
+            for (source, target) in &cfg.runner_pool_routes {
+                ensure!(
+                    brokkr_agent::Backend::for_pool(Some(source))
+                        == brokkr_agent::Backend::for_pool(Some(target))
+                        && !cfg.runner_pool_routes.contains_key(target),
+                    "pool routes must point directly to a pool with the same execution backend"
+                );
+            }
             for conn in cfg.git_connections.values() {
                 conn.validate()?;
             }

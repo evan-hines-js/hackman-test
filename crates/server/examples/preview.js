@@ -11,7 +11,7 @@ function renderSnapshot() {
   const entry = snapshot.runs[location.hash.slice(1)];
   byId("back").hidden = !entry;
   byId("title").textContent = "Workflow runs";
-  document.title = "Workflow runs · Brokkr";
+  document.title = "Workflow runs · Hackman";
   byId("message").textContent = "Sample workflows submitted to the Rust control plane. No runner was connected.";
   byId("content").replaceChildren(entry
     ? runView(entry.run, "data:application/xml;charset=utf-8," + encodeURIComponent(entry.xml))

@@ -5,18 +5,70 @@ use crate::{
 };
 use axum::{
     Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{Path, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::Next,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 
+pub(crate) async fn browser_sign_in(request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let navigation = request.method() == Method::GET
+        && !headers.contains_key(header::AUTHORIZATION)
+        && match headers.get("sec-fetch-mode") {
+            Some(mode) => mode == "navigate",
+            None => headers
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|accept| {
+                    accept
+                        .split(',')
+                        .any(|item| item.split(';').next().unwrap_or("").trim() == "text/html")
+                }),
+        };
+    let response = next.run(request).await;
+    if navigation && response.status() == StatusCode::UNAUTHORIZED {
+        let mut redirect = Redirect::to("/sign-in").into_response();
+        redirect
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        redirect
+    } else {
+        response
+    }
+}
 pub fn router() -> Router<App> {
     Router::new()
         .merge(crate::viewer::router())
         .route("/", get(workspace))
+        .route("/search", get(workspace))
+        .route("/profiles", get(workspace))
+        .route(
+            "/assets/search.js",
+            get(|| async { asset("text/javascript", include_str!("../assets/search.js")) }),
+        )
+        .route("/reviews", get(workspace))
+        .route(
+            "/assets/reviews.js",
+            get(|| async { asset("text/javascript", include_str!("../assets/reviews.js")) }),
+        )
         .route("/repositories", get(workspace))
         .route("/runners", get(workspace))
+        .route("/policies", get(workspace))
+        .route(
+            "/assets/configuration.js",
+            get(|| async {
+                asset(
+                    "text/javascript",
+                    include_str!("../assets/configuration.js"),
+                )
+            }),
+        )
+        .route(
+            "/assets/policies.js",
+            get(|| async { asset("text/javascript", include_str!("../assets/policies.js")) }),
+        )
         .route("/runs", get(workspace))
         .route("/runs/{id}", get(workspace))
         .route("/switch/{org}", get(switch))
@@ -70,7 +122,7 @@ async fn workspace(State(s): State<App>, h: HeaderMap) -> Result<Response> {
 }
 async fn switch(State(s): State<App>, Path(org): Path<String>, h: HeaderMap) -> Result<Redirect> {
     s.authorize(&org, &h, access::Action::View, false).await?;
-    Ok(Redirect::to(&format!("/runs?org={org}")))
+    Ok(Redirect::to(&format!("/search?org={org}")))
 }
 async fn process(
     State(s): State<App>,

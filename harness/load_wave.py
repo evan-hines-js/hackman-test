@@ -1,4 +1,4 @@
-"""Drive persistent, shuffled waves against Brokkr and expose aggregate observations."""
+"""Drive persistent, shuffled waves against Hackman and expose aggregate observations."""
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json

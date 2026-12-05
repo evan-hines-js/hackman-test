@@ -209,6 +209,25 @@ pub fn build(
         vec![mapping(&json!({"run":spec.defaults}))]
     };
     let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":spec.key,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Vec<_>>()});
+    msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
+    if let Some(task) = &spec.agent {
+        // Missing predecessor output is a task failure, never a failed poll that strands a lease.
+        let context = task.context.as_ref().and_then(|source| {
+            assignment
+                .needs
+                .get(&source.job)?
+                .outputs
+                .get(&source.output)
+        });
+        msg["agentInvocation"] = json!(if task.context.is_some() && context.is_none() {
+            brokkr_agent::AgentInvocation::MissingContext
+        } else {
+            brokkr_agent::AgentInvocation::Ready(brokkr_agent::AgentInput {
+                prompt: task.prompt.clone(),
+                context: context.cloned(),
+            })
+        });
+    }
     if !spec.outputs.is_empty() {
         msg["jobOutputs"] = mapping(&json!(spec.outputs));
     }

@@ -1,7 +1,7 @@
 //! Workspace secrets and job snapshots enter the command log sealed by the
 //! HTTP adapter. The actor can pin and replay them without the encryption key.
-use super::queue::{Event, JobId, Queue, Reply, State};
-use anyhow::{Context, Result, ensure};
+use super::queue::{Event, Queue, Reply, State};
+use anyhow::{Result, ensure};
 use brando::actor::{Folding, Items, Then};
 use held_size::HeldSize;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,11 @@ pub struct Stores {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Update {
+    Governance {
+        previous: Option<String>,
+        document: String,
+        author: String,
+    },
     Store {
         id: String,
         sealed: String,
@@ -52,10 +57,6 @@ pub enum Update {
         name: String,
         value: Option<String>,
     },
-    Pin {
-        job: JobId,
-        sealed: String,
-    },
 }
 fn store_in_use(items: &Items<State>, id: &str, now: i64) -> bool {
     items.each(State::ARTIFACTS).any(|(run_id, catalog)| {
@@ -70,6 +71,17 @@ fn store_in_use(items: &Items<State>, id: &str, now: i64) -> bool {
 impl Update {
     pub fn decide(&self, items: &Items<State>, now: i64) -> Result<(Then<Queue>, Reply)> {
         let reply = match self {
+            Self::Governance {
+                previous, document, ..
+            } => {
+                let revision: brokkr_agent::policy::Revision = serde_json::from_str(document)?;
+                revision.governance.validate()?;
+                ensure!(
+                    items.get(State::GOVERNANCE, &0) == previous.as_ref(),
+                    "policy changed; reload before saving"
+                );
+                Reply::Done
+            }
             Self::Store { id, .. } => {
                 ensure!(items.get(State::STORES, &0).is_none_or(|r|
                     r.connections.len() < 128 || r.connections.contains_key(id)), "artifact store limit reached");
@@ -113,14 +125,6 @@ impl Update {
                 );
                 Reply::Done
             }
-            Self::Pin { job, sealed } => {
-                let run = items.get(State::RUN, &job.run).context("unknown run")?;
-                ensure!(run.job_active(job.index, now), "job lease expired");
-                if let Some(existing) = items.get(State::SNAPSHOT, job) {
-                    return Ok((Then::new(), Reply::Snapshot(existing.clone())));
-                }
-                Reply::Snapshot(sealed.clone())
-            }
         };
         Ok((
             Then::new().fact(Event::WorkspaceUpdated(self.clone())),
@@ -129,6 +133,7 @@ impl Update {
     }
     pub fn fold(&self, items: &mut Folding<'_, State>) {
         match self {
+            Self::Governance { document, .. } => items.set(State::GOVERNANCE, &0, document.clone()),
             Self::Store { id, sealed } => {
                 let mut r = items.get(State::STORES, &0).cloned().unwrap_or_default();
                 r.active = Some(id.clone());
@@ -149,7 +154,6 @@ impl Update {
                 items.set(State::CONNECTION, id, Some(sealed.clone()))
             }
             Self::Connection { id, sealed } => items.set(State::CONNECTION, id, sealed.clone()),
-            Self::Pin { job, sealed } => items.set(State::SNAPSHOT, job, sealed.clone()),
             Self::Set {
                 scope,
                 kind,
@@ -186,7 +190,6 @@ impl Update {
 /// adapter has the key for resolving it into a runner message.
 #[derive(Debug, Clone, Serialize, Deserialize, HeldSize)]
 pub enum DeliveryWorkspace {
-    Sealed(String),
     Layers {
         organization: Settings,
         defaults: Option<crate::artifacts::Chunk>,

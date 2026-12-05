@@ -1,4 +1,4 @@
-"""Start and exercise Brokkr's disposable durable control plane."""
+"""Start and exercise Hackman's disposable durable control plane."""
 import argparse
 import json
 import os
@@ -34,7 +34,7 @@ def initialize(state):
         extensions = Path(temp) / "extensions"
         extensions.write_text("subjectAltName=DNS:redpanda\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n")
         command("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365",
-                "-subj", "/CN=Brokkr local test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+                "-subj", "/CN=Hackman local test CA", "-addext", "basicConstraints=critical,CA:TRUE",
                 "-keyout", ca_key, "-out", tls / "ca.crt", stderr=subprocess.DEVNULL)
         command("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=redpanda",
                 "-keyout", tls / "server.key", "-out", csr, stderr=subprocess.DEVNULL)
@@ -84,7 +84,7 @@ def main():
     compose("up", "--build", "--wait", "--wait-timeout", "240", "-d", s3=args.action == "s3")
     port = os.getenv("BROKKR_PORT", "4080")
     origin = "http://127.0.0.1:" + port
-    print("Brokkr is listening at", origin, flush=True)
+    print("Hackman is listening at", origin, flush=True)
     if args.action == "up":
         return
     # Send Docker just the two upstream runner-image inputs.

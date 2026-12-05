@@ -4,7 +4,7 @@ use brando::actor::{
     Actor, Ctx, Heard, Timed,
     state::{self, HeldRows, Rows},
 };
-use brando_core::{identity::Identified, json::Json};
+use brando_core::identity::Identified;
 use brando_sim::{
     regression::Regressions,
     run::Turns,
@@ -223,15 +223,32 @@ impl World for QueueWorld {
         let (org, op) = match *a {
             Action::Start(org) => (
                 org,
-                Operation::Submit {
+                Operation::Start {
                     run: "run".into(),
-                    workflow: include_str!("../../../conformance/00020_needs.yaml").into(),
-                    event: Json::from(&serde_json::json!({"repo":format!("{org}/demo")})),
+                    plan: Box::new(
+                        brokkr_engine::process::CompiledWorkflow::parse(include_str!(
+                            "../../../conformance/00020_needs.yaml"
+                        ))
+                        .unwrap()
+                        .prepare(
+                            &serde_json::json!({"repo":format!("{org}/demo")}),
+                            |bytes| async move {
+                                Ok(brokkr_engine::artifacts::Chunk {
+                                    sha: brando_crypto::sha256_hex(&bytes),
+                                    bytes: bytes.len() as u64,
+                                })
+                            },
+                        )
+                        .await
+                        .unwrap(),
+                    ),
                 },
             ),
             Action::Poll(org, r) => (
                 org,
                 Operation::Pickup {
+                    openshell: false,
+                    pool_routes: Default::default(),
                     runner: r.to_string(),
                     defaults: None,
                 },
@@ -371,4 +388,117 @@ async fn a_reconnected_runner_can_acknowledge_a_stop_after_replay() {
         inspect(&world.orgs[0], stopped()),
         View::OwnedJob(None)
     ));
+}
+
+/// Explore both front ends and every ordering of expiry, restart and worker
+/// protocol at the same pickup boundary used by the live listener.
+#[tokio::test]
+async fn sandbox_admission_is_atomic_with_the_lease_across_replay() {
+    for job in [
+        "runs-on: self-hosted\n    steps: [{run: echo ok}]",
+        "uses: brokkr/agent@v1\n    with: {prompt: review}",
+    ] {
+        simulate_sandbox(job).await;
+    }
+}
+
+async fn simulate_sandbox(job: &str) {
+    let rule = serde_json::json!({"selector":{"env":"prod"},"requires":{"/providers":[]}});
+    let source = format!("on: push\njobs:\n  task:\n    {job}");
+    let mut plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
+        .unwrap()
+        .prepare(&serde_json::json!({"repo":"0/demo"}), |bytes| async move {
+            Ok(brokkr_engine::artifacts::Chunk {
+                sha: brando_crypto::sha256_hex(&bytes),
+                bytes: bytes.len() as u64,
+            })
+        })
+        .await
+        .unwrap();
+    plan.pool = Some("openshell-ci".into());
+    let mut world = QueueWorld::default();
+    let runner = "sandbox";
+    world
+        .issue(
+            0,
+            Operation::Register {
+                runner: runner.into(),
+                credential: Credential {
+                    pool: plan.pool.clone(),
+                    modulus: "n".into(),
+                    exponent: "e".into(),
+                    labels: vec!["self-hosted".into()],
+                },
+            },
+        )
+        .unwrap();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "run".into(),
+                plan: Box::new(plan),
+            },
+        )
+        .unwrap();
+    let mut current = None;
+    for (number, exception) in [false, true, false].into_iter().enumerate() {
+        let mut registry = serde_json::json!({"agents":{"sandbox":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1},"providers":["forge"]}}},
+                "policies":{"production":rule},"exceptions":[]});
+        if exception {
+            registry["exceptions"] = serde_json::json!([{"agent":"sandbox","policy":"production","reason":"approved for test","expires_at":10,"approved_requirement":rule}]);
+        }
+        let document =
+            serde_json::json!({"revision":number.to_string(),"governance":registry}).to_string();
+        world
+            .issue(
+                0,
+                Operation::Workspace(brokkr_engine::workspace::Update::Governance {
+                    previous: current.replace(document.clone()),
+                    document,
+                    author: "admin".into(),
+                }),
+            )
+            .unwrap();
+        let org = &world.orgs[0];
+        for rows in [&org.rows, &org.replay()] {
+            check_sandbox_decisions(rows, exception);
+        }
+    }
+}
+
+fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
+    let held = HeldRows::of(rows.clone());
+    for now in [9_999, 10_000, 10_001] {
+        for openshell in [false, true] {
+            let command = Request {
+                org: "0".into(),
+                request: "poll".into(),
+                operation: Operation::Pickup {
+                    runner: "sandbox".into(),
+                    openshell,
+                    defaults: None,
+                    pool_routes: BTreeMap::new(),
+                },
+            };
+            let mut ctx = Ctx::at(now, command.route(), 0, brando_crypto::sha256);
+            let decision = Queue::decide(&state::items(&held), &command, &mut ctx);
+            let allowed = openshell && exception && now < 10_000;
+            assert_eq!(
+                decision
+                    .facts()
+                    .iter()
+                    .any(|f| matches!(f, Event::Leased { .. })),
+                allowed
+            );
+            if allowed {
+                assert!(matches!(decision.reply(), Some(Reply::Assignment(a)) if
+                    a.admission.as_ref().is_some_and(|admission| admission.excepted == ["production"])));
+            } else if openshell {
+                assert!(matches!(decision.reply(), Some(Reply::PolicyDenied(_))));
+            } else {
+                assert!(matches!(decision.reply(), Some(Reply::Unregistered)));
+            }
+        }
+    }
 }

@@ -1,73 +1,58 @@
-"""Configure the Brokkr browser client and bind the lab operator's Keycloak subject."""
+"""Install the dedicated Hackman lab realm and bind its operator to the workspace."""
 import base64
 import json
-import subprocess
-from urllib import parse, request
+import secrets
+import uuid
+from urllib import request
 
-from lab_run import KUBE, kubectl
+from lab_deploy import MANIFESTS, ORIGIN, ensure_secret
+from lab_run import kubectl
 
-HOST = "https://login.demo.pledgeclaims.com"
-REALM = "pledge-demo"
+ISSUER = ORIGIN + "/identity/realms/brokkr"
 CLIENT = "brokkr-workspace"
-CALLBACK = "https://brokkr.demo.pledgeclaims.com/auth/keycloak/callback"
 
 
-def secret(namespace, name):
-    cmd = [*KUBE[:-2], "--namespace", namespace, "get", "secret", name, "-o", "json"]
-    return json.loads(subprocess.check_output(cmd))["data"]
+def stored(name, key):
+    secret = json.loads(kubectl("get", "secret", name, "-o", "json", capture_output=True).stdout)
+    return base64.b64decode(secret["data"][key])
 
 
 def reconcile():
-    credentials = secret("claims", "keycloak-operator-admin")
-    form = parse.urlencode({
-        "grant_type": "client_credentials",
-        "client_id": base64.b64decode(credentials["client-id"]).decode(),
-        "client_secret": base64.b64decode(credentials["client-secret"]).decode(),
-    }).encode()
-    with request.urlopen(HOST + "/realms/master/protocol/openid-connect/token", data=form, timeout=20) as reply:
-        token = json.load(reply)["access_token"]
-
-    def admin(path, method="GET", data=None):
-        req = request.Request(HOST + "/admin/realms/" + REALM + path, method=method,
-                              data=json.dumps(data).encode() if data is not None else None,
-                              headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-        with request.urlopen(req, timeout=20) as reply:
-            raw = reply.read()
-            return json.loads(raw) if raw else None
-
-    clients = admin("/clients?clientId=" + CLIENT)
-    settings = dict(clientId=CLIENT, name="Brokkr workspace", protocol="openid-connect",
-                    enabled=True, publicClient=False, standardFlowEnabled=True, implicitFlowEnabled=False,
-                    directAccessGrantsEnabled=False, serviceAccountsEnabled=False,
-                    redirectUris=[CALLBACK], webOrigins=[], attributes={"pkce.code.challenge.method": "S256"})
-    if not clients:
-        admin("/clients", "POST", settings)
-        clients = admin("/clients?clientId=" + CLIENT)
-    client = clients[0]
-    settings["attributes"] = {**client.get("attributes", {}), **settings["attributes"]}
-    if any(client.get(k) != v for k, v in settings.items()):
-        admin("/clients/" + client["id"], "PUT", {**client, **settings})
-    client_secret = admin("/clients/" + client["id"] + "/client-secret")["value"]
-    username = base64.b64decode(secret("monitoring", "grafana-operator")["username"]).decode()
-    users = admin("/users?" + parse.urlencode({"username": username, "exact": "true"}))
-    if len(users) != 1 or not users[0]["enabled"]:
-        raise ValueError("Expected the existing active lab operator in Keycloak")
-    obj = json.loads(kubectl("get", "secret", "brokkr-config", "-o", "json", capture_output=True).stdout)
-    original = obj["data"]["config.json"]
-    cfg = json.loads(base64.b64decode(original))
-    ext = cfg.setdefault("keycloak", {})
-    ext.update(issuer=HOST + "/realms/" + REALM, client_id=CLIENT, client_secret=client_secret)
-    ext.setdefault("subjects", {}).setdefault(users[0]["id"], {})["octo"] = "admin"
+    ensure_secret("brokkr-identity-admin", {"password": secrets.token_urlsafe(32).encode()})
+    ensure_secret("brokkr-demo-operator", {"username": b"operator", "password": secrets.token_urlsafe(24).encode()})
+    operator = {k: stored("brokkr-demo-operator", k).decode() for k in ("username", "password")}
+    realm = {
+        "realm": "brokkr", "displayName": "Hackman", "enabled": True,
+        "registrationAllowed": False, "bruteForceProtected": True,
+        "clients": [{"clientId": CLIENT, "protocol": "openid-connect",
+                     "publicClient": False, "secret": secrets.token_urlsafe(32),
+                     "standardFlowEnabled": True, "directAccessGrantsEnabled": False,
+                     "redirectUris": [ORIGIN + "/auth/keycloak/callback"],
+                     "attributes": {"pkce.code.challenge.method": "S256"}}],
+        "users": [{"id": str(uuid.uuid4()), "username": operator["username"], "enabled": True,
+                   "firstName": "Demo", "lastName": "Operator", "email": "operator@demo.faultdomain.io",
+                   "emailVerified": True, "credentials": [{"type": "password", "value": operator["password"]}]}],
+    }
+    ensure_secret("brokkr-identity-realm", {"brokkr-realm.json": json.dumps(realm).encode()})
+    realm = json.loads(stored("brokkr-identity-realm", "brokkr-realm.json"))
+    kubectl("apply", "-f", str(MANIFESTS/"keycloak.yaml"))
+    kubectl("rollout", "status", "deploy/brokkr-identity", "--timeout=7m")
+    with request.urlopen(ISSUER + "/.well-known/openid-configuration", timeout=20) as info:
+        if json.load(info)["issuer"] != ISSUER:
+            raise RuntimeError("Hackman identity issuer mismatch")
+    obj = json.loads(kubectl("get","secret","brokkr-config","-o","json",capture_output=True).stdout)
+    current = json.loads(base64.b64decode(obj["data"]["config.json"]))
+    cfg = dict(current, public_url=ORIGIN)
+    cfg["keycloak"] = {"issuer": ISSUER, "client_id": CLIENT, "client_secret": realm["clients"][0]["secret"],
+                       "subjects": {realm["users"][0]["id"]: {"octo":"admin"}}}
     origins = cfg.setdefault("git_origins", [])
-    for origin in ["https://github.com", "http://checkout-git:3000"]:
-        if origin not in [url.rstrip("/") for url in origins]:
-            origins.append(origin)
-    if cfg != json.loads(base64.b64decode(original)):
-        patch = [{"op": "test", "path": "/metadata/resourceVersion", "value": obj["metadata"]["resourceVersion"]},
-                 {"op": "replace", "path": "/data/config.json", "value": base64.b64encode(json.dumps(cfg).encode()).decode()}]
-        kubectl("patch", "secret", "brokkr-config", "--type=json", "--patch-file=/dev/stdin",
-                input=json.dumps(patch), capture_output=True)
-    print("Keycloak client and octo operator grant configured.")
+    if "http://checkout-git:3000" not in origins:
+        cfg["git_origins"] = [*origins, "http://checkout-git:3000"]
+    if cfg != current:
+        patch = [{"op":"test","path":"/metadata/resourceVersion","value":obj["metadata"]["resourceVersion"]},
+                 {"op":"replace","path":"/data/config.json","value":base64.b64encode(json.dumps(cfg).encode()).decode()}]
+        kubectl("patch","secret","brokkr-config","--type=json","--patch-file=/dev/stdin",input=json.dumps(patch),capture_output=True)
+    print("Hackman identity is ready. Operator login is in brokkr-lab/brokkr-demo-operator.")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 impl Listener {
+    pub fn client_id(&self) -> &str {
+        &self.id
+    }
     pub fn identity(&self) -> Result<Value> {
         let key: Pkcs8V1Der<'_> = self
             .key
@@ -87,10 +90,9 @@ impl Listener {
             &B64.decode(token.split('.').nth(1).context("enrollment claims")?)?,
         )?;
         ensure!(
-            claims["pool"]
-                .as_str()
-                .is_some_and(|p| p.starts_with("libkrun-")),
-            "worker requires an isolated libkrun-* registration pool"
+            brokkr_agent::Backend::for_pool(claims["pool"].as_str())
+                != brokkr_agent::Backend::Stock,
+            "worker requires a native runner registration pool"
         );
         let key = RsaKeyPair::generate(KeySize::Rsa2048)
             .map_err(|_| anyhow::anyhow!("generating runner identity"))?;

@@ -15,7 +15,7 @@ use niro::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::{process::Process, runtime, workflow::Workflow};
+use crate::runtime;
 
 pub struct Queue;
 
@@ -46,11 +46,6 @@ pub enum Operation {
         runner: String,
         credential: Credential,
     },
-    Submit {
-        run: String,
-        workflow: String,
-        event: Json,
-    },
     PinAction {
         run: String,
         reference: String,
@@ -61,12 +56,12 @@ pub enum Operation {
         plan: Box<PreparedWorkflow>,
     },
     Pickup {
+        #[serde(default)]
+        openshell: bool,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pool_routes: BTreeMap<String, String>,
         runner: String,
         defaults: Option<crate::artifacts::Chunk>,
-    },
-    Claim {
-        runner: String,
-        labels: Vec<String>,
     },
     Ack {
         runner: String,
@@ -126,6 +121,8 @@ pub struct Lease {
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
     pub spec: Json,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
@@ -184,44 +181,13 @@ impl Run {
         }
         Some(Outcome::Success)
     }
-    fn compile(workflow: &str, event: &Json) -> Result<(Self, niro::Definition)> {
-        let workflow = Workflow::parse(workflow)?;
-        let specs = workflow.plan()?;
-        let process = Process::compile(&specs)?;
-        let jobs = specs
-            .into_iter()
-            .map(|s| {
-                Ok(Job {
-                    spec: Json::of(&s)?,
-                    labels: s.labels,
-                    timeout_ms: i64::try_from(s.timeout_seconds * 1000)?,
-                    result: None,
-                    outputs: BTreeMap::new(),
-                    lease: None,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok((
-            Self {
-                pool: None,
-                name: workflow.name.unwrap_or_default(),
-                xml: process.xml,
-                event: event.clone(),
-                jobs,
-                tokens: Tokens::new(),
-                cancelled: false,
-                action_revisions: BTreeMap::new(),
-            },
-            process.definition,
-        ))
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Reply {
     Unregistered,
+    PolicyDenied(String),
     Assignment(Box<Assignment>),
-    Snapshot(String),
     Done,
     Idle,
     Job { id: JobId, started: i64 },
@@ -300,8 +266,6 @@ pub enum State {
     Grant(crate::accounts::Grant),
     #[keyed(String, most = 65536)]
     Settings(crate::workspace::Settings),
-    #[keyed(JobId, most = 65536)]
-    Snapshot(String),
     #[keyed(String, most = 65536)]
     Started(i64),
     #[keyed(String, most = 65536)]
@@ -320,6 +284,8 @@ pub enum State {
     Run(Box<Run>),
     #[keyed(JobId, most = 65536)]
     Delivery(crate::workspace::DeliveryWorkspace),
+    #[keyed(u64, most = 1)]
+    Governance(String),
 }
 
 #[query(Queue, reply = View)]
@@ -331,11 +297,11 @@ pub struct Inspect {
 
 #[derive(Serialize, Deserialize)]
 pub enum Selection {
+    Governance,
     Stores,
     Connections,
     Account(crate::accounts::Lookup),
     Settings(String),
-    Snapshot(JobId),
     History {
         before: Option<crate::history::Cursor>,
         size: usize,
@@ -351,11 +317,11 @@ pub enum Selection {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum View {
+    Governance(Option<String>),
     Stores(crate::workspace::Stores),
     Connections(BTreeMap<String, Option<String>>),
     Account(crate::accounts::Found),
     Settings(crate::workspace::Settings),
-    Snapshot(Option<String>),
     History(Vec<crate::history::Summary>),
     Evidence {
         pending: Option<Json>,
@@ -372,6 +338,7 @@ pub enum View {
 impl Queried<Inspect> for Queue {
     fn read(items: &Items<State>, query: &Inspect) -> View {
         match &query.selection {
+            Selection::Governance => View::Governance(items.get(State::GOVERNANCE, &0).cloned()),
             Selection::Stores => {
                 View::Stores(items.get(State::STORES, &0).cloned().unwrap_or_default())
             }
@@ -388,7 +355,6 @@ impl Queried<Inspect> for Queue {
                     .cloned()
                     .unwrap_or_default(),
             ),
-            Selection::Snapshot(job) => View::Snapshot(items.get(State::SNAPSHOT, job).cloned()),
             Selection::History { before, size } => {
                 View::History(crate::history::page(items, before, *size))
             }
@@ -541,7 +507,6 @@ impl Actor for Queue {
                 result,
                 outputs,
             } => {
-                items.remove(State::SNAPSHOT, job);
                 items.remove(State::DELIVERY, job);
                 let j = &mut run.jobs[job.index];
                 j.lease = None;
@@ -699,17 +664,6 @@ fn finished(
         now,
     )
 }
-fn submit(
-    items: &Items<State>,
-    run: &String,
-    workflow: &str,
-    event: &Json,
-    now: i64,
-) -> Result<(Then<Queue>, Reply)> {
-    let (value, definition) = Run::compile(workflow, event)?;
-    start_run(items, run, &value, &definition, now)
-}
-
 fn start_run(
     items: &Items<State>,
     run: &String,
@@ -775,24 +729,22 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
                 niro::compile(niro::Xml::new(&plan.xml)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
             start_run(items, run, &plan.instantiate()?, &definition, now)
         }
-        Operation::Submit {
-            run,
-            workflow,
-            event,
-        } => submit(items, run, workflow, event, now),
         Operation::PinAction {
             run,
             reference,
             sha,
         } => pin_action(get(run)?, run, reference, sha),
-        Operation::Pickup { runner, defaults } => pickup(items, runner, defaults.as_ref(), now),
-        Operation::Claim { runner, labels } => claim(
+        Operation::Pickup {
+            openshell,
+            runner,
+            defaults,
+            pool_routes,
+        } => pickup(
             items,
             runner,
-            labels,
-            items
-                .get(State::RUNNER, runner)
-                .and_then(|c| c.pool.as_deref()),
+            defaults.as_ref(),
+            pool_routes,
+            *openshell,
             now,
         ),
         Operation::Cancel { run: id } => cancel(id, get(id)?, now),
@@ -924,6 +876,7 @@ fn claim(
     runner: &str,
     labels: &[String],
     pool: Option<&str>,
+    pool_routes: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
     let runner_key = runner.to_owned();
@@ -932,9 +885,10 @@ fn claim(
     }
     let mut candidate = None;
     for (id, run) in items.each(State::RUN) {
-        if run.pool.as_deref() != pool {
-            continue;
-        }
+        let destination = run
+            .pool
+            .as_ref()
+            .map(|name| pool_routes.get(name).unwrap_or(name).as_str());
         for (index, job) in run.jobs.iter().enumerate() {
             let key = JobId {
                 run: id.clone(),
@@ -945,7 +899,10 @@ fn claim(
             {
                 return Ok((Then::new(), redeliver(key, lease, run.cancelled, now)));
             }
-            if job.lease.is_none()
+            if pool == destination
+                && (!job.agent
+                    || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::OpenShell)
+                && job.lease.is_none()
                 && candidate.is_none()
                 && job.result.is_none()
                 && run.tokens.task_open(&runtime::activity(index)?)
@@ -996,6 +953,8 @@ fn redeliver(id: JobId, lease: &Lease, cancelled: bool, now: i64) -> Reply {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assignment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission: Option<brokkr_agent::policy::Admission>,
     pub id: JobId,
     pub started: i64,
     pub workflow: String,
@@ -1017,21 +976,43 @@ fn pickup(
     items: &Items<State>,
     runner: &String,
     defaults: Option<&crate::artifacts::Chunk>,
+    pool_routes: &BTreeMap<String, String>,
+    openshell: bool,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
     use crate::workspace::DeliveryWorkspace;
     let Some(credential) = items.get(State::RUNNER, runner) else {
         return Ok((Then::new(), Reply::Unregistered));
     };
+    if openshell
+        != (brokkr_agent::Backend::for_pool(credential.pool.as_deref())
+            == brokkr_agent::Backend::OpenShell)
+    {
+        return Ok((Then::new(), Reply::Unregistered));
+    }
     let (mut round, reply) = claim(
         items,
         runner,
         &credential.labels,
         credential.pool.as_deref(),
+        pool_routes,
         now,
     )?;
     let Reply::Job { id, started } = reply else {
         return Ok((round, reply));
+    };
+    let admission = if openshell {
+        let registry: brokkr_agent::policy::Revision = items
+            .get(State::GOVERNANCE, &0)
+            .map(|raw| serde_json::from_str(raw))
+            .transpose()?
+            .unwrap_or_default();
+        match registry.governance.admit(runner, now.div_euclid(1000)) {
+            Ok(admission) => Some(admission),
+            Err(error) => return Ok((Then::new(), Reply::PolicyDenied(error.to_string()))),
+        }
+    } else {
+        None
     };
     let run = items
         .get(State::RUN, &id.run)
@@ -1044,8 +1025,6 @@ fn pickup(
         .to_owned();
     let workspace = if let Some(v) = items.get(State::DELIVERY, &id) {
         v.clone()
-    } else if let Some(sealed) = items.get(State::SNAPSHOT, &id) {
-        DeliveryWorkspace::Sealed(sealed.clone())
     } else {
         let workspace = DeliveryWorkspace::Layers {
             organization: items
@@ -1075,21 +1054,15 @@ fn pickup(
         });
         group.outputs.extend(dep.outputs.clone());
     }
-    let payload = match header.source {
-        Some(source) => JobPayload::Stored(source),
-        None => JobPayload::Inline {
-            spec: job.spec.clone(),
-            event: run.event.clone(),
-        },
-    };
     Ok((
         round,
         Reply::Assignment(Box::new(Assignment {
+            admission,
             id,
             started,
             workflow: run.name.clone(),
             repo,
-            payload,
+            payload: JobPayload::Stored(header.source),
             job_count: run.jobs.len(),
             timeout_ms: job.timeout_ms,
             needs,
@@ -1098,25 +1071,24 @@ fn pickup(
     ))
 }
 
-/// Legacy job specifications carry these same metadata fields inline.
+/// Broker scheduling metadata and references to the immutable workflow input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobHeader {
     pub key: String,
     pub needs: Vec<usize>,
     pub id_token: bool,
-    pub source: Option<StoredPayload>,
+    pub source: StoredPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum JobPayload {
+    Stored(StoredPayload),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredPayload {
     pub spec: crate::artifacts::Chunk,
     pub event: crate::artifacts::Chunk,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum JobPayload {
-    Stored(StoredPayload),
-    Inline { spec: Json, event: Json },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1133,6 +1105,8 @@ pub struct PreparedWorkflow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedJob {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
     pub header: JobHeader,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
@@ -1145,6 +1119,7 @@ impl PreparedWorkflow {
             .iter()
             .map(|input| {
                 Ok(Job {
+                    agent: input.agent,
                     spec: Json::of(&input.header)?,
                     labels: input.labels.clone(),
                     timeout_ms: input.timeout_ms,

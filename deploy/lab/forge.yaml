@@ -30,10 +30,14 @@ spec:
           image: gitea/gitea:1.22
           env:
             - {name: GITEA__security__INSTALL_LOCK, value: "true"}
-            - {name: GITEA__server__ROOT_URL, value: "http://checkout-git:3000/"}
+            - {name: GITEA__server__ROOT_URL, value: "https://gitea.demo.faultdomain.io/"}
             - {name: GITEA__database__DB_TYPE, value: sqlite3}
             - {name: GITEA__repository__DEFAULT_BRANCH, value: main}
-            - {name: GITEA__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: GITEA__service__DISABLE_REGISTRATION, value: "false"}
+            - {name: GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION, value: "true"}
+            - {name: GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "true"}
+            - {name: GITEA__oauth2_client__USERNAME, value: preferred_username}
+            - {name: GITEA__oauth2_client__ACCOUNT_LINKING, value: disabled}
           readinessProbe: {httpGet: {path: /api/v1/version, port: 3000}, periodSeconds: 3}
           resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
           volumeMounts: [{name: git, mountPath: /data}]
@@ -46,5 +50,31 @@ spec:
   podSelector: {matchLabels: {app: checkout-git}}
   policyTypes: [Ingress]
   ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{protocol: TCP, port: 3000}]
     - from: [{podSelector: {matchLabels: {brokkr.io/workload: load-runner}}}, {podSelector: {matchLabels: {app: workspace-runner}}}, {podSelector: {matchLabels: {app: conformance-runner}}}, {podSelector: {matchLabels: {app: brokkr}}}]
       ports: [{protocol: TCP, port: 3000}]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: gitea-faultdomain, namespace: brokkr-lab}
+spec:
+  secretName: gitea-faultdomain-tls
+  dnsNames: [gitea.demo.faultdomain.io]
+  issuerRef: {name: letsencrypt-faultdomain, kind: ClusterIssuer}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: gitea, namespace: brokkr-lab}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [gitea.demo.faultdomain.io], secretName: gitea-faultdomain-tls}]
+  rules:
+    - host: gitea.demo.faultdomain.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: checkout-git, port: {name: http}}}

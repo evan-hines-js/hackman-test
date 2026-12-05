@@ -6,12 +6,10 @@ from urllib import parse
 
 from conformance import FIXTURES, api
 from kube_runner import enable_docker
-from lab_deploy import LAB_STATE, MANIFESTS, ORIGIN
+from lab_deploy import GENERAL_RUNNERS, LAB_STATE, MANIFESTS, ORIGIN
 from lab_run import NAMESPACE, ROOT, kubectl
 from lab_worker import enroll
 
-
-GENERAL_RUNNERS = 9
 
 
 def apply(obj):

@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 [dependencies]
+brokkr-agent = { path = "../agent" }
 cedar-policy = { version = "4.14", default-features=false }
 futures-util = "0.3"
 quick-xml = { version = "0.41", features = ["serialize"] }

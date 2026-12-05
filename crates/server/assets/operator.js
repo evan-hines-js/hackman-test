@@ -8,7 +8,7 @@ function operatorApi(path) {
 }
 function titled(text) {
   byId("title").textContent = text;
-  document.title = text + " · Brokkr";
+  document.title = text + " · Hackman";
 }
 function button(text, handler, style = "") {
   const b = el("button", text, style);
@@ -70,13 +70,13 @@ function connectionForm(data) {
   const origin = field(form,"Git forge",el("select"));
   for (const url of data.origins) origin.add(new Option(url,url));
   if (!origin.length) {
-    area.replaceChildren(emptyState("No Git forge configured","Add the forge to git_origins in the Brokkr server configuration."));
+    area.replaceChildren(emptyState("No Git forge configured","Add the forge to git_origins in the Hackman server configuration."));
     return;
   }
   const name = field(form,"Repository name",input("repository"),"Repository owner must be " + org + ".");
   name.placeholder = "repository-name";
   name.required = true;
-  const token = field(form,"Forge read token (optional)",input("api_token","password"),"For private repositories. Brokkr uses this to read workflow files.");
+  const token = field(form,"Forge read token (optional)",input("api_token","password"),"For private repositories. Hackman uses this to read workflow files.");
   token.autocomplete = "off";
   const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2,"0")).join("");
   const submit = el("button","Connect repository","primary");

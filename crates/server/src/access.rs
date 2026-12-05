@@ -29,22 +29,26 @@ pub fn router() -> Router<App> {
 pub enum Action {
     View,
     Submit,
+    Search,
     Cancel,
     Runners,
     Secrets,
     Variables,
     Connections,
+    Policies,
 }
 impl Action {
     fn id(self) -> &'static str {
         match self {
             Self::View => "view_runs",
+            Self::Search => "search_claims",
             Self::Submit => "submit_inline",
             Self::Cancel => "cancel_runs",
             Self::Runners => "manage_runners",
             Self::Secrets => "manage_secrets",
             Self::Variables => "manage_variables",
             Self::Connections => "manage_connections",
+            Self::Policies => "manage_sandbox_policies",
         }
     }
 }

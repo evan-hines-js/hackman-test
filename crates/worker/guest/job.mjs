@@ -25,12 +25,13 @@ function readJob() {
     fs.closeSync(fd);
   }
 }
-const job = readJob();
+const managed = process.argv.includes("--stdin");
+const job = managed ? JSON.parse(fs.readFileSync(0, "utf8")) : readJob();
 // DNS over TCP also carries cluster search domains across libkrun's socket transport.
 if (job.resolver) fs.writeFileSync("/etc/resolv.conf", job.resolver + "\noptions use-vc\n");
-fs.writeFileSync("/etc/hosts", "127.0.0.1 localhost\n::1 localhost\n");
+if (!managed) fs.writeFileSync("/etc/hosts", "127.0.0.1 localhost\n::1 localhost\n");
 
-const workspace = "/work";
+const workspace = managed ? "/sandbox" : "/work";
 const home = "/tmp/home";
 for (const dir of [workspace, home]) fs.mkdirSync(dir, { recursive: true });
 

@@ -52,8 +52,13 @@ pub(crate) fn identity<'a>(
         kc.subjects.get(claims["sub"].as_str()?)?,
     ))
 }
-async fn start(State(s): State<App>) -> Result<Response> {
+async fn start(State(s): State<App>, headers: HeaderMap) -> Result<Response> {
     let kc = s.config.keycloak.as_ref().ok_or_else(missing)?;
+    if let Some(host) = headers.get(axum::http::header::HOST)
+        && host.as_bytes() != s.config.public_url.authority().as_bytes()
+    {
+        return Ok(Redirect::to(&format!("{}/auth/keycloak", s.config.origin())).into_response());
+    }
     let (a, sealed, challenge) = login::challenge(&s, LABEL)?;
     let mut url = url::Url::parse(&endpoint(kc, "auth")).map_err(unavailable)?;
     let redirect = format!("{}/auth/keycloak/callback", s.config.origin());
@@ -157,7 +162,7 @@ async fn callback(State(s): State<App>, h: HeaderMap, Query(c): Query<Code>) -> 
     if !kc.subjects.contains_key(sub) {
         return Err(Error(
             StatusCode::FORBIDDEN,
-            "Your Keycloak account has no Brokkr organization assigned.".into(),
+            "Your Keycloak account has no Hackman organization assigned.".into(),
         ));
     }
     let name = claims["preferred_username"].as_str().unwrap_or(sub);
@@ -171,7 +176,7 @@ async fn callback(State(s): State<App>, h: HeaderMap, Query(c): Query<Code>) -> 
         json!({"iss":kc.issuer.as_str(),"sub":sub,"name":name}),
     )
     .map_err(unavailable)?;
-    let mut r = Redirect::to("/repositories").into_response();
+    let mut r = Redirect::to("/search").into_response();
     login::set_cookie(&s, &mut r, ATTEMPT, "", 0)?;
     login::set_cookie(&s, &mut r, SESSION, &session, ttl)?;
     Ok(r)

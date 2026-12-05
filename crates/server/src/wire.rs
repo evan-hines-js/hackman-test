@@ -69,6 +69,8 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 #[derive(serde::Deserialize)]
 struct ListenerQuery {
     status: Option<String>,
+    #[serde(default)]
+    openshell: bool,
 }
 async fn dispatch(
     State(s): State<App>,
@@ -86,7 +88,7 @@ async fn dispatch(
             .status
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("busy"));
-        return deliver(&s, &org, string(&token, "rid")?, busy).await;
+        return deliver(&s, &org, string(&token, "rid")?, busy, query.openshell).await;
     }
     if !s.known_org(&org).await? {
         return Err(missing());
@@ -193,6 +195,12 @@ async fn listener(
     let c = claims(s, h, "listener", org)?;
     let rid = string(&c, "rid")?;
     match (method.as_str(), path) {
+        ("GET", ["backend"]) => {
+            let credential = s.runner(org, rid).await?;
+            Ok(json_response(json!(brokkr_agent::Backend::for_pool(
+                credential.pool.as_deref()
+            ))))
+        }
         ("POST", ["sessions"]) => {
             let v = read(body)?;
             Ok(json_response(
@@ -252,7 +260,7 @@ async fn listener(
         _ => Err(missing()),
     }
 }
-async fn deliver(s: &Api, org: &str, rid: &str, busy: bool) -> Result<Response> {
+async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> Result<Response> {
     let mut wake = s.wake.subscribe();
     let reply = if busy {
         // The listener can receive cancellation while its previous worker exits.
@@ -267,14 +275,22 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool) -> Result<Response> 
             org,
             format!("poll/{}", Uuid::new_v4()),
             Operation::Pickup {
+                openshell,
                 runner: rid.into(),
                 defaults: s.defaults.get(org).cloned(),
+                pool_routes: s
+                    .config
+                    .organizations
+                    .get(org)
+                    .map(|o| o.runner_pool_routes.clone())
+                    .unwrap_or_default(),
             },
         )
         .await?
     };
     match reply {
         Reply::Unregistered => Err(unauthorized()),
+        Reply::PolicyDenied(reason) => Err(crate::api::Error(StatusCode::FORBIDDEN, reason)),
         Reply::Idle => {
             let _ = tokio::time::timeout(Duration::from_secs(10), wake.changed()).await;
             Ok(StatusCode::OK.into_response())
@@ -286,21 +302,19 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool) -> Result<Response> 
         )),
         Reply::Assignment(assignment) => {
             let id = &assignment.id;
+            let brokkr_engine::queue::JobPayload::Stored(source) = &assignment.payload;
             s.events.changed(org);
-            let (spec, event) = match &assignment.payload {
-                brokkr_engine::queue::JobPayload::Stored(source) => tokio::try_join!(
-                    s.chunks
-                        .json::<brokkr_engine::workflow::JobSpec>(org, &source.spec),
-                    s.chunks.json::<Value>(org, &source.event),
-                )
-                .map_err(unavailable)?,
-                brokkr_engine::queue::JobPayload::Inline { spec, event } => (
-                    spec.read().map_err(unavailable)?,
-                    event.tree().map_err(unavailable)?,
-                ),
+            let (spec, event) = tokio::try_join!(
+                s.chunks
+                    .json::<brokkr_engine::workflow::JobSpec>(org, &source.spec),
+                s.chunks.json::<Value>(org, &source.event),
+            )
+            .map_err(unavailable)?;
+            let ws = if spec.agent.is_some() {
+                message::Workspace::default()
+            } else {
+                crate::workspace::resolve(s, org, &assignment.repo, &assignment.workspace).await?
             };
-            let ws = crate::workspace::resolve(s, org, &assignment.repo, id, &assignment.workspace)
-                .await?;
             let plan = message::guid(id, "plan").to_string();
             let access=auth::mint(&s.key,"job",org,assignment.started/1000,assignment.timeout_ms/1000+600,json!({"id":id,"orch_id":plan,"scp":format!("Actions.Results:{}:{}",id.run,message::guid(id,"job"))})).map_err(unavailable)?;
             let mut msg = message::build(
@@ -312,6 +326,9 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool) -> Result<Response> 
                 &ws,
             )
             .map_err(unavailable)?;
+            if let Some(admission) = &assignment.admission {
+                msg["brokkrAdmission"] = json!(admission);
+            }
             msg["resources"]["endpoints"][0]["data"]["ResultsServiceUrl"] =
                 json!(s.config.public_url.as_str());
             if s.oidc.is_some() && spec.id_token {
@@ -453,14 +470,11 @@ async fn forge_artifacts(
 ) -> Result<bool> {
     let header: brokkr_engine::queue::JobHeader =
         run.jobs[job.index].spec.read().map_err(unavailable)?;
-    let event = match header.source {
-        Some(source) => s
-            .chunks
-            .json(org, &source.event)
-            .await
-            .map_err(unavailable)?,
-        None => run.event.tree().map_err(unavailable)?,
-    };
+    let event = s
+        .chunks
+        .json(org, &header.source.event)
+        .await
+        .map_err(unavailable)?;
     Ok(crate::action_bundles::needs_artifact_compatibility(&event))
 }
 async fn download(

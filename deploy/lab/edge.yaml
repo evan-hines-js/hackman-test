@@ -1,12 +1,29 @@
 apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-faultdomain
+spec:
+  acme:
+    email: ops@faultdomain.io
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: {name: letsencrypt-account}
+    solvers:
+      - selector: {dnsZones: [demo.faultdomain.io]}
+        dns01:
+          cloudDNS:
+            project: hip-runner-503617-d9
+            hostedZoneName: faultdomain-demo
+            serviceAccountSecretRef: {name: clouddns-sa, key: key.json}
+---
+apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: brokkr-public
+  name: brokkr-faultdomain
   namespace: brokkr-lab
 spec:
-  secretName: brokkr-public-tls
-  dnsNames: [brokkr.demo.pledgeclaims.com]
-  issuerRef: {name: letsencrypt, kind: ClusterIssuer}
+  secretName: brokkr-faultdomain-tls
+  dnsNames: [brokkr.demo.faultdomain.io]
+  issuerRef: {name: letsencrypt-faultdomain, kind: ClusterIssuer}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -16,10 +33,10 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [brokkr.demo.pledgeclaims.com]
-      secretName: brokkr-public-tls
+    - hosts: [brokkr.demo.faultdomain.io]
+      secretName: brokkr-faultdomain-tls
   rules:
-    - host: brokkr.demo.pledgeclaims.com
+    - host: brokkr.demo.faultdomain.io
       http:
         paths:
           - path: /
@@ -36,16 +53,12 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [brokkr.demo.pledgeclaims.com]
-      secretName: brokkr-public-tls
+    - hosts: [brokkr.demo.faultdomain.io]
+      secretName: brokkr-faultdomain-tls
   rules:
-    - host: brokkr.demo.pledgeclaims.com
+    - host: brokkr.demo.faultdomain.io
       http:
         paths:
-          - path: /
-            pathType: Exact
-            backend:
-              service: {name: conformance-report, port: {name: http}}
           - path: /conformance
             pathType: Prefix
             backend:

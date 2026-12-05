@@ -242,7 +242,7 @@ async fn callback(State(s): State<App>, h: HeaderMap, Query(c): Query<Code>) -> 
         },
     )
     .await?;
-    let mut r = Redirect::to("/repositories").into_response();
+    let mut r = Redirect::to("/search").into_response();
     set_cookie(&s, &mut r, ATTEMPT, "", 0)?;
     set_cookie(&s, &mut r, SESSION, &session, SESSION_SECONDS)?;
     Ok(r)

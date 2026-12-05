@@ -96,7 +96,12 @@ fn bound(conn: &Connection, full: &str) -> Result<()> {
     Ok(())
 }
 pub(crate) fn get(s: &Api, conn: &Connection, url: Url) -> reqwest::RequestBuilder {
-    let req = s.http.get(url);
+    authenticate(s.http.get(url), conn)
+}
+pub(crate) fn authenticate(
+    req: reqwest::RequestBuilder,
+    conn: &Connection,
+) -> reqwest::RequestBuilder {
     match &conn.api_token {
         Some(token) => req.header("authorization", format!("token {token}")),
         None => req,

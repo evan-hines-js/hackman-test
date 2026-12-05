@@ -10,7 +10,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: load-waves, namespace: brokkr-lab}
 spec:
-  replicas: 1
+  replicas: 0
   strategy: {type: Recreate}
   selector: {matchLabels: {app: load-waves}}
   template:
@@ -58,9 +58,9 @@ metadata:
   annotations: {traefik.ingress.kubernetes.io/router.priority: "250"}
 spec:
   ingressClassName: traefik
-  tls: [{hosts: [brokkr.demo.pledgeclaims.com], secretName: brokkr-public-tls}]
+  tls: [{hosts: [brokkr.demo.faultdomain.io], secretName: brokkr-faultdomain-tls}]
   rules:
-    - host: brokkr.demo.pledgeclaims.com
+    - host: brokkr.demo.faultdomain.io
       http:
         paths:
           - path: /conformance/load.json

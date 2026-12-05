@@ -4,7 +4,7 @@ const query = new URLSearchParams(location.search);
 const runId = location.pathname.match(/^\/runs\/([^/]+)$/)?.[1];
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-let org, role, endpoint, lastResponse;
+let org, role, endpoint, lastResponse, runComplete = false;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -25,7 +25,7 @@ function runsPath(id = "", before = "") {
 async function request(path, options) {
   const response = await fetch(path, { cache: "no-store", ...options });
   if (response.status === 401) location.replace("/sign-in");
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw Error(body.error || response.statusText || "Request failed"); }
+  if (!response.ok) { const body = await response.json().catch(() => ({})); throw Object.assign(Error(body.error || response.statusText || "Request failed"), {status:response.status}); }
   return response;
 }
 function badge(state) {
@@ -62,11 +62,17 @@ function historyView(page, path = runsPath) {
   area.append(nav);
   return area;
 }
+function updateElapsed() {
+  for (const clock of document.querySelectorAll("time[data-started]")) {
+    const seconds = Math.max(0, Math.floor((Date.now() - Number(clock.dataset.started)) / 1000));
+    clock.textContent = Math.floor(seconds / 60) + "m " + (seconds % 60) + "s elapsed";
+  }
+}
 function runView(run, bpmn = endpoint + "/bpmn") {
   const open = new Set(Array.from(document.querySelectorAll("details[open]"), node => node.id));
   const area = el("div");
   byId("title").textContent = run.workflow || run.id;
-  document.title = byId("title").textContent + " · Brokkr";
+  document.title = byId("title").textContent + " · Hackman";
   const meta = el("div", undefined, "meta");
   meta.append(badge(run.conclusion || run.status));
   for (const value of [run.repository, run.ref, run.sha?.slice(0, 12)]) {
@@ -94,6 +100,25 @@ function runView(run, bpmn = endpoint + "/bpmn") {
     head.append(el("h2", job.name), badge(job.conclusion || job.status));
     card.append(head);
     if (job.runner) card.append(el("p", "Runner · " + job.runner, "meta"));
+    if (job.agent && job.status === "running" && job.started_ms) {
+      const timing = el("p", undefined, "meta");
+      const clock = el("time");
+      clock.dataset.started = job.started_ms;
+      clock.dateTime = new Date(job.started_ms).toISOString();
+      timing.append(clock, el("span", Math.ceil(job.timeout_ms / 60000) + " min limit"));
+      card.append(timing);
+    }
+    if (job.log) card.append(el("pre", job.log));
+    for (const issue of job.issues || []) {
+      if (issue.message) card.append(el("p", issue.message));
+    }
+    if (job.conclusion && ["failure","timed_out","cancelled"].includes(job.conclusion)) {
+      const label = {failure:"Job failed.", timed_out:"Job reached its time limit.", cancelled:"Job was cancelled."};
+      card.append(el("p", label[job.conclusion] + (job.log || job.steps.length || job.issues?.length ? "" : " No diagnostic log was recorded.")));
+    }
+    if (job.agent && job.outputs?.result) {
+      card.append(el("h3", "Agent response"), el("pre", job.outputs.result));
+    }
     job.steps.forEach((step, i) => {
       const detail = el("details");
       detail.id = "log-" + j + "-" + i;
@@ -109,6 +134,7 @@ function runView(run, bpmn = endpoint + "/bpmn") {
 }
 async function refresh() {
   const data = await (await request(endpoint)).json();
+  runComplete = Boolean(runId && data.conclusion);
   const serialized = JSON.stringify(data);
   if (serialized !== lastResponse) {
     const view = runId ? runView(data) : historyView(data);
@@ -118,6 +144,7 @@ async function refresh() {
   byId("message").textContent = "";
 }
 function follow() {
+  if (runId) window.setInterval(updateElapsed, 1000);
   const stream = new EventSource("/api/orgs/" + encodeURIComponent(org) + "/events");
   let active = false, pending = false;
   async function update() {
@@ -133,6 +160,7 @@ function follow() {
     } catch (err) { byId("message").textContent = err.message; }
     finally { active = false; }
   }
+  if (runId) window.setInterval(() => { if (!runComplete) update(); }, 5000);
   stream.onmessage = update;
   stream.onerror = update;
   document.addEventListener("visibilitychange", update);
@@ -149,15 +177,34 @@ async function init() {
   byId("account").textContent = account.login;
   for (const g of groups) byId("org").add(new Option(g, g, false, g === org));
   byId("org").onchange = () => location.assign("/switch/" + encodeURIComponent(byId("org").value));
-  const page = location.pathname === "/" ? "repositories" : location.pathname.split("/")[1];
-  for (const tab of ["repositories","runs","runners"]) {
-    const nav = byId("nav-"+tab);
-    nav.href = orgPage("/"+tab);
-    if (page===tab) nav.setAttribute("aria-current","page");
+  const page = location.pathname.split("/")[1] || "search";
+  const manages = ["owner","admin","maintainer"].includes(role);
+  const areas = [
+    {home:"search", pages:[["search","Claims"],["reviews","Pull requests"]]},
+    {home:"profiles", pages:[["profiles","Agent profiles"],["repositories","Connections"],["runners","Workers"],["runs","Run history"]]},
+    {home:"policies", pages:[["policies","Sandbox policies"]]}
+  ];
+  const area = areas.find(a=>a.pages.some(([route])=>route===page));
+  for (const entry of areas) {
+    const nav = byId("personas").querySelector('[data-home="'+entry.home+'"]');
+    nav.href = orgPage("/"+entry.home);
+    nav.hidden = entry.home !== "search" && !manages;
+    if (entry === area) nav.setAttribute("aria-current","location");
+  }
+  if (area && area.pages.length > 1 && (area.home === "search" || manages)) {
+    for (const [route,label] of area.pages) {
+      const section=link(label,orgPage("/"+route));
+      if (route === page) section.setAttribute("aria-current","page");
+      byId("sections").append(section);
+    }
   }
   byId("message").textContent="";
+  if (page==="search") return searchPage();
+  if (page==="profiles") return policiesPage("platform");
+  if (page==="reviews") return reviewsPage();
   if (page==="repositories") return repositoriesPage();
   if (page==="runners") return runnersPage();
+  if (page==="policies") return policiesPage();
   titled("Workflow runs");
   endpoint = "/api/orgs/" + encodeURIComponent(org) + "/runs";
   if (runId) {

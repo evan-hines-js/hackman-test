@@ -21,20 +21,7 @@ impl Guest {
             &mut std::fs::File::open(&self.image)?,
             &mut std::fs::File::create_new(&root)?,
         )?;
-        let mut input = job.clone();
-        let ep = &job["resources"]["endpoints"][0];
-        let access = &ep["authorization"]["parameters"]["AccessToken"];
-        let mut runtime = json!({"ACTIONS_RUNTIME_URL":ep["url"],"ACTIONS_RUNTIME_TOKEN":access,"ACTIONS_RESULTS_URL":ep["data"]["ResultsServiceUrl"]});
-        if let Some(url) = ep["data"]["GenerateIdTokenUrl"].as_str() {
-            runtime["ACTIONS_ID_TOKEN_REQUEST_URL"] = json!(url);
-            runtime["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = access.clone();
-        }
-        input
-            .as_object_mut()
-            .context("invalid job")?
-            .remove("resources");
-        input["runtimeEnv"] = runtime;
-        input["actions"] = actions;
+        let mut input = assignment(job, actions)?;
         input["resolver"] = json!(self.resolver);
         input["gitMirror"] = json!(self.git_mirror);
         let body = serde_json::to_vec(&input)?;
@@ -98,4 +85,22 @@ impl Guest {
         );
         Ok(v)
     }
+}
+
+pub fn assignment(job: &Value, actions: Value) -> Result<Value> {
+    let mut input = job.clone();
+    let ep = &job["resources"]["endpoints"][0];
+    let access = &ep["authorization"]["parameters"]["AccessToken"];
+    let mut runtime = json!({"ACTIONS_RUNTIME_URL":ep["url"],"ACTIONS_RUNTIME_TOKEN":access,"ACTIONS_RESULTS_URL":ep["data"]["ResultsServiceUrl"]});
+    if let Some(url) = ep["data"]["GenerateIdTokenUrl"].as_str() {
+        runtime["ACTIONS_ID_TOKEN_REQUEST_URL"] = json!(url);
+        runtime["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = access.clone();
+    }
+    let fields = input.as_object_mut().context("invalid job")?;
+    fields.remove("brokkrAdmission");
+    fields.remove("resources");
+    input["runtimeEnv"] = runtime;
+    input["actions"] = actions;
+
+    Ok(input)
 }

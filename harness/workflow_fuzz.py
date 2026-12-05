@@ -1,4 +1,4 @@
-"""Generate, replay and compare bounded Actions workflows on both Brokkr runners."""
+"""Generate, replay and compare bounded Actions workflows on both Hackman runners."""
 import argparse
 import hashlib
 import json
