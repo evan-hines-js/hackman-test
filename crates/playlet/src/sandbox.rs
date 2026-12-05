@@ -30,6 +30,13 @@ fn result(format: OutputFormat, bytes: Vec<u8>) -> Result<Report> {
 }
 
 impl OpenShell {
+    pub(crate) fn sandbox_name() -> String {
+        // OpenShell accepts routable names up to 19 bytes. Allocate the name
+        // before provisioning so cancellation can still request deletion.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        format!("pl-{}", &id[16..])
+    }
+
     fn command(&self, operation: &str) -> Command {
         let mut cmd = Command::new(&self.0);
         cmd.kill_on_drop(true)

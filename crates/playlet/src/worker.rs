@@ -10,7 +10,7 @@ use niro::{
 };
 use std::{num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
-use uuid::Uuid;
+
 #[derive(Clone)]
 pub struct Playlet {
     governance: Arc<Governance>,
@@ -66,7 +66,7 @@ impl Playlet {
                 return JobOutcome::Refused;
             }
         };
-        let name = format!("pl-{}", Uuid::new_v4().simple());
+        let name = OpenShell::sandbox_name();
         let task = job.task.clone();
         let seconds = self.timeout.get();
         let gateway = self.gateway.clone();
