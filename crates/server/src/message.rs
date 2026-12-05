@@ -177,6 +177,19 @@ pub struct Workspace {
     pub vars: BTreeMap<String, String>,
     pub checkout_token: Option<String>,
 }
+fn snapshot_refs(sources: &Value) -> Vec<String> {
+    let mut refs = Vec::new();
+    for (source, docs) in sources.as_object().into_iter().flatten() {
+        let ids = docs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|doc| doc["id"].as_str());
+        refs.extend(ids.map(|id| format!("{source}/{id}")));
+    }
+    refs
+}
+
 pub fn build(
     assignment: &Assignment,
     spec: &JobSpec,
@@ -230,6 +243,7 @@ pub fn build(
                     _ => task.prompt.clone(),
                 },
                 context: context.cloned(),
+                snapshot_refs: snapshot_refs(&event["search_evidence"]["sources"]),
             })
         });
     }

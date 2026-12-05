@@ -17,6 +17,13 @@ CASES = {
         {"crm_contacts": "CRM-246"},
         [r"Theo Lin"],
     ),
+    "unknown": (
+        "Did Mara Ellis acknowledge receipt of a delay notice for PRJ-014? "
+        "What can the available records establish?",
+        {},
+        [r"not sure|cannot|can't|could not|no (?:evidence|record|proof|confirmation|acknowledg)|"
+         r"(?:do|does) not (?:show|confirm|document|establish)|unclear|unknown|unconfirmed|unable"],
+    ),
     "investigation": (
         "Which Northline project has both a late material delivery and an inspection needing correction? "
         "Who should the superintendent notify, and by when? Cite the field, CRM, and signed contract records.",

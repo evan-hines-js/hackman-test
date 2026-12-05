@@ -47,6 +47,8 @@ pub struct OutputRef {
 pub struct AgentInput {
     pub prompt: String,
     pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshot_refs: Vec<String>,
 }
 
 /// Explicitly represents failure to resolve a required predecessor output.

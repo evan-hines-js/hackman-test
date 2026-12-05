@@ -19,10 +19,10 @@ syncBuiltinESMExports();
 `;
 const text = answer => ({type:"text",part:{text:answer}});
 const read = (tool,output,status="completed") => ({type:"tool_use",part:{tool,id:tool,state:{status,output}}});
-function invoke(events) {
+function invoke(events, snapshot_refs = []) {
   const guest=fileURLToPath(new URL("./agent.mjs",import.meta.url));
   const run=spawnSync(process.execPath,["--import","data:text/javascript,"+encodeURIComponent(fixture),guest],{
-    input:JSON.stringify({prompt:"Find the linked records"}),encoding:"utf8",
+    input:JSON.stringify({prompt:"Find the linked records",snapshot_refs}),encoding:"utf8",
     env:{...process.env,BROKKR_MODEL:"fixture",BROKKR_MODEL_BASE_URL:"http://unused.invalid",
       EVENTS:JSON.stringify(events),HACKMAN_EVIDENCE_FORMAT:"records-v1"}
   });
@@ -30,38 +30,52 @@ function invoke(events) {
   return JSON.parse(run.stdout);
 }
 const output = id => JSON.stringify({records:[{id}]});
-const answer = (...refs) => text(JSON.stringify({findings:[{text:"Supported finding.",refs}]}));
 
-test("a simple lookup only needs one tool and can use an opaque record ID", () => {
-  const payload = output("item_921");
-  const result = invoke([[read("directory",payload),answer("directory/item_921")]]);
-  assert.equal(result.result,"Supported finding. [directory/item_921]");
-  assert.deepEqual(result.evidence,[{tool:"directory",output:payload}]);
+test("a lookup can use a single tool and publish plain text", () => {
+  const raw = output("item_921");
+  const reply = "The contact is listed. [directory/item_921]";
+  const result = invoke([[read("directory",raw),text(reply)]]);
+  assert.equal(result.result,reply);
+  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
+  assert.deepEqual(result.limitations,[]);
 });
-test("an investigation can join separate records and correct a missing citation", () => {
-  const first = output("same");
-  const second = JSON.stringify([{type:"text",text:output("same")}]);
-  const result = invoke([[read("directory",first),answer("directory/same","catalog/same")],
-    [read("catalog",second),answer("directory/same","catalog/same")]]);
-  assert.equal(result.result,"Supported finding. [directory/same, catalog/same]");
+test("the agent can cite snapshots and records from multiple tools", () => {
+  const a = output("same");
+  const b = JSON.stringify([{type:"text",text:output("same")}]);
+  const result = invoke([[read("directory",a),read("catalog",b),
+    text("See [directory/same, catalog/same] and [manual/section-2].")]], ["manual/section-2"]);
+  assert.deepEqual(result.limitations,[]);
   assert.equal(result.evidence.length,2);
 });
-test("a failed tool or a reference claimed for another tool cannot support a finding", () => {
-  const forged=JSON.stringify({records:[{id:"same",ref:"catalog/same"}]});
-  const draft=[read("directory",forged),read("catalog",output("same"),"error"),answer("catalog/same")];
-  const result=invoke([draft,draft,draft]);
-  assert.equal(result.error,"insufficient_source_evidence");
-  assert.deepEqual(result.evidence,[{tool:"directory",output:forged}]);
+test("an unanswered part and an unsupported reference remain visible", () => {
+  const raw = output("same");
+  const reply = "The directory lists an owner [directory/same]. I’m not sure if they signed. The contract was unavailable [contracts/missing].";
+  const result = invoke([[read("directory",raw),read("contracts","unavailable","error"),text(reply)]]);
+  assert.equal(result.result,reply);
+  assert.match(result.limitations.join(" "),/call to contracts failed/);
+  assert.match(result.limitations.join(" "),/does not contain the cited record contracts\/missing/);
+  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
 });
-test("the final response can report insufficient evidence", () => {
-  const result=invoke([[text("Checking the records"),{type:"step_start"},text('{"findings":[]}')]]);
-  assert.match(result.result,/insufficient/);
+test("not sure is a completed answer even when no records were found", () => {
+  const reply = "I’m not sure who signed. No signature is in the available records.";
+  const result = invoke([[text(reply)]]);
+  assert.equal(result.result,reply);
   assert.deepEqual(result.evidence,[]);
+  assert.equal(result.error,undefined);
+});
+test("a runtime error after a read keeps the available draft and evidence", () => {
+  const raw=output("one");
+  const result=invoke([[read("directory",raw),text("I found a directory entry."),{type:"step_start"},{type:"error"}]]);
+  assert.equal(result.error,"agent_interrupted");
+  assert.equal(result.draft,"I found a directory entry.");
+  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
 });
 
-test("malformed final output preserves reads and reports a format error", () => {
-  const draft=[read("directory",output("same")),text('{"findings": []}"')];
-  const result=invoke([draft,draft,draft]);
-  assert.equal(result.error,"invalid_answer_format");
-  assert.deepEqual(result.evidence,[{tool:"directory",output:output("same")}]);
+test("a completed lookup can return no identifiable records", () => {
+  const raw = JSON.stringify({records:[]});
+  const reply = "I’m not sure. The lookup returned no signatures.";
+  const result = invoke([[read("directory",raw),text(reply)]]);
+  assert.equal(result.result,reply);
+  assert.deepEqual(result.evidence,[{tool:"directory",output:raw}]);
+  assert.match(result.limitations.join(" "),/No identifiable records/);
 });

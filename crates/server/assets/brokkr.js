@@ -74,6 +74,33 @@ function updateElapsed() {
     clock.textContent = Math.floor(seconds / 60) + "m " + (seconds % 60) + "s elapsed";
   }
 }
+function searchArtifacts(outputs, parent) {
+  if (!outputs) return;
+  const notes = JSON.parse(outputs.limitations || "[]");
+  if (notes.length) {
+    const list = el("ul");
+    for (const note of notes) list.append(el("li", note));
+    parent.append(el("h3", "Evidence gaps"), list);
+  }
+  if (outputs.draft) {
+    const draft = el("details", undefined, "knowledge-record");
+    draft.append(el("summary", "Unverified model draft"), el("pre", outputs.draft));
+    parent.append(draft);
+  }
+  const reads = JSON.parse(outputs.source_reads || "[]");
+  if (!reads.length && !outputs.omitted_reads) return;
+  const section = el("section", undefined, "sheet");
+  section.append(el("h2", "Records read by the agent"));
+  for (const read of reads) {
+    const entry = el("details");
+    let output = read.output;
+    try { output = JSON.stringify(JSON.parse(output), null, 2); } catch { /* Plain-text tool output. */ }
+    entry.append(el("summary", read.tool), el("pre", output));
+    section.append(entry);
+  }
+  if (outputs.omitted_reads) section.append(el("p", outputs.omitted_reads + " tool responses exceeded the evidence storage limit."));
+  parent.append(section);
+}
 function runView(run, bpmn = endpoint + "/bpmn") {
   const open = new Set(Array.from(document.querySelectorAll("details[open]"), node => node.id));
   const area = el("div");
@@ -125,6 +152,7 @@ function runView(run, bpmn = endpoint + "/bpmn") {
     if (job.agent && job.outputs?.result) {
       card.append(el("h3", "Agent response"), el("pre", job.outputs.result));
     }
+    if (job.agent) searchArtifacts(job.outputs, card);
     job.steps.forEach((step, i) => {
       const detail = el("details");
       detail.id = "log-" + j + "-" + i;

@@ -179,17 +179,9 @@ async function searchPage() {
               " and the Run details link so they can check the logs" + worker + ".";
           }
         }
-        if(job.outputs?.source_reads) {
-          const reads=JSON.parse(job.outputs.source_reads);
-          const section=el("section",undefined,"sheet");
-          section.append(el("h2","Records read by the agent"));
-          for(const read of reads) {
-            const entry=el("details");
-            entry.append(el("summary",read.tool),el("pre",read.output));
-            section.append(entry);
-          }
-          if (reads.length) results.prepend(section);
-        }
+        const artifacts = el("div");
+        searchArtifacts(job.outputs, artifacts);
+        if (artifacts.childElementCount) results.prepend(artifacts);
         return;
       }
       status.textContent=job.log?.trim().split("\n").at(-1) || "Waiting for an OpenShell worker.";

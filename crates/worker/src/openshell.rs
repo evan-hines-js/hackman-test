@@ -49,7 +49,25 @@ fn agent_result(response: Value) -> Result<Value> {
         );
         outputs["source_reads"] = json!(encoded);
     }
+    if let Some(notes) = response.get("limitations").and_then(Value::as_array) {
+        let encoded = serde_json::to_string(notes)?;
+        ensure!(
+            notes.iter().all(Value::is_string) && encoded.len() <= brokkr_agent::RESULT_LIMIT,
+            "invalid evidence notes"
+        );
+        outputs["limitations"] = json!(encoded);
+    }
+    if let Some(count) = response["omitted_reads"].as_u64() {
+        outputs["omitted_reads"] = json!(count.to_string());
+    }
     if let Some(code) = response["error"].as_str() {
+        if let Some(draft) = response["draft"].as_str() {
+            ensure!(
+                draft.len() <= brokkr_agent::RESULT_LIMIT,
+                "invalid draft size"
+            );
+            outputs["draft"] = json!(draft);
+        }
         let message = match code {
             "insufficient_source_evidence" => {
                 "The answer cited a record outside the tool results. Open the saved source reads to check the citations and review the search skill."
@@ -59,6 +77,12 @@ fn agent_result(response: Value) -> Result<Value> {
             }
             "evidence_too_large" => {
                 "The tool results exceeded the 64 KiB evidence limit. Narrow the query or configure the source tool to return smaller pages."
+            }
+            "agent_interrupted" => {
+                "OpenCode stopped before completing the investigation. Check the model endpoint and tool availability. Saved work is shown below when available."
+            }
+            "answer_too_large" => {
+                "The answer exceeded 64 KiB. Inspect the saved draft or queue a narrower question."
             }
             _ => anyhow::bail!("unrecognized guest error code"),
         };
