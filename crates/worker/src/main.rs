@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod action_lookup_test;
 mod client;
 mod guest;
 use anyhow::{Context, Result, ensure};
@@ -66,7 +68,12 @@ fn plan_endpoint<'a>(listener: &Listener, job: &'a Value) -> Result<(url::Url, &
     ))
 }
 
-async fn resolve_actions(listener: &Listener, job: &Value) -> Result<Value> {
+async fn resolve_actions(
+    http: &reqwest::Client,
+    base: url::Url,
+    token: &str,
+    job: &Value,
+) -> Result<Value> {
     let mut actions = Vec::new();
     for step in job["steps"].as_array().context("steps")? {
         let r = &step["reference"];
@@ -77,18 +84,40 @@ async fn resolve_actions(listener: &Listener, job: &Value) -> Result<Value> {
     if actions.is_empty() {
         return Ok(json!({}));
     }
-    let (base, token) = plan_endpoint(listener, job)?;
-    let reply: Value = listener
-        .http
-        .post(base.join("actions/downloadinfo")?)
-        .bearer_auth(token)
-        .json(&json!({"actions":actions}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(reply["actions"].clone())
+    let url = base.join("actions/downloadinfo")?;
+    let body = json!({"actions": actions});
+    resolve_action_info(http, url, token, &body).await
+}
+
+async fn resolve_action_info(
+    http: &reqwest::Client,
+    url: url::Url,
+    token: &str,
+    body: &Value,
+) -> Result<Value> {
+    let mut retries = 0;
+    loop {
+        let response = http
+            .post(url.clone())
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await;
+        match response.and_then(reqwest::Response::error_for_status) {
+            Ok(response) => {
+                let reply: Value = response.json().await?;
+                return Ok(reply["actions"].clone());
+            }
+            Err(error) => {
+                let error = anyhow::Error::from(error);
+                if retries >= 3 || !transient(&error) {
+                    return Err(error);
+                }
+                retries += 1;
+                tokio::time::sleep(Duration::from_secs(retries)).await;
+            }
+        }
+    }
 }
 
 async fn report(listener: &Listener, job: &Value, result: &Value) -> Result<()> {
@@ -153,17 +182,18 @@ async fn work(listener: &mut Listener, guest: &Guest, msg: Value) -> Result<()> 
     listener
         .call(Method::DELETE, &format!("messages/{id}"))
         .await?;
-    let actions = match resolve_actions(listener, &job).await {
-        Ok(actions) => actions,
-        Err(e) => {
-            eprintln!("Action resolution failed: {e}");
-            return report(listener, &job, &json!({"result":"Failed"})).await;
-        }
+    let http = listener.http.clone();
+    let (plan, token) = plan_endpoint(listener, &job)?;
+    let execution = async {
+        let actions = resolve_actions(&http, plan, token, &job)
+            .await
+            .context("resolving actions")?;
+        guest.run(&job, actions).await
     };
     let result = tokio::select! {
-        result=guest.run(&job,actions)=> match result {
+        result=execution=> match result {
             Ok(result)=>result,
-            Err(e)=>{eprintln!("libkrun execution failed: {e}");json!({"result":"Failed"})}
+            Err(e)=>{eprintln!("job execution failed: {e:#}");json!({"result":"Failed"})}
         },
         stop=monitor(listener,&job)=>{stop?;json!({"result":"Canceled"})}
     };

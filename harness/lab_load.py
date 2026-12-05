@@ -11,6 +11,9 @@ from lab_run import NAMESPACE, ROOT, kubectl
 from lab_worker import enroll
 
 
+GENERAL_RUNNERS = 9
+
+
 def apply(obj):
     kubectl("apply", "-f", "-", input=json.dumps(obj), capture_output=True)
 
@@ -51,7 +54,7 @@ def main():
                 path = "/api/orgs/octo/"+kind+"/"+setting["name"]+"?"+parse.urlencode({"repo":"octo/load-fixtures"})
                 api(ORIGIN+path, "PUT", {"value":setting["value"]}, auth)
     kubectl("apply","-f",str(MANIFESTS/"forge.yaml"))
-    for i in range(1,4):
+    for i in range(1, GENERAL_RUNNERS + 1):
         worker(f"load-runner-{i}","load-general")
     worker("load-docker-runner","load-docker")
     kubectl("apply","-f",str(MANIFESTS/"load.yaml"))

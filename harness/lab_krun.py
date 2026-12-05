@@ -10,7 +10,7 @@ import subprocess
 from conformance import Tenant
 from krun_runner import pod_spec
 from lab_deploy import MANIFESTS, ORIGIN
-from lab_load import apply
+from lab_load import GENERAL_RUNNERS, apply
 from lab_run import NAMESPACE, ROOT, kubectl
 
 
@@ -107,7 +107,9 @@ def main():
            "data": {"image": image}})
     raw = kubectl("get", "secret", "brokkr-config", "-o", r"jsonpath={.data.config\.json}", capture_output=True).stdout
     admin = json.loads(base64.b64decode(raw))["organizations"]["octo"]["admin_token"]
-    for i, pool in enumerate(["general"] * 3 + ["docker"], 1):
+    # The fourth persistent identity was enrolled in the Docker pool.
+    for i in range(1, GENERAL_RUNNERS + 2):
+        pool = "docker" if i == 4 else "general"
         enroll_worker(image, Tenant("octo", admin, pool="libkrun-load-" + pool), f"libkrun-load-runner-{i}")
     # Patch individual keys to preserve the stock controller's corpus and persisted waves.
     files = ["load_wave.py", "paired_load.py", "workflow_fuzz.py", "worker_chaos.py", "conformance.py"]
