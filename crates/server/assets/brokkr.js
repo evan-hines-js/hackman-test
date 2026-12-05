@@ -88,7 +88,10 @@ function searchArtifacts(outputs, parent) {
     parent.append(draft);
   }
   const reads = JSON.parse(outputs.source_reads || "[]");
-  if (!reads.length && !outputs.omitted_reads) return;
+  if (!reads.length && !outputs.omitted_reads) {
+    if (outputs.source_reads) parent.append(el("p", "No completed tool reads were recorded."));
+    return;
+  }
   const section = el("section", undefined, "sheet");
   section.append(el("h2", "Records read by the agent"));
   for (const read of reads) {

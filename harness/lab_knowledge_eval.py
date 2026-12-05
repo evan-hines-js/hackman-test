@@ -78,11 +78,13 @@ def evaluate(case, run_id):
     citations = {ref.strip() for group in re.findall(r"\[([^\]]+)\]", answer) for ref in group.split(", ")}
     required = {f"{tool}/{identifier}" for tool, identifier in expected.items()}
     missing = required.difference(citations & observed)
+    unsupported = {ref for ref in citations if "/" in ref and ref not in observed}
     missing_facts = [pattern for pattern in facts if not re.search(pattern, answer, re.I)]
     print(answer)
     print("Tools read:", ", ".join(sorted({read["tool"] for read in reads})))
-    if missing or missing_facts:
-        raise ValueError(f"Missing supported citations {sorted(missing)} or expected facts {missing_facts}")
+    if missing or missing_facts or unsupported:
+        raise ValueError(f"Missing supported citations {sorted(missing)}, unsupported citations "
+                         f"{sorted(unsupported)}, missing expected facts {missing_facts}")
 
 
 if __name__ == "__main__":
