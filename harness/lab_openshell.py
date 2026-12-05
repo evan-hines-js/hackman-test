@@ -83,7 +83,7 @@ def install():
     set_workspace_default()
 
 
-def install_runner(name, secret, cache_name, config, *, archive=ARCHIVE):
+def install_runner(name, secret, cache_name, config, *, archive=ARCHIVE, grace_seconds=660):
     meta = {"name": name, "namespace": NAMESPACE}
     labels = {"app": name}
     security = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
@@ -113,7 +113,7 @@ exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --d
     # Kubernetes shuts down restartable init containers after the listener has drained.
     gateway["restartPolicy"] = "Always"
     gateway["startupProbe"] = {**gateway["readinessProbe"], "failureThreshold": 36}
-    spec = {"terminationGracePeriodSeconds": 660, "initContainers": [extract, gateway], "automountServiceAccountToken": False, "securityContext": {"runAsNonRoot": True, "runAsUser": 65532,
+    spec = {"terminationGracePeriodSeconds": grace_seconds, "initContainers": [extract, gateway], "automountServiceAccountToken": False, "securityContext": {"runAsNonRoot": True, "runAsUser": 65532,
             "fsGroup": 65532, "supplementalGroups": [993], "seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [listener], "volumes": [{"name":"state","persistentVolumeClaim":{"claimName":cache_name}}, {"name":"staging","emptyDir":{}}, {"name":"rootfs","emptyDir":{}},
             {"name": "gateway-tmp", "emptyDir": {"sizeLimit": "2Gi"}}, {"name": "listener-tmp", "emptyDir": {}},

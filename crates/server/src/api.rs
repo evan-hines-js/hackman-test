@@ -280,7 +280,8 @@ pub(crate) async fn dispatch_agent(
     agent: Value,
     event: &Value,
 ) -> Result<String> {
-    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":agent,"timeout-minutes":10}}});
+    let timeout_minutes = if job == "search" { 30 } else { 10 };
+    let workflow = json!({"name":title,"on":"workflow_dispatch","jobs":{(job):{"agent":agent,"timeout-minutes":timeout_minutes}}});
     dispatch(
         s,
         org,

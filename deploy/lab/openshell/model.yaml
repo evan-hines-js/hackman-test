@@ -39,7 +39,7 @@ spec:
             - {name: HOME, value: /models}
             - {name: OLLAMA_MODELS, value: /models/weights}
             - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
-            - {name: OLLAMA_NUM_PARALLEL, value: "1"}
+            - {name: OLLAMA_NUM_PARALLEL, value: "4"}
             - {name: OLLAMA_CONTEXT_LENGTH, value: "16384"}
           command: [/bin/sh, -ec]
           args:
@@ -55,7 +55,7 @@ spec:
               touch /tmp/model-ready
               wait "$server"
           readinessProbe: {exec: {command: [/bin/sh, -ec, 'test -f /tmp/model-ready && ollama list >/dev/null']}, periodSeconds: 10}
-          resources: {requests: {cpu: "1", memory: 3Gi}, limits: {cpu: "8", memory: 8Gi}}
+          resources: {requests: {cpu: "4", memory: 8Gi}, limits: {cpu: "12", memory: 16Gi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: weights, mountPath: /models}]
       volumes: [{name: weights, persistentVolumeClaim: {claimName: review-model}}]

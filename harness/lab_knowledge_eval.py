@@ -59,7 +59,7 @@ def evaluate(case, run_id):
         with request.urlopen(req, timeout=25) as response:
             run_id = json.load(response)["run_id"]
     print(f"{ORIGIN}/search?org={org}&run={run_id}", flush=True)
-    deadline = time.monotonic() + 1800
+    deadline = time.monotonic() + 2400
     while time.monotonic() < deadline:
         try:
             run = api(origin + "/runs/" + run_id, auth=auth)

@@ -1,5 +1,6 @@
-"""Install the isolated Northline fixtures and their OpenShell search worker."""
+"""Install the isolated Northline fixtures and their four OpenShell search workers."""
 import base64
+import copy
 import json
 import os
 import secrets
@@ -15,6 +16,7 @@ from lab_run import NAMESPACE, kubectl
 SEARCH_ARCHIVE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:2a1ba4858a4ab2747187fc7b790944626402200abe5e1927d8c479e928c37de1"
 POOL = "openshell-northline"
 WORKER = "northline-search"
+WORKERS = [WORKER, *(f"{WORKER}-{index}" for index in range(2, 5))]
 FIXTURE = MANIFESTS / "construction"
 SERVICES = {"field": "northline", "crm": "northline-crm", "docs": "northline-documents"}
 
@@ -42,14 +44,15 @@ def fixture():
                "spec": {"selector": labels, "ports": [{"port": 8080}]}})
         apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta,
                "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress"],
-                        "ingress": [{"from": [{"podSelector": {"matchLabels": {"app": WORKER}}}],
+                        "ingress": [{"from": [{"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": WORKERS}]}}],
                                      "ports": [{"port": 8080, "protocol": "TCP"}]}]}})
     for service in SERVICES.values():
         kubectl("rollout", "status", "deploy/" + service, "--timeout=3m")
 
 
-def worker(tenant):
-    identity = POOL + "-identity"
+def worker(tenant, name):
+    suffix = name.removeprefix(WORKER)
+    identity = POOL + suffix + "-identity"
     if not kubectl("get", "secret", identity, "--ignore-not-found", "-o", "name", capture_output=True).stdout:
         raw = kubectl("exec", "-i", "deploy/openshell-vm", "-c", "runner", "--", "env", "-u", "BROKKR_RUNNER_IDENTITY",
                       "BROKKR_ORG=octo", "BROKKR_URL="+ORIGIN, "brokkr-worker", "enroll",
@@ -72,7 +75,18 @@ def worker(tenant):
             "enforcement": "enforce", "rules": [{"allow": {"method": "POST", "path": "/mcp"}}]}],
             "binaries": model["network_policy"]["binaries"]}
     model["environment"]["OPENCODE_CONFIG_CONTENT"] = json.dumps(opencode, separators=(",", ":"))
-    initialize_profile(tenant, identity, policy, model, WORKER)
+    if suffix:
+        # Newly enrolled peers inherit the primary worker's actual operator settings.
+        client = json.loads(stored(identity, "identity.json"))["client"]
+        doc = tenant.call("/sandbox-policies")
+        agents = doc["governance"]["agents"]
+        if client not in agents:
+            primary = json.loads(stored(POOL + "-identity", "identity.json"))["client"]
+            agents[client] = copy.deepcopy(agents[primary])
+            agents[client]["labels"]["name"] = name
+            tenant.call("/sandbox-policies", "PUT", doc)
+    else:
+        initialize_profile(tenant, identity, policy, model, name)
     doc = tenant.call("/sandbox-policies")
     client = json.loads(stored(identity, "identity.json"))["client"]
     profile = doc["governance"]["agents"][client]
@@ -94,10 +108,10 @@ def worker(tenant):
     if changes:
         tenant.call("/sandbox-policies", "PUT", doc)
     cache = yaml.safe_load((config / "image-cache.yaml").read_text())
-    cache["metadata"]["name"] = "northline-image-cache"
+    cache["metadata"]["name"] = "northline-image-cache" + suffix
     apply(cache)
-    install_runner(WORKER, identity, cache["metadata"]["name"], config, archive=SEARCH_ARCHIVE)
-    kubectl("rollout", "status", "deploy/"+WORKER, "--timeout=8m")
+    install_runner(name, identity, cache["metadata"]["name"], config, archive=SEARCH_ARCHIVE, grace_seconds=1860)
+
 
 
 def route_search():
@@ -120,5 +134,9 @@ if __name__ == "__main__":
     os.environ["BROKKR_URL"] = ORIGIN
     admin = json.loads(stored("brokkr-config", "config.json"))["organizations"]["octo"]["admin_token"]
     fixture()
-    worker(Tenant("octo", admin, pool=POOL))
+    tenant = Tenant("octo", admin, pool=POOL)
+    for name in WORKERS:
+        worker(tenant, name)
+    for name in WORKERS:
+        kubectl("rollout", "status", "deploy/"+name, "--timeout=35m")
     route_search()
