@@ -7,7 +7,6 @@ async function searchPage() {
   const {sources}=await (await request(prefix+"/sources")).json();
   const jobId=query.get("run");
   let source=query.get("source") || "synthetic";
-  const queueUrl=orgPage("/search", {source});
   const dataPath=jobId
     ? prefix+"/runs/"+encodeURIComponent(jobId)+"/evidence"
     : prefix+"/claims?"+new URLSearchParams({source});
@@ -22,12 +21,12 @@ async function searchPage() {
   }
   const canAsk = role !== "viewer";
   const form = el("form", undefined, "claim-search");
-  const label = el("label", "Question or claim lookup");
+  const label = el("label", canAsk ? "Question or claim lookup" : "Claim ID");
   const input = el("input");
   input.type = "search"; input.required = true; input.maxLength = 512;
-  input.placeholder = "Ask a question, or enter a claim ID or provider";
+  input.placeholder = canAsk ? "Ask a question, or enter a claim ID" : "Enter a claim ID";
   label.append(input);
-  const submit = el("button", canAsk ? "Queue search" : "Find claims", "primary");
+  const submit = el("button", canAsk ? "Queue search" : "Open claim", "primary");
   submit.type = "submit";
   const controls = el("div", undefined, "claim-controls");
   controls.append(label, submit); form.append(controls);
@@ -44,7 +43,7 @@ async function searchPage() {
   submitted.setAttribute("role","status");
   form.append(submitted);
   if(jobId) {
-    main.append(link("← Search queue",queueUrl),answer,results);
+    main.append(link("← Search queue",orgPage("/search", sources.includes(source) ? {source} : {})),answer,results);
   } else {
     main.append(form,historyPanel,results);
   }
@@ -90,17 +89,12 @@ async function searchPage() {
     }catch(err){historyStatus.textContent=err.message;}
     finally{loading=false;}
   }
-  if(!jobId) {
-    await refreshHistory();
-    window.setInterval(refreshHistory,5000);
-    document.addEventListener("visibilitychange",refreshHistory);
-  }
   const currency = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2});
   const records = new Map(claims.map(c=>[c.id,c]));
   function inspect(id) {
     const entry = document.getElementById("claim-"+id);
     if (!entry) return;
-    entry.hidden = false; entry.open = true; entry.scrollIntoView({block:"center"}); entry.querySelector("summary").focus();
+    entry.open = true; entry.scrollIntoView({block:"center"}); entry.querySelector("summary").focus();
   }
   function record(c) {
     const box=el("details",undefined,"claim-record");
@@ -122,20 +116,8 @@ async function searchPage() {
   results.append(count,provenance,catalog);
   catalog.replaceChildren(...claims.map(record));
   provenance.textContent=snapshot.captured_at ? snapshot.label+" · Captured "+snapshot.captured_at : "";
-  function filter(text) {
-    const terms=text.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    let found=0;
-    for(const [i,claim] of claims.entries()) {
-      const contents=[claim.id,claim.provider,claim.member,claim.status,claim.service,...claim.history.flat(),claim.paid,claim.billed].join(" ").toLowerCase();
-      const matched=terms.every(term=>contents.includes(term));
-      catalog.children[i].hidden=!matched;
-      if(matched) found++;
-    }
-    const kind=snapshot.captured_at?"soak":"synthetic";
-    count.textContent=found+(terms.length?" matching ":" ")+kind+" "+(found===1?"claim":"claims");
-  }
-  filter("");
-  input.oninput = () => filter(input.value);
+  const kind=snapshot.captured_at ? "soak" : "synthetic";
+  count.textContent=claims.length+" "+kind+" "+(claims.length===1 ? "claim" : "claims");
   function citedText(text) {
     const out=el("div",undefined,"claim-narrative");
     const ids=[...records.keys()].sort((a,b)=>b.length-a.length).map(id=>id.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
@@ -183,9 +165,9 @@ async function searchPage() {
     event.preventDefault();
     const question=input.value.trim();
     if(!question) return;
-    if(!canAsk) {filter(question);return;}
     const exact=claims.find(c=>c.id.toLowerCase()===question.toLowerCase());
-    if(exact) {filter(question);inspect(exact.id);return;}
+    if(exact) {submitted.replaceChildren();inspect(exact.id);return;}
+    if(!canAsk) {submitted.textContent="No claim has that ID in this source.";return;}
     if(submit.disabled) return;
     submit.disabled=true;
     if (pendingQuestion!==question || !pendingKey) {pendingQuestion=question;pendingKey=crypto.randomUUID();}
@@ -194,12 +176,16 @@ async function searchPage() {
       const data=await (await request(prefix,jsonPost({question,source},{"Idempotency-Key":pendingKey}))).json();
       pendingKey=null;
       submitted.replaceChildren(document.createTextNode("Search queued. "),link("Open job",orgPage("/search",{run:data.run_id})));
-      if(input.value.trim()===question) {input.value="";filter("");}
+      if(input.value.trim()===question) input.value="";
       await refreshHistory();
     }catch(error){submitted.textContent=error.message;}
     finally{submit.disabled=false;}
   };
   if(jobId) {
     try{await follow(jobId);}catch(error){failure(error);}
+  } else {
+    window.setInterval(refreshHistory,5000);
+    document.addEventListener("visibilitychange",refreshHistory);
+    await refreshHistory();
   }
 }
