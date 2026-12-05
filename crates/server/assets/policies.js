@@ -2,6 +2,7 @@
 
 async function policiesPage(areaName="security") {
   titled(areaName==="platform"?"Agent profiles":"Sandbox policies");
+  const yaml = await import("/assets/js-yaml-4.3.2.mjs");
   const path = operatorApi("/sandbox-policies");
   let snapshot = await (await request(path)).json();
   const admin = ["owner","admin"].includes(role);
@@ -16,14 +17,47 @@ async function policiesPage(areaName="security") {
     return p;
   }
   function editor() { return el("form",undefined,"editor"); }
-  function save(form, label, action) {
-    const b=el("button",label,"primary");
-    form.append(b);
-    form.onsubmit=async e=>{
-      e.preventDefault(); b.disabled=true;
-      try {await action(); message.textContent="Saved. New sandboxes use this revision."; render();}
-      catch(err) {message.textContent=err.message;}
-      finally {b.disabled=false;}
+  function save(form, label, action, rebuild=false) {
+    const submit=el("button",label,"primary");
+    const feedback=el("p",undefined,"editor-feedback");
+    feedback.setAttribute("role","status");
+    form.append(submit,feedback);
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      submit.disabled=true;
+      feedback.setAttribute("role","status");
+      feedback.textContent="";
+      try {
+        await action();
+        if(rebuild) render();
+        (rebuild ? message : feedback).textContent="Saved. New sandboxes use this revision.";
+      } catch(error) {
+        feedback.setAttribute("role","alert");
+        feedback.textContent=error.message;
+      } finally {submit.disabled=false;}
+    };
+  }
+  function asYaml(value) {
+    return yaml.dump(value,{schema:yaml.JSON_SCHEMA,lineWidth:-1,noRefs:true});
+  }
+  function documentEditor(form, title, value, readOnly=false) {
+    const control=field(form,title,el("textarea",undefined,"yaml-editor"));
+    control.value=asYaml(value);
+    control.rows=Math.min(25,Math.max(5,control.value.trimEnd().split("\n").length));
+    control.spellcheck=false;
+    control.wrap="off";
+    control.readOnly=readOnly;
+    control.setAttribute("autocapitalize","off");
+    return () => {
+      try {
+        const document=yaml.load(control.value,{schema:yaml.JSON_SCHEMA});
+        if(!document || typeof document!=="object" || Array.isArray(document)) throw Error("Expected a YAML mapping.");
+        return document;
+      } catch(error) {
+        control.focus();
+        if(error.mark) control.setSelectionRange(error.mark.position,error.mark.position+1);
+        throw error;
+      }
     };
   }
   async function write(governance) {
@@ -35,79 +69,29 @@ async function policiesPage(areaName="security") {
   function agentForm(parent, id, profile) {
     const form=editor();
     parent.append(form);
-    const idBox=field(form,"Enrolled agent ID",input("agent_id"));
-    idBox.value=id; idBox.required=true; idBox.readOnly=!!id;
-    const labels=configControl(form,"Agent labels",profile.labels,mapOf("text"),!admin);
-    const source=detail(form,"Image and resources");
-    source.open=true;
-    const sourceEdit=el("div",undefined,"editor");source.append(sourceEdit);
-    const options=profile.sandbox;
-    const sourceMode=field(sourceEdit,"Sandbox source",el("select"));
-    for (const [value,label] of [["default","Worker image"],["image","Container image"],["rootfs_archive","Installed root filesystem archive"],["template","Gateway template"]])
-      sourceMode.add(new Option(label,value));
-    sourceMode.value=options.template?"template":options.image?"image":options.rootfs_archive?"rootfs_archive":"default";sourceMode.disabled=!admin;
-    const image=field(sourceEdit,"Container image digest",input("image"));
-    const archive=field(sourceEdit,"Installed archive filename",input("rootfs_archive"),"For example, agent-rootfs.tar.gz.");
-    archive.value=options.rootfs_archive||"";
-    const template=field(sourceEdit,"Template name",input("template"));
-    image.value=options.image||"";template.value=options.template||"";
-    function chooseSource() {
-      for(const [mode,node] of [["image",image],["template",template],["rootfs_archive",archive]]) {
-        const active=sourceMode.value===mode;
-        node.parentElement.hidden=!active;node.required=active;node.disabled=!admin || !active;
-      }
+    let idBox;
+    if(!id) {
+      idBox=field(form,"Enrolled agent ID",input("agent_id"));
+      idBox.required=true;
     }
-    sourceMode.onchange=chooseSource;chooseSource();
-    const inputs={};
-    const advanced=detail(form,"Process and networking");
-    const edit=el("div",undefined,"editor");advanced.append(edit);
-    const textKeys=[["cpu","CPU","500m or 2"],["memory","Memory","512Mi or 4Gi"],["gpu","GPU count","1"],["expose","Exposed HTTP port","8080"]];
-    for(const [key,label,placeholder] of textKeys) {
-      const node=field(key==="expose"?edit:sourceEdit,label,input(key,["gpu","expose"].includes(key)?"number":"text"));
-      node.placeholder=placeholder;node.value=options[key]??"";node.disabled=!admin;inputs[key]=node;
-      if (node.type==="number") node.min=1;
-      if (key==="expose") node.max=65535;
+    if(admin) {
+      const read=documentEditor(form,"Agent profile YAML",profile);
+      save(form,id ? "Save agent" : "Register profile",async()=>{
+        const key=id || idBox.value.trim();
+        const g=structuredClone(snapshot.governance);
+        if(!id && Object.hasOwn(g.agents,key)) throw Error("This agent already has a profile.");
+        g.agents={...g.agents,[key]:read()};
+        await write(g);
+      },!id);
+    } else {
+      const {additional,...managed}=profile;
+      documentEditor(form,"Platform-managed profile YAML",managed,true);
+      const read=documentEditor(form,"Additional restrictions YAML",additional || {});
+      save(form,"Save additional restrictions",async()=>{
+        const update={revision:snapshot.revision,additional:read()};
+        snapshot=await (await request(path+"/agents/"+encodeURIComponent(id),{...jsonPost(update),method:"PUT"})).json();
+      });
     }
-    for(const [key,label,values] of [
-      ["approval_mode","Policy proposal approval",["manual","auto"]],
-      ["restart_policy","Main process restart policy",["never","on-failure","always"]],
-      ["expose_authorization_mode","Exposed service authorization",["strip","bearer-passthrough"]]
-    ]) {
-      const node=field(edit,label,el("select"));node.add(new Option("Gateway default",""));
-      for(const v of values) node.add(new Option(v,v));node.value=options[key]??"";
-      node.disabled=!admin;inputs[key]=node;
-    }
-    const waits=detail(edit,"Provisioning and retries");
-    for(const [key,label,min] of [["provision_timeout_seconds","Provisioning inactivity timeout (seconds)",1],["create_retry_seconds","Retry busy gateway for (seconds)",0]]) {
-      const node=field(waits,label,input(key,"number"),key==="create_retry_seconds"?"Set to zero to fail immediately if the gateway is busy.":"");
-      node.min=min;node.placeholder="Gateway default";node.value=options[key]??"";node.disabled=!admin;inputs[key]=node;
-    }
-    const tty=field(edit,"Allocate a terminal",input("tty","checkbox"));tty.checked=!!options.tty;tty.disabled=!admin;
-    const objects={};
-    for(const [key,label,type,fallback] of [
-      ["providers","Credential providers",strings,[]],["environment","Non-secret environment",mapOf("text"),{}],
-      ["annotations","Annotations",mapOf("text"),{}],["command","Main process arguments",strings,[]],
-      ["driver_config","Driver configuration",mapOf("any"),{}]
-    ]) objects[key]=configControl(edit,label,options[key]??fallback,type,!admin);
-    const policy=configControl(form,"OpenShell policy",options.policy,sandboxPolicyFields,!admin);
-    const additional=configControl(form,"Additional agent restrictions",profile.additional||{},mapOf("any"));
-    save(form,id?"Save agent":"Register profile",async()=>{
-      const local=additional();
-      if(!admin) {
-        snapshot=await (await request(path+"/agents/"+encodeURIComponent(id),{...jsonPost({revision:snapshot.revision,additional:local}),method:"PUT"})).json();return;
-      }
-      const agentId=idBox.value.trim();
-      if(!id && Object.hasOwn(snapshot.governance.agents,agentId)) throw Error("This agent already has a profile.");
-      const sandbox={policy:policy(),tty:tty.checked};
-      if(sourceMode.value==="image") sandbox.image=image.value.trim();
-      if(sourceMode.value==="rootfs_archive") sandbox.rootfs_archive=archive.value.trim();
-      if(sourceMode.value==="template") sandbox.template=template.value.trim();
-      for(const [k,n] of Object.entries(inputs)) if(n.value) sandbox[k]=n.type==="number"?n.valueAsNumber:n.value;
-      for(const [k,read] of Object.entries(objects)) sandbox[k]=read();
-      if(!Object.keys(sandbox.driver_config).length) delete sandbox.driver_config;
-      const g=structuredClone(snapshot.governance);
-      g.agents={...g.agents,[agentId]:{labels:labels(),sandbox,additional:local}};await write(g);
-    });
     if(id) {
       const result=el("section",undefined,"effective-policy");
       result.setAttribute("role","status");
@@ -117,7 +101,7 @@ async function policiesPage(areaName="security") {
           result.replaceChildren(el("h3","Effective policy"),
             el("p","Required policies · "+(data.required.join(", ")||"None")),
             el("p","Approved exceptions · "+(data.excepted.join(", ")||"None")));
-          detail(result,"Resolved OpenShell configuration").append(el("pre",JSON.stringify(data.sandbox,null,2)));
+          detail(result,"Resolved OpenShell configuration").append(el("pre",asYaml(data.sandbox)));
         } catch(err) {result.textContent=err.message;}
       });
       parent.insertBefore(preview,form);parent.insertBefore(result,form);
@@ -125,15 +109,21 @@ async function policiesPage(areaName="security") {
   }
   function ruleForm(parent,name,rule) {
     const f=editor();parent.append(f);
-    const n=field(f,"Policy name",input("policy"));n.value=name;n.readOnly=!!name;n.required=true;
-    const selector=configControl(f,"Match agent labels",rule.selector,mapOf("text"),!admin);
-    const req=configControl(f,"Required settings (JSON pointers)",rule.requires,mapOf("any"),!admin);
+    let nameBox;
+    if(!name) {
+      nameBox=field(f,"Policy name",input("policy"));
+      nameBox.required=true;
+    }
+    const read=documentEditor(f,"Required policy YAML",rule,!admin);
     if(!admin) return;
     save(f,"Save required policy",async()=>{
-      const key=n.value.trim(),g=structuredClone(snapshot.governance);
+      const key=name || nameBox.value.trim();
+      const g=structuredClone(snapshot.governance);
       if(!name && Object.hasOwn(g.policies,key)) throw Error("This policy already exists.");
-      g.policies={...g.policies,[key]:{selector:selector(),requires:req()}};await write(g);
-    });
+      g.policies={...g.policies,[key]:read()};
+      await write(g);
+      if(name) refreshExceptions();
+    },!name);
   }
   function exceptions(parent,g) {
     for(const [i,x] of g.exceptions.entries()) {
@@ -157,7 +147,12 @@ async function policiesPage(areaName="security") {
       const next=structuredClone(g);
       next.exceptions.push({agent:agents.value,policy:rules.value,approved_requirement:g.policies[rules.value],reason:reason.value.trim(),expires_at:expires});
       await write(next);
-    });
+    },true);
+  }
+  let exceptionPanel;
+  function refreshExceptions() {
+    exceptionPanel.replaceChildren(el("h2","Centrally approved exceptions"));
+    exceptions(exceptionPanel,snapshot.governance);
   }
   function render(){
     area.replaceChildren();
@@ -165,7 +160,7 @@ async function policiesPage(areaName="security") {
     if (areaName==="platform") {
       const agents=panel("OpenShell agents");
       if(!Object.keys(g.agents).length) agents.append(el("p","Register an enrolled OpenShell agent to configure its sandbox."));
-      for(const [id,a] of Object.entries(g.agents)) agentForm(detail(agents,id+" · "+Object.entries(a.labels).map(([k,v])=>k+"="+v).join(", ")),id,a);
+      for(const [id,a] of Object.entries(g.agents)) agentForm(detail(agents,id),id,a);
       if(admin) agentForm(detail(agents,"Register agent profile"),"",{labels:{},sandbox:{policy:defaultPolicy},additional:{}});
       return;
     }
@@ -173,7 +168,8 @@ async function policiesPage(areaName="security") {
     if(!Object.keys(g.policies).length) rules.append(el("p","No label-based policies configured."));
     for(const [name,rule] of Object.entries(g.policies)) ruleForm(detail(rules,name),name,rule);
     if(admin) ruleForm(detail(rules,"Add required policy"),"",{selector:{env:"production"},requires:{"/approval_mode":"manual"}});
-    exceptions(panel("Centrally approved exceptions"),g);
+    exceptionPanel=panel("Centrally approved exceptions");
+    refreshExceptions();
   }
   render();
 }

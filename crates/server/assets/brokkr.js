@@ -25,7 +25,13 @@ function runsPath(id = "", before = "") {
 async function request(path, options) {
   const response = await fetch(path, { cache: "no-store", ...options });
   if (response.status === 401) location.replace("/sign-in");
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw Object.assign(Error(body.error || response.statusText || "Request failed"), {status:response.status}); }
+  if (!response.ok) {
+    const type = response.headers.get("content-type") || "";
+    const detail = type.includes("application/json")
+      ? (await response.json().catch(() => ({}))).error
+      : type.startsWith("text/plain") ? await response.text() : "";
+    throw Object.assign(Error(detail || response.statusText || "Request failed"), {status:response.status});
+  }
   return response;
 }
 function badge(state) {

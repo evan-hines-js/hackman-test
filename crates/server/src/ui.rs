@@ -57,11 +57,11 @@ pub fn router() -> Router<App> {
         .route("/runners", get(workspace))
         .route("/policies", get(workspace))
         .route(
-            "/assets/configuration.js",
+            "/assets/js-yaml-4.3.2.mjs",
             get(|| async {
                 asset(
                     "text/javascript",
-                    include_str!("../assets/configuration.js"),
+                    include_str!("../assets/vendor/js-yaml-4.3.2/js-yaml.mjs"),
                 )
             }),
         )

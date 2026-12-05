@@ -24,14 +24,11 @@ nav{margin:0 0 12px}@media(max-width:560px){.bar{gap:8px}.bar select{max-width:3
 .review-editor textarea{width:100%;box-sizing:border-box;resize:vertical;font:inherit;line-height:1.5;border:1px solid #94aaa1;border-radius:5px;padding:.75rem}
 .review-editor p:empty{display:none}.review-editor .actions{justify-content:flex-end}
 
-.config-group{margin:6px 0;padding:0;border:1px solid #cad7d0;border-radius:6px;background:#fff;min-width:0}
-.config-group>summary{font-size:.93rem;font-weight:600;padding:.65rem .85rem}
-.config-rows,.config-add{padding:0 .85rem}.config-rows:empty{display:none}
-.config-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:.65rem;padding:.6rem 0;border-top:1px solid #e4ebe7}
-.config-row>button{font-size:.76rem;padding:.3rem .45rem}
-.config-add{display:flex;gap:.5rem;align-items:center;margin:.65rem 0}.config-add>select,.config-add>input{flex:1;min-width:0}.config-add>button{white-space:nowrap}
-.config-any{display:grid;gap:.5rem}.policy-panel .effective-policy{padding:.75rem 0}.effective-policy p{margin:.3rem 0}
-.policy-panel [hidden]{display:none!important}.policy-panel>.sheet{margin:0}
+.policy-panel .effective-policy{padding:.75rem 0}.effective-policy p{margin:.3rem 0}
+.policy-panel .editor{max-width:none}
+.policy-panel .yaml-editor{tab-size:2;line-height:1.55;font-family:ui-monospace,monospace;font-weight:400}
+.policy-panel .editor-feedback{margin:0;white-space:pre-wrap}
+.policy-panel .editor-feedback:empty{display:none}
 
 [hidden]{display:none!important}
 .section-links{display:flex;gap:1.2rem;flex-wrap:wrap;margin:0 0 18px}.section-links:empty{display:none}
