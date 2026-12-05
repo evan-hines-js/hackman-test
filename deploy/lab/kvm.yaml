@@ -17,7 +17,8 @@ spec:
       containers:
         - name: plugin
           image: squat/generic-device-plugin@sha256:6fd8023741b24c0302a97153605ff77f4d55535a4b5a8b0c8502b208e8310525
-          args: ["--device", '{"name":"brokkr-kvm","groups":[{"count":8,"paths":[{"path":"/dev/kvm"}]}]}']
+          # /dev/kvm is shareable. Advertise one slot per kubelet pod slot on these lab nodes.
+          args: ["--device", '{"name":"brokkr-kvm","groups":[{"count":110,"paths":[{"path":"/dev/kvm"}]}]}']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
           resources: {requests: {cpu: 10m, memory: 10Mi}, limits: {memory: 32Mi}}
           volumeMounts:
