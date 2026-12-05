@@ -1,0 +1,68 @@
+name: brokkr-local
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: brokkr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    networks: [storage]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "brokkr"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.2.4
+    tmpfs: ["/etc/redpanda:mode=1777"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cp /templates/redpanda.yaml /etc/redpanda/redpanda.yaml
+        cp /templates/bootstrap.yaml /etc/redpanda/.bootstrap.yaml
+        exec /usr/bin/rpk redpanda start --config /etc/redpanda/redpanda.yaml --overprovisioned --smp 1 --memory 768M --reserve-memory 0M --check=false
+    networks: [storage]
+    volumes:
+      - ./redpanda.yaml:/templates/redpanda.yaml:ro
+      - ./bootstrap.yaml:/templates/bootstrap.yaml:ro
+      - ../.state/tls:/tls:ro
+      - rpdata:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "info", "--config", "/etc/redpanda/redpanda.yaml"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  brokkr:
+    build:
+      context: ../..
+      dockerfile: harness/stack/Dockerfile
+      additional_contexts:
+        pledge: ../../../pledge
+    networks: [workers, storage]
+    ports: ["127.0.0.1:${BROKKR_PORT:-4080}:80"]
+    environment:
+      BROKKR_KAFKA_CA: /etc/brokkr/ca.crt
+      BROKKR_KAFKA_BOOTSTRAP: redpanda:9092
+      BROKKR_REPLICATION: 1
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?}@postgres/brokkr
+    volumes:
+      - ../.state/config.json:/etc/brokkr/config.json:ro
+      - ../.state/oidc.der:/etc/brokkr/oidc.der:ro
+      - ../.state/tls/ca.crt:/etc/brokkr/ca.crt:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      redpanda: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+
+networks:
+  workers: {name: brokkr-local-workers}
+  storage: {internal: true}
+volumes:
+  pgdata: {}
+  rpdata: {}

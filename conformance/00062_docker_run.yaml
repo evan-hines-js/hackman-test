@@ -1,0 +1,10 @@
+name: docker-run
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Run container
+        run: docker run --rm alpine:3.20 echo "hello from docker"

@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: load-waves, namespace: brokkr-lab}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: pledge-local
+  resources: {requests: {storage: 128Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: load-waves, namespace: brokkr-lab}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: load-waves}}
+  template:
+    metadata: {labels: {app: load-waves}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {pledge.io/workers: "true"}
+      securityContext: {fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: load
+          image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+          command: ["python", "-Bu", "/config/load_wave.py"]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /conformance/load.json, port: http}}
+          securityContext: {runAsNonRoot: true, runAsUser: 65532, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: "1", memory: 256Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: auth, mountPath: /auth, readOnly: true}
+            - {name: qualification, mountPath: /qualification, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - {name: config, configMap: {name: load-config}}
+        - {name: auth, secret: {secretName: load-submit, defaultMode: 0440}}
+        - {name: qualification, configMap: {name: conformance-state}}
+        - {name: state, persistentVolumeClaim: {claimName: load-waves}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: load-waves, namespace: brokkr-lab}
+spec:
+  selector: {app: load-waves}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: brokkr-load-report
+  namespace: brokkr-lab
+  annotations: {traefik.ingress.kubernetes.io/router.priority: "250"}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [brokkr.demo.pledgeclaims.com], secretName: brokkr-public-tls}]
+  rules:
+    - host: brokkr.demo.pledgeclaims.com
+      http:
+        paths:
+          - path: /conformance/load.json
+            pathType: Exact
+            backend: {service: {name: load-waves, port: {name: http}}}

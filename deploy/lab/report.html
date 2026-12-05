@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conformance · Brokkr</title><style>
+:root{font:16px/1.5 "Inter",system-ui,sans-serif;color:#182a2c;background:#f5f7f6}*{box-sizing:border-box}body{margin:0}header{background:#14383a;color:#fff}header div,main{max-width:1000px;margin:auto;padding:16px 24px}header div{font-size:21px;font-weight:700}main{padding-top:36px}h1{font-size:clamp(29px,5vw,45px);letter-spacing:-.045em;margin:0}p{color:#4a6264}progress{width:100%;height:8px;accent-color:#217167}table{width:100%;margin:22px 0;border-collapse:collapse;background:white;font-size:15px}td,th{padding:11px 15px;border-bottom:1px solid #dbe3e1;text-align:left}th{background:#eaf0ed;color:#365250}td:first-child{font:13px ui-monospace,monospace;color:#5b6f70}td:last-child{font-variant-numeric:tabular-nums}strong{font-weight:650}i{font-style:normal;color:#667878}i[data-state="Passed"]{color:#11624b}i[data-state="Failed"]{color:#a02728}i[data-state="Running"]{color:#245aaf}small{color:#5d6b6c}details{padding:4px 0}summary{cursor:pointer}pre{white-space:pre-wrap;font:12px ui-monospace,monospace}a{color:#1c5e57}@media(max-width:580px){main{padding:20px 10px}td,th{padding:9px 5px}}
+header div{display:flex;align-items:center;justify-content:space-between}header a{font-size:15px;color:white}#load{margin:24px 0 30px;padding:18px 20px;background:white;border:1px solid #dbe3e1;border-radius:6px}#load h2{font-size:22px;margin:0}#load p{margin:6px 0}#load dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:16px 0}#load dt{font-size:13px;color:#506566}#load dd{margin:2px 0;font-weight:650;font-variant-numeric:tabular-nums}#load table{margin:8px 0}#load-history{overflow-x:auto}</style></head><body><header><div>Brokkr<a href="/repositories">Open workspace</a></div></header><main><h1>Conformance</h1><p id="stats" role="status">Loading suite…</p><progress id="progress" value="0" max="35" aria-label="Completed tests"></progress><section id="load" aria-labelledby="load-title"><h2 id="load-title">Continuous load test</h2><p id="load-phase" role="status">Loading wave status…</p><small id="load-description"></small><dl id="load-metrics"></dl><p id="load-retries"></p><div id="load-history"></div></section><table><thead><tr><th>Case</th><th>Workflow</th><th>Result</th><th>Time</th></tr></thead><tbody id="cases"></tbody></table><small id="updated"></small></main><script>
+const byId=id=>document.getElementById(id);
+const cell=(row,value)=>{const c=row.insertCell();c.textContent=value;return c};
+let previous;
+async function refresh(){
+ try{
+  const response=await fetch("/conformance/status.json",{cache:"no-store"});
+  if(!response.ok)throw Error("Status unavailable");
+  const data=await response.json();
+  const elapsed=Date.now()/1000;
+  const passed=data.cases.filter(c=>c.state==="Passed").length;
+  const failed=data.cases.filter(c=>c.state==="Failed").length;
+  const running=data.cases.filter(c=>c.state==="Running").length;
+  byId("stats").textContent=data.cases.length+" tests · "+passed+" passed · "+failed+" failed · "+running+" running · "+(data.cases.length-passed-failed-running)+" queued";
+  byId("progress").value=passed+failed;byId("progress").max=data.cases.length;
+  const fingerprint=JSON.stringify(data);if(previous!==fingerprint){
+   const opened=new Set(Array.from(document.querySelectorAll("details[open]"),d=>d.id));
+   const body=document.createElement("tbody");body.id="cases";
+   for(const c of data.cases){const row=body.insertRow();cell(row,c.name.slice(0,5));const workflow=cell(row,"");const title=c.name.slice(6).replaceAll("_"," ");
+    if(c.jobs?.length){const detail=document.createElement("details");detail.id="job-"+c.name;detail.open=opened.has(detail.id);const summary=document.createElement("summary");summary.textContent=title;detail.append(summary);
+     for(const job of c.jobs){const header=document.createElement("strong");header.textContent=job.name+" · "+job.status;detail.append(header);if(job.runner){const runner=document.createElement("div");runner.textContent="Runner · "+job.runner;detail.append(runner);}
+      const list=document.createElement("ul");for(const step of job.steps){const li=document.createElement("li");li.textContent=step.name+" · "+step.status+(step.expected&&step.status!==step.expected?" (expected "+step.expected+")":"");for(const check of step.checks){const line=document.createElement("div");line.textContent=(check.matched?"✓ ":"· ")+check.check;li.append(line);}list.append(li);}detail.append(list);
+     }workflow.append(detail);
+    }else{workflow.textContent=title;}const status=cell(row,"");const label=document.createElement("i");label.dataset.state=c.state;label.textContent=c.state;status.append(label);const duration=cell(row,"—");if(c.started)duration.dataset.start=c.started;if(c.finished)duration.dataset.end=c.finished;
+    if(c.reason){const d=document.createElement("details"),s=document.createElement("summary"),info=document.createElement("pre");d.id="assert-"+c.name;d.open=opened.has(d.id);s.textContent="Assertion";info.textContent=c.reason;d.append(s,info);status.append(d);}
+   }byId("cases").replaceWith(body);previous=fingerprint;
+  }
+  for(const c of document.querySelectorAll("[data-start]"))c.textContent=Math.max(0,Math.round((Number(c.dataset.end)||elapsed)-Number(c.dataset.start)))+"s";
+  byId("updated").textContent="GitHub Actions runner "+data.runner+" · Last result update "+new Date(data.updated*1000).toLocaleTimeString();
+ }catch(e){byId("updated").textContent="Reconnecting to the suite…";}
+}
+const formatRate=n=>Number(n).toFixed(2);
+function displayLoad(data){
+ const current=data.current, phase=byId("load-phase");
+ const countdown=data.next_at ? " · "+Math.max(0,Math.ceil(data.next_at-Date.now()/1000))+"s until next wave" : "";
+ phase.textContent=(current?"Wave "+current.number+" · ":"")+data.phase+countdown;
+ byId("load-description").textContent=current ? current.copies+" shuffled copies of "+current.fixtures+" workflow fixtures · 3 general runners and 1 Docker runner · 15s between drained waves" : "Waves start after all 35 conformance cases pass.";
+ const metrics=byId("load-metrics");metrics.replaceChildren();
+ if(current){
+  const values=[["Runs accepted",current.accepted+" / "+current.planned],["Runs finished",current.finished],["Outstanding runs",current.backlog],
+   ["Peak outstanding",current.peak_backlog],["Submission rate",formatRate(current.accepted_s)+" runs/s"],["Completion rate",formatRate(current.jobs_s)+" jobs/s"],
+   ["Submit latency (p95)",current.p95_ms===null?"—":current.p95_ms+" ms"],["Unexpected results",current.unexpected],["Rejected submissions",current.rejected],
+   ["Retries (HTTP 429)",current.retry_count+" ("+current.throttled+")"]];
+  for(const [title,value] of values){const item=document.createElement("div"),term=document.createElement("dt"),val=document.createElement("dd");term.textContent=title;val.textContent=value;item.append(term,val);metrics.append(item);}
+ }
+ const retries=Object.entries(current?.retry_causes||{});byId("load-retries").textContent=retries.length ? retries.map(([cause,n])=>cause+" × "+n).join(" · ") : "";
+ const history=byId("load-history");history.replaceChildren();
+ if(data.history?.length){const table=document.createElement("table"),head=table.createTHead().insertRow();
+  for(const name of ["Wave","Runs finished","Jobs","Elapsed","Jobs/s","Unexpected","Rejected"]){const th=document.createElement("th");th.textContent=name;head.append(th);}
+  const body=table.createTBody();for(const w of [...data.history].reverse()){const row=body.insertRow();for(const x of [w.number,w.finished,w.jobs,w.elapsed+"s",formatRate(w.jobs_s),w.unexpected,w.rejected])cell(row,x);}
+  history.append(table);
+ }
+}
+async function loadStatus(){try{const r=await fetch("/conformance/load.json",{cache:"no-store"});if(!r.ok)throw Error();displayLoad(await r.json());}
+ catch{byId("load-phase").textContent="Load controller unavailable. Reconnecting…";}finally{setTimeout(loadStatus,3000);}}
+refresh();setInterval(refresh,3000);loadStatus();
+</script></body></html>

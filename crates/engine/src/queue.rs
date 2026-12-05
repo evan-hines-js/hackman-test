@@ -1,0 +1,1168 @@
+//! One organization owns its active runs and runner leases. The Niro fold is
+//! the sole authority for which service tasks can be claimed.
+use anyhow::{Context, Result, ensure};
+use brando::actor::{
+    Actor, Ctx, Decision, Folding, Heard, Items, Queried, Reuses, Silent, Then, Timed, Told,
+};
+use brando_core::{identity::Kind, json::Json};
+use brando_derive::{Item, command, query};
+use held_size::HeldSize;
+use niro::{
+    engine::{Fact as ProcessFact, Input, InstanceState},
+    instance::{Change, Rounds, Tokens, decide},
+    model::time::Instant,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::{process::Process, runtime, workflow::Workflow};
+
+pub struct Queue;
+
+#[command(Queue, reply = Reply)]
+#[derive(Clone, Debug)]
+pub struct Request {
+    #[route]
+    pub org: String,
+    #[key]
+    pub request: String,
+    pub operation: Operation,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Operation {
+    Account(crate::accounts::Update),
+    Workspace(crate::workspace::Update),
+    RecordProvenance {
+        run: String,
+        document: Json,
+    },
+    Artifact {
+        job: JobId,
+        name: String,
+        write: crate::artifacts::Write,
+    },
+    Register {
+        runner: String,
+        credential: Credential,
+    },
+    Submit {
+        run: String,
+        workflow: String,
+        event: Json,
+    },
+    PinAction {
+        run: String,
+        reference: String,
+        sha: String,
+    },
+    Start {
+        run: String,
+        plan: Box<PreparedWorkflow>,
+    },
+    Pickup {
+        runner: String,
+        defaults: Option<crate::artifacts::Chunk>,
+    },
+    Claim {
+        runner: String,
+        labels: Vec<String>,
+    },
+    Ack {
+        runner: String,
+        job: JobId,
+    },
+    AckStop {
+        runner: String,
+        job: JobId,
+    },
+    Renew {
+        runner: String,
+        job: JobId,
+    },
+    Finish {
+        job: JobId,
+        result: Outcome,
+        outputs: BTreeMap<String, String>,
+    },
+    Cancel {
+        run: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, HeldSize)]
+pub struct Credential {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    pub modulus: String,
+    pub exponent: String,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, HeldSize)]
+pub struct JobId {
+    pub run: String,
+    pub index: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, HeldSize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Success,
+    Failure,
+    Cancelled,
+    TimedOut,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, HeldSize)]
+pub struct Lease {
+    pub runner: String,
+    pub started: i64,
+    pub expires: i64,
+    pub deadline: i64,
+    pub acknowledged: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
+pub struct Job {
+    pub spec: Json,
+    pub labels: Vec<String>,
+    pub timeout_ms: i64,
+    pub lease: Option<Lease>,
+    pub result: Option<Outcome>,
+    pub outputs: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
+pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    pub name: String,
+    pub xml: String,
+    pub event: Json,
+    pub tokens: Tokens,
+    pub jobs: Vec<Job>,
+    pub cancelled: bool,
+    pub action_revisions: BTreeMap<String, String>,
+}
+
+impl Run {
+    pub fn job_active(&self, index: usize, now: i64) -> bool {
+        !self.cancelled
+            && self
+                .jobs
+                .get(index)
+                .and_then(|j| j.lease.as_ref())
+                .is_some_and(|l| now < l.expires.min(l.deadline))
+    }
+
+    pub fn status(&self) -> &'static str {
+        if self.outcome().is_some() {
+            "completed"
+        } else if self
+            .jobs
+            .iter()
+            .any(|j| j.lease.is_some() || j.result.is_some())
+        {
+            "running"
+        } else {
+            "queued"
+        }
+    }
+    pub fn outcome(&self) -> Option<Outcome> {
+        if self.tokens.state() == InstanceState::Active {
+            return None;
+        }
+        if self.cancelled {
+            return Some(Outcome::Cancelled);
+        }
+        for result in [Outcome::Cancelled, Outcome::TimedOut, Outcome::Failure] {
+            if self.jobs.iter().any(|job| job.result == Some(result)) {
+                return Some(result);
+            }
+        }
+        Some(Outcome::Success)
+    }
+    fn compile(workflow: &str, event: &Json) -> Result<(Self, niro::Definition)> {
+        let workflow = Workflow::parse(workflow)?;
+        let specs = workflow.plan()?;
+        let process = Process::compile(&specs)?;
+        let jobs = specs
+            .into_iter()
+            .map(|s| {
+                Ok(Job {
+                    spec: Json::of(&s)?,
+                    labels: s.labels,
+                    timeout_ms: i64::try_from(s.timeout_seconds * 1000)?,
+                    result: None,
+                    outputs: BTreeMap::new(),
+                    lease: None,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok((
+            Self {
+                pool: None,
+                name: workflow.name.unwrap_or_default(),
+                xml: process.xml,
+                event: event.clone(),
+                jobs,
+                tokens: Tokens::new(),
+                cancelled: false,
+                action_revisions: BTreeMap::new(),
+            },
+            process.definition,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Reply {
+    Unregistered,
+    Assignment(Box<Assignment>),
+    Snapshot(String),
+    Done,
+    Idle,
+    Job { id: JobId, started: i64 },
+    Stop { id: JobId },
+    Until(i64),
+    Revision(String),
+    ArtifactId(i64),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Event {
+    WorkspacePinned {
+        job: JobId,
+        workspace: crate::workspace::DeliveryWorkspace,
+    },
+    AccountUpdated(crate::accounts::Update),
+    WorkspaceUpdated(crate::workspace::Update),
+    Clocked {
+        run: String,
+        at: i64,
+    },
+    Attested {
+        run: String,
+        document: Json,
+    },
+    ArtifactChanged {
+        run: String,
+        name: String,
+        change: crate::artifacts::Change,
+    },
+    Registered {
+        runner: String,
+        credential: Credential,
+    },
+    Submitted {
+        run: String,
+        value: Box<Run>,
+    },
+    Advanced {
+        run: String,
+        changes: Vec<Change>,
+    },
+    Leased {
+        job: JobId,
+        lease: Lease,
+    },
+    Finished {
+        job: JobId,
+        result: Outcome,
+        outputs: BTreeMap<String, String>,
+    },
+    StopQueued {
+        runner: String,
+        job: JobId,
+    },
+    StopCleared {
+        runner: String,
+    },
+    ActionPinned {
+        run: String,
+        reference: String,
+        sha: String,
+    },
+    Cancelled(String),
+}
+#[derive(Clone, Serialize, Deserialize, Item)]
+pub enum State {
+    #[keyed(u64, most = 1)]
+    Stores(crate::workspace::Stores),
+    #[keyed(String, most = 65536)]
+    Connection(Option<String>),
+    #[keyed(u64, most = 65536)]
+    Account(crate::accounts::Account),
+    #[keyed(String, most = 65536)]
+    Namespace(u64),
+    #[keyed(String, most = 65536)]
+    Grant(crate::accounts::Grant),
+    #[keyed(String, most = 65536)]
+    Settings(crate::workspace::Settings),
+    #[keyed(JobId, most = 65536)]
+    Snapshot(String),
+    #[keyed(String, most = 65536)]
+    Started(i64),
+    #[keyed(String, most = 65536)]
+    Ended(i64),
+    #[keyed(String, most = 65536)]
+    Pending(Json),
+    #[keyed(String, most = 65536)]
+    Attestation(Json),
+    #[keyed(String, most = 65536)]
+    Artifacts(crate::artifacts::Catalog),
+    #[keyed(String, most = 65536)]
+    Runner(Credential),
+    #[keyed(String, most = 65536)]
+    Stop(JobId),
+    #[keyed(String, most = 65536)]
+    Run(Box<Run>),
+    #[keyed(JobId, most = 65536)]
+    Delivery(crate::workspace::DeliveryWorkspace),
+}
+
+#[query(Queue, reply = View)]
+pub struct Inspect {
+    #[route]
+    pub org: String,
+    pub selection: Selection,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Selection {
+    Stores,
+    Connections,
+    Account(crate::accounts::Lookup),
+    Settings(String),
+    Snapshot(JobId),
+    History {
+        before: Option<crate::history::Cursor>,
+        size: usize,
+    },
+    Evidence(String),
+    Unsigned,
+    Artifacts(String),
+    Run(String),
+    Runner(String),
+    OwnedJob(String),
+    PendingStop(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum View {
+    Stores(crate::workspace::Stores),
+    Connections(BTreeMap<String, Option<String>>),
+    Account(crate::accounts::Found),
+    Settings(crate::workspace::Settings),
+    Snapshot(Option<String>),
+    History(Vec<crate::history::Summary>),
+    Evidence {
+        pending: Option<Json>,
+        signed: Option<Json>,
+    },
+    Unsigned(Vec<String>),
+    Artifacts(crate::artifacts::Catalog),
+    Run(Option<Box<Run>>),
+    Runner(Option<Credential>),
+    OwnedJob(Option<JobId>),
+    PendingStop(Option<JobId>),
+}
+
+impl Queried<Inspect> for Queue {
+    fn read(items: &Items<State>, query: &Inspect) -> View {
+        match &query.selection {
+            Selection::Stores => {
+                View::Stores(items.get(State::STORES, &0).cloned().unwrap_or_default())
+            }
+            Selection::Connections => View::Connections(
+                items
+                    .each(State::CONNECTION)
+                    .map(|(k, v)| (k, v.clone()))
+                    .collect(),
+            ),
+            Selection::Account(key) => View::Account(crate::accounts::lookup(items, key)),
+            Selection::Settings(repo) => View::Settings(
+                items
+                    .get(State::SETTINGS, repo)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Selection::Snapshot(job) => View::Snapshot(items.get(State::SNAPSHOT, job).cloned()),
+            Selection::History { before, size } => {
+                View::History(crate::history::page(items, before, *size))
+            }
+            Selection::Evidence(run) => View::Evidence {
+                pending: items.get(State::PENDING, run).cloned(),
+                signed: items.get(State::ATTESTATION, run).cloned(),
+            },
+            Selection::Unsigned => {
+                View::Unsigned(items.each(State::PENDING).map(|(k, _)| k).collect())
+            }
+            Selection::Artifacts(run) => View::Artifacts(
+                items
+                    .get(State::ARTIFACTS, run)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Selection::Run(id) => View::Run(items.get(State::RUN, id).cloned()),
+            Selection::Runner(runner) => View::Runner(items.get(State::RUNNER, runner).cloned()),
+            Selection::PendingStop(runner) => {
+                View::PendingStop(items.get(State::STOP, runner).cloned())
+            }
+            Selection::OwnedJob(runner) => View::OwnedJob(
+                items
+                    .get(State::STOP, runner)
+                    .cloned()
+                    .or_else(|| owned(items, runner)),
+            ),
+        }
+    }
+}
+
+fn owned(items: &Items<State>, runner: &str) -> Option<JobId> {
+    items.each(State::RUN).find_map(|(run, r)| {
+        r.jobs
+            .iter()
+            .position(|job| {
+                job.lease
+                    .as_ref()
+                    .is_some_and(|lease| lease.runner == runner)
+            })
+            .map(|index| JobId { run, index })
+    })
+}
+
+fn apply_changes(run: &mut Run, changes: &[Change]) {
+    for change in changes {
+        run.tokens.fold(change);
+        if let Change::Fact(ProcessFact::GatewayDecided { flow, .. }) = change
+            && let Some(i) = flow
+                .as_str()
+                .strip_prefix("skip")
+                .and_then(|s| s.parse::<usize>().ok())
+            && let Some(job) = run.jobs.get_mut(i)
+        {
+            job.result = Some(Outcome::Skipped);
+        }
+    }
+}
+
+fn clock_run(items: &mut Folding<'_, State>, id: &String, at: i64) {
+    let Some(run) = items.get(State::RUN, id) else {
+        return;
+    };
+    let started = items.get(State::STARTED, id).copied();
+    if run.outcome().is_some() {
+        if let Some(data) = crate::provenance::evidence(id, run, started, at) {
+            items.set(State::PENDING, id, data);
+        }
+        items.set(State::ENDED, id, at);
+    } else if started.is_none() {
+        items.set(State::STARTED, id, at);
+    }
+}
+
+impl Actor for Queue {
+    const KIND: Kind = Kind::new("brokkr_queue");
+    type Command = Request;
+    type Fact = Event;
+    type Item = State;
+    type Refusal = String;
+    type Fanout = Silent;
+    fn inputs(inputs: brando::actor::host::Inputs<Self>) -> brando::actor::host::Inputs<Self> {
+        inputs.queried::<Inspect>().timed()
+    }
+    fn fold(items: &mut Folding<'_, State>, fact: &Event) {
+        if let Event::Registered { runner, credential } = fact {
+            items.set(State::RUNNER, runner, credential.clone());
+            return;
+        }
+        if let Event::Submitted { run, value } = fact {
+            items.set(State::RUN, run, value.clone());
+            return;
+        }
+        let key = match fact {
+            Event::WorkspacePinned { job, workspace } => {
+                items.set(State::DELIVERY, job, workspace.clone());
+                return;
+            }
+            Event::AccountUpdated(update) => {
+                update.fold(items);
+                return;
+            }
+            Event::WorkspaceUpdated(update) => {
+                update.fold(items);
+                return;
+            }
+            Event::Clocked { run, at } => {
+                clock_run(items, run, *at);
+                return;
+            }
+            Event::Attested { run, document } => {
+                items.set(State::ATTESTATION, run, document.clone());
+                items.remove(State::PENDING, run);
+                return;
+            }
+            Event::ArtifactChanged { run, name, change } => {
+                let mut catalog = items
+                    .get(State::ARTIFACTS, run)
+                    .cloned()
+                    .unwrap_or_default();
+                catalog.fold(name, change);
+                items.set(State::ARTIFACTS, run, catalog);
+                return;
+            }
+            Event::Advanced { run, .. }
+            | Event::ActionPinned { run, .. }
+            | Event::Cancelled(run) => run,
+            Event::Finished { job, .. } | Event::Leased { job, .. } => &job.run,
+            Event::StopQueued { runner, job } => {
+                items.set(State::STOP, runner, job.clone());
+                return;
+            }
+            Event::StopCleared { runner } => {
+                items.remove(State::STOP, runner);
+                return;
+            }
+            Event::Submitted { .. } | Event::Registered { .. } => return,
+        };
+        let Some(mut run) = items.get(State::RUN, key).cloned() else {
+            return;
+        };
+        match fact {
+            Event::Advanced { changes, .. } => apply_changes(&mut run, changes),
+            Event::ActionPinned { reference, sha, .. } => {
+                run.action_revisions.insert(reference.clone(), sha.clone());
+            }
+            Event::Leased { job, lease } => run.jobs[job.index].lease = Some(lease.clone()),
+            Event::Finished {
+                job,
+                result,
+                outputs,
+            } => {
+                items.remove(State::SNAPSHOT, job);
+                items.remove(State::DELIVERY, job);
+                let j = &mut run.jobs[job.index];
+                j.lease = None;
+                j.result = Some(*result);
+                j.outputs.clone_from(outputs);
+            }
+            Event::Cancelled(_) => {
+                run.cancelled = true;
+                for job in &mut run.jobs {
+                    job.result.get_or_insert(Outcome::Cancelled);
+                }
+            }
+            Event::Submitted { .. } | Event::Registered { .. } => return,
+            Event::StopQueued { .. }
+            | Event::StopCleared { .. }
+            | Event::ArtifactChanged { .. }
+            | Event::Clocked { .. }
+            | Event::Attested { .. }
+            | Event::WorkspacePinned { .. }
+            | Event::WorkspaceUpdated(_)
+            | Event::AccountUpdated(_) => return,
+        }
+        items.set(State::RUN, key, run);
+    }
+    fn decide(items: &Items<State>, cmd: &Request, ctx: &mut Ctx) -> Decision<Self> {
+        match decision(items, &cmd.operation, ctx.now_ms()) {
+            Ok((round, reply)) => round.answer(reply),
+            Err(e) => Decision::refuse(e.to_string()),
+        }
+    }
+}
+impl Reuses for Queue {
+    fn reused(_: &Items<State>, _: &Request) -> Told<Self> {
+        Told::new()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Alarm {
+    Grant(String),
+    Lease(JobId),
+    Continue(String),
+}
+
+impl Timed for Queue {
+    type Timer = Alarm;
+    fn fired(items: &Items<State>, heard: &Heard<Alarm>, ctx: &mut Ctx) -> Then<Self> {
+        let now = ctx.now_ms();
+        match heard.read() {
+            Some(Alarm::Grant(digest)) => match items.get(State::GRANT, digest) {
+                Some(g) if g.expires <= now => {
+                    Then::new().fact(Event::AccountUpdated(crate::accounts::Update::Revoked {
+                        account: g.account,
+                        digest: digest.clone(),
+                    }))
+                }
+                _ => Then::new(),
+            },
+            Some(Alarm::Lease(id)) => {
+                let Some(run) = items.get(State::RUN, &id.run) else {
+                    return Then::new();
+                };
+                let Some(lease) = run.jobs.get(id.index).and_then(|j| j.lease.as_ref()) else {
+                    return Then::new();
+                };
+                if now < lease.expires.min(lease.deadline) {
+                    return Then::new();
+                }
+                let result = if run.cancelled {
+                    Outcome::Cancelled
+                } else if now >= lease.deadline {
+                    Outcome::TimedOut
+                } else {
+                    Outcome::Failure
+                };
+                let Ok(round) = finished(run, id, result, &BTreeMap::new(), now) else {
+                    return Then::new().timer(Alarm::Lease(id.clone()), now + 1000);
+                };
+                if run.cancelled {
+                    round
+                } else {
+                    round.fact(Event::StopQueued {
+                        runner: lease.runner.clone(),
+                        job: id.clone(),
+                    })
+                }
+            }
+            Some(Alarm::Continue(id)) => items
+                .get(State::RUN, id)
+                .and_then(|r| advance(Then::new(), id, r, &Input::Continue, now).ok())
+                .unwrap_or_default(),
+            None => Then::new(),
+        }
+    }
+}
+
+fn advance(
+    round: Then<Queue>,
+    id: &str,
+    run: &Run,
+    input: &Input,
+    now: i64,
+) -> Result<Then<Queue>> {
+    let definition =
+        niro::compile(niro::Xml::new(&run.xml)).map_err(|why| anyhow::anyhow!("{why:?}"))?;
+    advance_definition(round, id, &definition, &run.tokens, input, now)
+}
+fn advance_definition(
+    mut round: Then<Queue>,
+    id: &str,
+    definition: &niro::Definition,
+    tokens: &Tokens,
+    input: &Input,
+    now: i64,
+) -> Result<Then<Queue>> {
+    let at = Instant::from_unix_millis(now).context("invalid instant")?;
+    let changes = decide(definition, tokens, input, at, Rounds::default())
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    for change in &changes {
+        if let Change::Fact(ProcessFact::Paused { resume, .. }) = change {
+            round = round.timer(Alarm::Continue(id.into()), resume.unix_millis());
+        }
+    }
+    Ok(round
+        .fact(Event::Advanced {
+            run: id.into(),
+            changes,
+        })
+        .fact(Event::Clocked {
+            run: id.into(),
+            at: now,
+        }))
+}
+fn finished(
+    run: &Run,
+    id: &JobId,
+    result: Outcome,
+    outputs: &BTreeMap<String, String>,
+    now: i64,
+) -> Result<Then<Queue>> {
+    let round = Then::new()
+        .cancel(Alarm::Lease(id.clone()))
+        .fact(Event::Finished {
+            job: id.clone(),
+            result,
+            outputs: outputs.clone(),
+        });
+    if run.cancelled {
+        return Ok(round);
+    }
+    advance(
+        round,
+        &id.run,
+        run,
+        &runtime::complete(id.index, result == Outcome::Success)?,
+        now,
+    )
+}
+fn submit(
+    items: &Items<State>,
+    run: &String,
+    workflow: &str,
+    event: &Json,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    let (value, definition) = Run::compile(workflow, event)?;
+    start_run(items, run, &value, &definition, now)
+}
+
+fn start_run(
+    items: &Items<State>,
+    run: &String,
+    value: &Run,
+    definition: &niro::Definition,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    ensure!(items.get(State::RUN, run).is_none(), "run exists");
+    ensure!(
+        items.count(State::RUN) < 65536,
+        "organization run capacity reached"
+    );
+    let round = Then::new().fact(Event::Submitted {
+        run: run.clone(),
+        value: Box::new(value.clone()),
+    });
+    Ok((
+        advance_definition(
+            round,
+            run,
+            definition,
+            &value.tokens,
+            &runtime::start(value.jobs.len())?,
+            now,
+        )?,
+        Reply::Done,
+    ))
+}
+fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queue>, Reply)> {
+    let get = |id: &String| items.get(State::RUN, id).context("unknown run");
+    match op {
+        Operation::Account(update) => update.decide(items, now),
+        Operation::Workspace(update) => update.decide(items, now),
+        Operation::RecordProvenance { run, document } => {
+            if items.get(State::ATTESTATION, run).is_some() {
+                return Ok((Then::new(), Reply::Done));
+            }
+            ensure!(
+                items.get(State::PENDING, run).is_some(),
+                "no terminal build evidence"
+            );
+            Ok((
+                Then::new().fact(Event::Attested {
+                    run: run.clone(),
+                    document: document.clone(),
+                }),
+                Reply::Done,
+            ))
+        }
+        Operation::Artifact { job, name, write } => write_artifact(items, job, name, write, now),
+        Operation::Register { runner, credential } => {
+            ensure!(items.get(State::RUNNER, runner).is_none(), "runner exists");
+            Ok((
+                Then::new().fact(Event::Registered {
+                    runner: runner.clone(),
+                    credential: credential.clone(),
+                }),
+                Reply::Done,
+            ))
+        }
+        Operation::Start { run, plan } => {
+            let definition =
+                niro::compile(niro::Xml::new(&plan.xml)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            start_run(items, run, &plan.instantiate()?, &definition, now)
+        }
+        Operation::Submit {
+            run,
+            workflow,
+            event,
+        } => submit(items, run, workflow, event, now),
+        Operation::PinAction {
+            run,
+            reference,
+            sha,
+        } => pin_action(get(run)?, run, reference, sha),
+        Operation::Pickup { runner, defaults } => pickup(items, runner, defaults.as_ref(), now),
+        Operation::Claim { runner, labels } => claim(
+            items,
+            runner,
+            labels,
+            items
+                .get(State::RUNNER, runner)
+                .and_then(|c| c.pool.as_deref()),
+            now,
+        ),
+        Operation::Cancel { run: id } => cancel(id, get(id)?, now),
+        Operation::Finish {
+            job,
+            result,
+            outputs,
+        } => {
+            let run = get(&job.run)?;
+            let state = run.jobs.get(job.index).context("unknown job")?;
+            if state.lease.is_none() && state.result.is_some() {
+                return Ok((Then::new(), Reply::Done));
+            }
+            let lease = state.lease.as_ref().context("no active lease")?;
+            let result = if run.cancelled {
+                Outcome::Cancelled
+            } else if now >= lease.deadline {
+                Outcome::TimedOut
+            } else if now >= lease.expires {
+                Outcome::Failure
+            } else {
+                *result
+            };
+            Ok((finished(run, job, result, outputs, now)?, Reply::Done))
+        }
+        Operation::AckStop { runner, job } => {
+            let round = if items.get(State::STOP, runner) == Some(job) {
+                Then::new().fact(Event::StopCleared {
+                    runner: runner.clone(),
+                })
+            } else {
+                Then::new()
+            };
+            Ok((round, Reply::Done))
+        }
+        Operation::Ack { runner, job } | Operation::Renew { runner, job } => {
+            let run = get(&job.run)?;
+            let mut lease = run
+                .jobs
+                .get(job.index)
+                .and_then(|j| j.lease.clone())
+                .context("no active lease")?;
+            ensure!(&lease.runner == runner, "lease owner mismatch");
+            if matches!(op, Operation::Ack { .. }) {
+                lease.acknowledged = true;
+            } else {
+                ensure!(now < lease.expires.min(lease.deadline), "lease expired");
+                if !run.cancelled {
+                    lease.expires = now + 130000;
+                }
+            }
+            let until = lease.expires.min(lease.deadline);
+            Ok((
+                Then::new()
+                    .fact(Event::Leased {
+                        job: job.clone(),
+                        lease,
+                    })
+                    .timer(Alarm::Lease(job.clone()), until),
+                Reply::Until(until),
+            ))
+        }
+    }
+}
+fn cancel(id: &str, run: &Run, now: i64) -> Result<(Then<Queue>, Reply)> {
+    if run.outcome().is_some() {
+        return Ok((Then::new(), Reply::Done));
+    }
+    let mut round = Then::new().fact(Event::Cancelled(id.into()));
+    for (index, job) in run.jobs.iter().enumerate() {
+        if let Some(lease) = &job.lease {
+            round = round.fact(Event::StopQueued {
+                runner: lease.runner.clone(),
+                job: JobId {
+                    run: id.into(),
+                    index,
+                },
+            });
+        }
+    }
+    Ok((advance(round, id, run, &Input::Cancel, now)?, Reply::Done))
+}
+fn write_artifact(
+    items: &Items<State>,
+    job: &JobId,
+    name: &str,
+    write: &crate::artifacts::Write,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    let run = items.get(State::RUN, &job.run).context("unknown run")?;
+    ensure!(run.job_active(job.index, now), "inactive artifact job");
+    let empty = crate::artifacts::Catalog::default();
+    let catalog = items.get(State::ARTIFACTS, &job.run).unwrap_or(&empty);
+    let store = items
+        .get(State::STORES, &0)
+        .and_then(|r| r.active.as_deref());
+    let (id, change) = catalog.write(&job.run, job.index, name, write, now, store)?;
+    let round = match change {
+        Some(change) => Then::new().fact(Event::ArtifactChanged {
+            run: job.run.clone(),
+            name: name.into(),
+            change,
+        }),
+        None => Then::new(),
+    };
+    Ok((round, Reply::ArtifactId(id)))
+}
+
+fn pin_action(state: &Run, run: &str, reference: &str, sha: &str) -> Result<(Then<Queue>, Reply)> {
+    if let Some(stored) = state.action_revisions.get(reference) {
+        return Ok((Then::new(), Reply::Revision(stored.clone())));
+    }
+    ensure!(
+        state.action_revisions.len() < 4096
+            && reference.len() <= 512
+            && matches!(sha.len(), 40 | 64)
+            && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+        "invalid action revision"
+    );
+    let fact = Event::ActionPinned {
+        run: run.into(),
+        reference: reference.into(),
+        sha: sha.into(),
+    };
+    Ok((Then::new().fact(fact), Reply::Revision(sha.into())))
+}
+fn claim(
+    items: &Items<State>,
+    runner: &str,
+    labels: &[String],
+    pool: Option<&str>,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    let runner_key = runner.to_owned();
+    if let Some(id) = items.get(State::STOP, &runner_key) {
+        return Ok((Then::new(), Reply::Stop { id: id.clone() }));
+    }
+    let mut candidate = None;
+    for (id, run) in items.each(State::RUN) {
+        if run.pool.as_deref() != pool {
+            continue;
+        }
+        for (index, job) in run.jobs.iter().enumerate() {
+            let key = JobId {
+                run: id.clone(),
+                index,
+            };
+            if let Some(lease) = &job.lease
+                && lease.runner == runner
+            {
+                return Ok((Then::new(), redeliver(key, lease, run.cancelled, now)));
+            }
+            if job.lease.is_none()
+                && candidate.is_none()
+                && job.result.is_none()
+                && run.tokens.task_open(&runtime::activity(index)?)
+                && job
+                    .labels
+                    .iter()
+                    .all(|l| labels.iter().any(|s| s.eq_ignore_ascii_case(l)))
+            {
+                candidate = Some((key, job.timeout_ms));
+            }
+        }
+    }
+    let Some((job, timeout)) = candidate else {
+        return Ok((Then::new(), Reply::Idle));
+    };
+    let lease = Lease {
+        runner: runner.into(),
+        started: now,
+        expires: now + 130000,
+        deadline: now + timeout,
+        acknowledged: false,
+    };
+    let until = lease.expires.min(lease.deadline);
+    Ok((
+        Then::new()
+            .fact(Event::Leased {
+                job: job.clone(),
+                lease,
+            })
+            .timer(Alarm::Lease(job.clone()), until),
+        Reply::Job {
+            id: job,
+            started: now,
+        },
+    ))
+}
+
+fn redeliver(id: JobId, lease: &Lease, cancelled: bool, now: i64) -> Reply {
+    if cancelled || lease.acknowledged || now >= lease.expires.min(lease.deadline) {
+        Reply::Idle
+    } else {
+        Reply::Job {
+            id,
+            started: lease.started,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Assignment {
+    pub id: JobId,
+    pub started: i64,
+    pub workflow: String,
+    pub repo: String,
+    pub payload: JobPayload,
+    pub job_count: usize,
+    pub timeout_ms: i64,
+    pub needs: BTreeMap<String, Dependency>,
+    pub workspace: crate::workspace::DeliveryWorkspace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Dependency {
+    pub result: Option<Outcome>,
+    pub outputs: BTreeMap<String, String>,
+}
+
+fn pickup(
+    items: &Items<State>,
+    runner: &String,
+    defaults: Option<&crate::artifacts::Chunk>,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    use crate::workspace::DeliveryWorkspace;
+    let Some(credential) = items.get(State::RUNNER, runner) else {
+        return Ok((Then::new(), Reply::Unregistered));
+    };
+    let (mut round, reply) = claim(
+        items,
+        runner,
+        &credential.labels,
+        credential.pool.as_deref(),
+        now,
+    )?;
+    let Reply::Job { id, started } = reply else {
+        return Ok((round, reply));
+    };
+    let run = items
+        .get(State::RUN, &id.run)
+        .context("claimed run missing")?;
+    let job = &run.jobs[id.index];
+    let event = run.event.tree()?;
+    let repo = event["repo"]
+        .as_str()
+        .context("missing repository")?
+        .to_owned();
+    let workspace = if let Some(v) = items.get(State::DELIVERY, &id) {
+        v.clone()
+    } else if let Some(sealed) = items.get(State::SNAPSHOT, &id) {
+        DeliveryWorkspace::Sealed(sealed.clone())
+    } else {
+        let workspace = DeliveryWorkspace::Layers {
+            organization: items
+                .get(State::SETTINGS, &String::new())
+                .cloned()
+                .unwrap_or_default(),
+            defaults: defaults.cloned(),
+            repository: items
+                .get(State::SETTINGS, &repo)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        round = round.fact(Event::WorkspacePinned {
+            job: id.clone(),
+            workspace: workspace.clone(),
+        });
+        workspace
+    };
+    let header: JobHeader = job.spec.read()?;
+    let mut needs = BTreeMap::new();
+    for &index in &header.needs {
+        let dep = &run.jobs[index];
+        let key = dep.spec.read::<JobHeader>()?.key;
+        let group = needs.entry(key).or_insert_with(|| Dependency {
+            result: dep.result,
+            outputs: BTreeMap::new(),
+        });
+        group.outputs.extend(dep.outputs.clone());
+    }
+    let payload = match header.source {
+        Some(source) => JobPayload::Stored(source),
+        None => JobPayload::Inline {
+            spec: job.spec.clone(),
+            event: run.event.clone(),
+        },
+    };
+    Ok((
+        round,
+        Reply::Assignment(Box::new(Assignment {
+            id,
+            started,
+            workflow: run.name.clone(),
+            repo,
+            payload,
+            job_count: run.jobs.len(),
+            timeout_ms: job.timeout_ms,
+            needs,
+            workspace,
+        })),
+    ))
+}
+
+/// Legacy job specifications carry these same metadata fields inline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobHeader {
+    pub key: String,
+    pub needs: Vec<usize>,
+    pub id_token: bool,
+    pub source: Option<StoredPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredPayload {
+    pub spec: crate::artifacts::Chunk,
+    pub event: crate::artifacts::Chunk,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum JobPayload {
+    Stored(StoredPayload),
+    Inline { spec: Json, event: Json },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PreparedWorkflow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    pub name: String,
+    pub xml: String,
+    pub event: Json,
+    /// Retains submission idempotency for changes to the source YAML.
+    pub source_sha: String,
+    pub jobs: Vec<PreparedJob>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PreparedJob {
+    pub header: JobHeader,
+    pub labels: Vec<String>,
+    pub timeout_ms: i64,
+}
+
+impl PreparedWorkflow {
+    fn instantiate(&self) -> Result<Run> {
+        let jobs = self
+            .jobs
+            .iter()
+            .map(|input| {
+                Ok(Job {
+                    spec: Json::of(&input.header)?,
+                    labels: input.labels.clone(),
+                    timeout_ms: input.timeout_ms,
+                    lease: None,
+                    result: None,
+                    outputs: BTreeMap::new(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Run {
+            pool: self.pool.clone(),
+            name: self.name.clone(),
+            xml: self.xml.clone(),
+            event: self.event.clone(),
+            jobs,
+            tokens: Tokens::new(),
+            cancelled: false,
+            action_revisions: BTreeMap::new(),
+        })
+    }
+}
