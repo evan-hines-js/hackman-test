@@ -1,0 +1,28 @@
+[package]
+name = "playlet-cri"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+playlet = { path = "../playlet" }
+async-trait = "0.1"
+anyhow = "1"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", default-features = false, features = ["transport", "router", "codegen"] }
+tonic-prost = "0.14"
+fs2 = "0.4"
+rustix = { version = "1", features = ["process"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,13 +1,3 @@
 /target/
-.env
-/config.local.json
-/harness/.state/
-/preview.html
-.env.*
-!.env.example
-__pycache__/
-*.py[cod]
-.DS_Store
-.venv/
 .codegraph/
-node_modules/
+.DS_Store
