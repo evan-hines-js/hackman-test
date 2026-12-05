@@ -11,29 +11,20 @@ use niro::{
         value::Value,
     },
 };
-use playlet::{Binding, Playlet, Report};
+use playlet::{Binding, Playlet};
 use serde_json::json;
-use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path};
 use tempfile::TempDir;
 
-fn worker(dir: &Path, exec: &str, delete: &str, seconds: u32) -> Playlet {
+fn worker(dir: &Path, report: &serde_json::Value) -> Playlet {
     let cli = dir.join("openshell");
-    let script = format!(
-        r#"#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
-echo "$2" >> calls
-case "$2" in
-    create) test "$1" = sandbox && test -f "$6" ;;
-    exec) printf '%s\n' "$@" > argv
-          cat > input
-          {exec} ;;
-    delete) {delete} ;;
-    *) exit 1 ;;
-esac
-"#
-    );
-    fs::write(&cli, script).unwrap();
+    fs::write(
+        &cli,
+        include_bytes!("../../playlet/tests/fixtures/openshell"),
+    )
+    .unwrap();
+    fs::write(dir.join("report"), report.to_string()).unwrap();
+    fs::write(dir.join("exec.sh"), "cat report").unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     let governance = serde_json::from_value(json!({
         "workers":{"demo":{"labels":{},"sandbox":{
@@ -41,13 +32,7 @@ esac
             "tasks":{"knowledge-search":{"program":"/opt/investigate","args":["literal arg"],"output":"report"}}
         }}}, "policies":{}, "exceptions":[]
     })).unwrap();
-    Playlet::new(
-        governance,
-        "demo".into(),
-        NonZeroU32::new(seconds).unwrap(),
-        cli,
-    )
-    .unwrap()
+    Playlet::new(governance, "demo".into(), NonZeroU32::new(10).unwrap(), cli).unwrap()
 }
 
 fn task() -> (Job, Activity, Binding) {
@@ -96,7 +81,7 @@ async fn reports_and_partial_findings_survive_bpmn_completion_and_replay() {
         } else {
             json!({"status":"success","outputs":{"result":"answer"}})
         };
-        let w = worker(dir.path(), &format!("echo '{report}'"), "exit 0", 10);
+        let w = worker(dir.path(), &report);
         let workers = Workers::new().with(job.job.clone(), w).unwrap();
         let mut tokens = Tokens::new();
         let mut history = Vec::new();
@@ -127,16 +112,15 @@ async fn reports_and_partial_findings_survive_bpmn_completion_and_replay() {
         );
         let replay = Tokens::replayed(&history);
         assert_eq!(tokens.state(), replay.state());
-        match (
-            failed,
-            replay.state(),
-            binding.report(replay.variables()).unwrap().unwrap(),
-        ) {
-            (false, InstanceState::Completed { .. }, Report::Success { outputs }) => {
-                assert_eq!(outputs["result"], "answer")
+        let saved = binding.report(replay.variables()).unwrap().unwrap();
+        match (failed, replay.state()) {
+            (false, InstanceState::Completed { .. }) => {
+                assert_eq!(saved.outputs()["result"], "answer");
+                assert_eq!(saved.failure_message(), None);
             }
-            (true, InstanceState::Failed { code, .. }, Report::Failure { outputs, .. }) => {
-                assert_eq!(outputs["draft"], "partial");
+            (true, InstanceState::Failed { code, .. }) => {
+                assert_eq!(saved.outputs()["draft"], "partial");
+                assert_eq!(saved.failure_message(), Some("backend offline"));
                 assert_eq!(code.as_str(), "search_failed");
             }
             result => panic!("unexpected result {result:?}"),
@@ -154,60 +138,4 @@ async fn reports_and_partial_findings_survive_bpmn_completion_and_replay() {
             "create\nexec\ndelete\n"
         );
     }
-}
-
-#[tokio::test]
-async fn admission_faults_and_cleanup_have_distinct_outcomes() {
-    use niro::engine::Worker;
-    for (exec, delete, expected) in [
-        ("printf junk", "exit 0", "playlet_invalid_output"),
-        ("exit 1", "exit 0", "playlet_execution"),
-        ("printf junk", "exit 1", "uncertain"),
-        ("exec sleep 30", "exit 0", "uncertain"),
-    ] {
-        let dir = TempDir::new().unwrap();
-        let w = worker(dir.path(), exec, delete, 1);
-        let (mut job, _, _) = task();
-        let allowed = job.job.clone();
-        job.job = JobType::new("unapproved").unwrap();
-        assert_eq!(w.work(&job).await, JobOutcome::Refused);
-        assert!(!dir.path().join("calls").exists());
-        job.job = allowed;
-        match w.work(&job).await {
-            JobOutcome::Failed { code } => assert_eq!(expected, code.as_str()),
-            JobOutcome::Uncertain => assert_eq!(expected, "uncertain"),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(
-            fs::read_to_string(dir.path().join("calls")).unwrap(),
-            "create\nexec\ndelete\n"
-        );
-    }
-}
-
-#[tokio::test]
-async fn dropping_an_inflight_call_deletes_the_sandbox() {
-    use niro::engine::Worker;
-    let dir = TempDir::new().unwrap();
-    let w = worker(dir.path(), "exec sleep 30", "exit 0", 60);
-    let (job, _, _) = task();
-    let run = tokio::spawn(async move { w.work(&job).await });
-    let calls = dir.path().join("calls");
-    wait_for(&calls, "exec").await;
-    run.abort();
-    wait_for(&calls, "delete").await;
-}
-
-async fn wait_for(calls: &Path, phase: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !fs::read_to_string(calls)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| line == phase)
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
 }

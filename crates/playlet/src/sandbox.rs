@@ -1,10 +1,9 @@
 //! OpenShell is the only execution backend. Only the admitted profile can construct argv.
 use crate::{
-    Report,
-    policy::{Admission, Entrypoint, ImageSource, OutputFormat},
-    task::{OUTPUT_LIMIT, Outputs},
+    Outputs, Report,
+    policy::{ImageSource, Launch, OutputFormat},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
 use std::{
     io::ErrorKind,
@@ -20,57 +19,14 @@ use tokio::{
 #[derive(Clone)]
 pub(crate) struct OpenShell(pub PathBuf);
 
-pub(crate) struct Launch {
-    admission: Admission,
-    source: ImageSource,
-    entry: Entrypoint,
-}
-
-impl Launch {
-    pub fn admit(admission: Admission, service: &str) -> Result<Self> {
-        let entry = admission
-            .sandbox
-            .tasks
-            .get(service)
-            .context("worker profile does not allow that service")?
-            .clone();
-        let source = admission
-            .sandbox
-            .source
-            .clone()
-            .context("worker profile has no sandbox source")?;
-        Ok(Self {
-            admission,
-            source,
-            entry,
-        })
-    }
-}
-
 fn result(format: OutputFormat, bytes: Vec<u8>) -> Result<Report> {
-    let report = match format {
-        OutputFormat::Text => Report::Success {
-            outputs: Outputs::from([("result".into(), String::from_utf8(bytes)?)]),
-        },
-        OutputFormat::Report => serde_json::from_slice(&bytes)?,
-    };
-    let outputs = match &report {
-        Report::Success { outputs } | Report::Failure { outputs, .. } => outputs,
-    };
-    ensure!(
-        outputs.len() <= 128
-            && outputs
-                .iter()
-                .all(|(k, v)| !k.is_empty() && k.len() <= 128 && v.len() <= OUTPUT_LIMIT),
-        "invalid task outputs"
-    );
-    if let Report::Failure { message, .. } = &report {
-        ensure!(
-            !message.trim().is_empty() && message.len() <= 4096,
-            "invalid failure message"
-        );
+    match format {
+        OutputFormat::Text => Report::success(Outputs::from([(
+            "result".into(),
+            String::from_utf8(bytes)?,
+        )])),
+        OutputFormat::Report => Ok(serde_json::from_slice(&bytes)?),
     }
-    Ok(report)
 }
 
 impl OpenShell {
@@ -84,7 +40,7 @@ impl OpenShell {
     }
 
     fn create(&self, name: &str, policy: &Path, launch: &Launch, seconds: u32) -> Command {
-        let conf = &launch.admission.sandbox;
+        let conf = &launch.settings;
         let mut cmd = self.command("create");
         cmd.args(["--name", name, "--policy"]).arg(policy).args([
             "--detach",
@@ -129,7 +85,7 @@ impl OpenShell {
             cmd.arg(format!("--provider={p}"));
         }
         for (flag, map) in [
-            ("label", &launch.admission.labels),
+            ("label", &launch.labels),
             ("annotation", &conf.annotations),
             ("env", &conf.environment),
         ] {
@@ -152,10 +108,7 @@ impl OpenShell {
         let create = async {
             let dir = tempfile::tempdir()?;
             let policy = dir.path().join("policy.json");
-            std::fs::write(
-                &policy,
-                serde_json::to_vec(&launch.admission.sandbox.policy)?,
-            )?;
+            std::fs::write(&policy, serde_json::to_vec(&launch.settings.policy)?)?;
             let status = self
                 .create(name, &policy, &launch, seconds)
                 .status()
@@ -177,20 +130,29 @@ impl OpenShell {
         ])
         .arg(&launch.entry.program)
         .args(&launch.entry.args);
-        let bytes = exchange(cmd, body).await.map_err(Fault::Execute)?;
+        let bytes = exchange(cmd, body).await?;
         result(launch.entry.output, bytes).map_err(Fault::Output)
     }
 
-    pub async fn remove(&self, name: &str) -> bool {
-        matches!(tokio::time::timeout(Duration::from_secs(30),self.command("delete")
-            .arg(name).stdout(Stdio::null()).status()).await,Ok(Ok(s)) if s.success())
+    /// A successful CLI exit acknowledges that OpenShell owns deletion, including pending cleanup.
+    pub async fn request_deletion(&self, name: &str) -> bool {
+        let mut delete = self.command("delete");
+        delete.arg(name).stdout(Stdio::null());
+        matches!(
+            tokio::time::timeout(Duration::from_secs(30), delete.status()).await,
+            Ok(Ok(status)) if status.success()
+        )
     }
 }
 
-async fn exchange(mut cmd: Command, body: Vec<u8>) -> Result<Vec<u8>> {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut stdin = child.stdin.take().context("missing stdin")?;
-    let stdout = child.stdout.take().context("missing stdout")?;
+async fn exchange(mut cmd: Command, body: Vec<u8>) -> Result<Vec<u8>, Fault> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| Fault::Dispatch(e.into()))?;
+    let mut stdin = child.stdin.take().expect("configured piped stdin");
+    let mut stdout = child.stdout.take().expect("configured piped stdout");
     let mut output = Vec::new();
     const MAX: u64 = 1024 * 1024;
     tokio::try_join!(
@@ -201,21 +163,35 @@ async fn exchange(mut cmd: Command, body: Vec<u8>) -> Result<Vec<u8>> {
             }
         },
         async {
-            stdout.take(MAX + 1).read_to_end(&mut output).await?;
+            (&mut stdout).take(MAX + 1).read_to_end(&mut output).await?;
             if output.len() > MAX as usize {
-                return Err(std::io::Error::other("stdout exceeds 1 MiB"));
+                // Keep draining so that a full pipe cannot hide the terminal exit.
+                tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await?;
             }
             Ok(())
         }
-    )?;
-    let status = child.wait().await?;
-    ensure!(status.success(), "OpenShell exec exited with {status}");
+    )
+    .map_err(|e| Fault::Unconfirmed(e.into()))?;
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| Fault::Unconfirmed(e.into()))?;
+    if !status.success() {
+        // The CLI uses the same exit channel for transport errors and guest failures.
+        return Err(Fault::Unconfirmed(anyhow::anyhow!(
+            "OpenShell exec exited with {status}"
+        )));
+    }
+    if output.len() > MAX as usize {
+        return Err(Fault::Output(anyhow::anyhow!("stdout exceeds 1 MiB")));
+    }
     Ok(output)
 }
 
 #[derive(Debug)]
 pub(crate) enum Fault {
     Provision(anyhow::Error),
-    Execute(anyhow::Error),
+    Dispatch(anyhow::Error),
+    Unconfirmed(anyhow::Error),
     Output(anyhow::Error),
 }

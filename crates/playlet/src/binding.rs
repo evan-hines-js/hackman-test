@@ -56,7 +56,7 @@ impl Binding {
         let variables = Variables::new()
             .with(
                 self.ok.clone(),
-                Value::Truth(matches!(report, Report::Success { .. })),
+                Value::Truth(report.failure_message().is_none()),
             )
             .with(
                 self.result.clone(),

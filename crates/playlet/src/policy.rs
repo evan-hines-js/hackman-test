@@ -2,14 +2,22 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub type Labels = BTreeMap<String, String>;
-pub type Checks = BTreeMap<String, Value>;
+type Checks = BTreeMap<String, Value>;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Operator configuration validated before it can be used to admit work.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "Specification")]
+pub struct Governance(Specification);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Governance {
+struct Specification {
     pub workers: BTreeMap<String, Profile>,
     pub policies: BTreeMap<String, Requirement>,
     pub exceptions: Vec<Exception>,
@@ -17,7 +25,7 @@ pub struct Governance {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Profile {
+struct Profile {
     pub labels: Labels,
     pub sandbox: Sandbox,
     #[serde(default)]
@@ -26,10 +34,17 @@ pub struct Profile {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
-pub struct Sandbox {
+struct Sandbox {
     pub tasks: BTreeMap<String, Entrypoint>,
-    pub policy: Value,
     pub source: Option<ImageSource>,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Settings {
+    pub policy: Value,
     pub provision_timeout_seconds: Option<std::num::NonZeroU32>,
     pub create_retry_seconds: Option<u32>,
     pub providers: Vec<String>,
@@ -45,7 +60,7 @@ pub struct Sandbox {
 /// The profile owns argv. Workflow input is delivered exclusively on stdin.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Entrypoint {
+pub(crate) struct Entrypoint {
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -55,7 +70,7 @@ pub struct Entrypoint {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OutputFormat {
+pub(crate) enum OutputFormat {
     #[default]
     Text,
     Report,
@@ -63,7 +78,7 @@ pub enum OutputFormat {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ImageSource {
+pub(crate) enum ImageSource {
     Image(String),
     Template(String),
     RootfsArchive(String),
@@ -71,14 +86,14 @@ pub enum ImageSource {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Requirement {
+struct Requirement {
     pub selector: Labels,
     pub requires: Checks,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Exception {
+struct Exception {
     pub worker: String,
     pub policy: String,
     // Bind the approval to the exact requirement that was reviewed.
@@ -87,12 +102,53 @@ pub struct Exception {
     pub expires_at: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Disposition {
+    Enforced,
+    Excepted,
+}
+
+/// Evidence of a successful admission. Only the policy evaluator constructs it.
 pub struct Admission {
+    labels: Labels,
+    sandbox: Sandbox,
+    decisions: BTreeMap<String, Disposition>,
+}
+
+impl Admission {
+    pub fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    pub fn disposition(&self, policy: &str) -> Option<Disposition> {
+        self.decisions.get(policy).copied()
+    }
+
+    pub(crate) fn into_launch(mut self, service: &str) -> Result<Launch> {
+        let entry = self
+            .sandbox
+            .tasks
+            .remove(service)
+            .context("worker profile does not allow that service")?;
+        let source = self
+            .sandbox
+            .source
+            .take()
+            .context("worker profile has no sandbox source")?;
+        Ok(Launch {
+            labels: self.labels,
+            settings: self.sandbox.settings,
+            source,
+            entry,
+        })
+    }
+}
+
+pub(crate) struct Launch {
     pub labels: Labels,
-    pub sandbox: Sandbox,
-    pub required: Vec<String>,
-    pub excepted: Vec<String>,
+    pub settings: Settings,
+    pub source: ImageSource,
+    pub entry: Entrypoint,
 }
 
 fn validate_checks(checks: &Checks) -> Result<()> {
@@ -135,7 +191,7 @@ fn inherit_sections(spec: &mut Value, checks: &Checks) {
 
 impl Sandbox {
     fn validate(&self) -> Result<()> {
-        openshell_policy_schema::parse_policy_bytes(&serde_json::to_vec(&self.policy)?)
+        openshell_policy_schema::parse_policy_bytes(&serde_json::to_vec(&self.settings.policy)?)
             .map_err(|e| anyhow::anyhow!("OpenShell policy: {e:#}"))?;
         ensure!(
             self.source.is_some() || self.tasks.is_empty(),
@@ -147,7 +203,7 @@ impl Sandbox {
                 "invalid sandbox template name"
             );
         }
-        for (name, value) in &self.environment {
+        for (name, value) in &self.settings.environment {
             ensure!(
                 !name.contains(['\n', '\r', '\0']),
                 "OpenShell environment variable names must be single-line text"
@@ -198,12 +254,16 @@ impl Sandbox {
             );
         }
         ensure!(
-            self.driver_config.as_ref().is_none_or(Value::is_object),
+            self.settings
+                .driver_config
+                .as_ref()
+                .is_none_or(Value::is_object),
             "driver configuration must be a driver-keyed object"
         );
-        ensure!(self.gpu != Some(0), "GPU count must be positive");
+        ensure!(self.settings.gpu != Some(0), "GPU count must be positive");
         ensure!(
-            self.approval_mode
+            self.settings
+                .approval_mode
                 .as_deref()
                 .is_none_or(|v| matches!(v, "manual" | "auto")),
             "invalid approval mode"
@@ -212,8 +272,8 @@ impl Sandbox {
     }
 }
 
-impl Governance {
-    pub fn validate(&self) -> Result<()> {
+impl Specification {
+    fn validate(&self) -> Result<()> {
         for (name, rule) in &self.policies {
             ensure!(
                 !name.trim().is_empty() && !rule.requires.is_empty(),
@@ -227,8 +287,8 @@ impl Governance {
             for key in agent
                 .labels
                 .keys()
-                .chain(agent.sandbox.environment.keys())
-                .chain(agent.sandbox.annotations.keys())
+                .chain(agent.sandbox.settings.environment.keys())
+                .chain(agent.sandbox.settings.annotations.keys())
             {
                 ensure!(
                     !key.is_empty() && !key.contains('='),
@@ -248,9 +308,33 @@ impl Governance {
         }
         Ok(())
     }
+}
 
-    pub fn admit(&self, id: &str, now: i64) -> Result<Admission> {
+impl TryFrom<Specification> for Governance {
+    type Error = anyhow::Error;
+
+    fn try_from(spec: Specification) -> Result<Self> {
+        spec.validate()?;
+        Ok(Self(spec))
+    }
+}
+
+impl Governance {
+    pub(crate) fn has_worker(&self, id: &str) -> bool {
+        self.0.workers.contains_key(id)
+    }
+
+    pub fn admit(&self, id: &str) -> Result<Admission> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        self.admit_at(id, now)
+    }
+
+    fn admit_at(&self, id: &str, now: i64) -> Result<Admission> {
         let agent = self
+            .0
             .workers
             .get(id)
             .context("worker has no centrally assigned profile")?;
@@ -270,9 +354,8 @@ impl Governance {
                 *field = value.clone();
             }
         }
-        let mut required = vec![];
-        let mut excepted = vec![];
-        for (name, rule) in &self.policies {
+        let mut decisions = BTreeMap::new();
+        for (name, rule) in &self.0.policies {
             if !rule
                 .selector
                 .iter()
@@ -280,20 +363,22 @@ impl Governance {
             {
                 continue;
             }
-            if self.exceptions.iter().any(|e| {
+            if self.0.exceptions.iter().any(|e| {
                 e.worker == id
                     && e.policy == *name
                     && e.approved_requirement == *rule
                     && now < e.expires_at
             }) {
-                excepted.push(name.clone());
+                decisions.insert(name.clone(), Disposition::Excepted);
             } else {
                 inherit_sections(&mut spec, &rule.requires);
-                required.push(name.clone());
+                decisions.insert(name.clone(), Disposition::Enforced);
             }
         }
-        for name in &required {
-            enforce(&self.policies[name].requires, &spec, name)?;
+        for (name, decision) in &decisions {
+            if *decision == Disposition::Enforced {
+                enforce(&self.0.policies[name].requires, &spec, name)?;
+            }
         }
         enforce(&agent.additional, &spec, "worker policy")?;
         let sandbox: Sandbox = serde_json::from_value(spec)?;
@@ -301,8 +386,7 @@ impl Governance {
         Ok(Admission {
             labels: agent.labels.clone(),
             sandbox,
-            required,
-            excepted,
+            decisions,
         })
     }
 }
@@ -312,7 +396,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn config() -> Governance {
+    fn config() -> Specification {
         serde_json::from_value(json!({
             "workers":{"a":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1}}}},
             "policies":{"protected":{"selector":{"env":"prod"},"requires":{"/policy/network_policies":{}}}},
@@ -320,16 +404,38 @@ mod tests {
         })).unwrap()
     }
 
+    fn admit(spec: &Specification, id: &str, now: i64) -> Result<Admission> {
+        Governance::try_from(spec.clone())?.admit_at(id, now)
+    }
+
+    #[test]
+    fn invalid_configuration_cannot_become_governance() {
+        let base = serde_json::to_value(config()).unwrap();
+        for (pointer, field, value) in [
+            ("/workers/a/sandbox", "network_policy", json!({})),
+            ("/workers/a/labels", "bad=key", json!("ok")),
+            ("/policies/protected", "requires", json!({})),
+        ] {
+            let mut spec = base.clone();
+            spec.pointer_mut(pointer).unwrap()[field] = value;
+            assert!(
+                serde_json::from_value::<Governance>(spec).is_err(),
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn required_section_is_inherited_and_cannot_be_overridden() {
         let mut g = config();
         assert_eq!(
-            g.admit("a", 0).unwrap().sandbox.policy["network_policies"],
+            admit(&g, "a", 0).unwrap().sandbox.settings.policy["network_policies"],
             json!({})
         );
-        assert!(g.admit("unknown", 0).is_err());
-        g.workers.get_mut("a").unwrap().sandbox.policy["network_policies"] = json!({"forge":{}});
-        assert!(g.admit("a", 0).is_err());
+        assert!(admit(&g, "unknown", 0).is_err());
+        g.workers.get_mut("a").unwrap().sandbox.settings.policy["network_policies"] =
+            json!({"forge":{}});
+        assert!(admit(&g, "a", 0).is_err());
     }
 
     #[test]
@@ -340,11 +446,12 @@ mod tests {
                 .get_mut("a")
                 .unwrap()
                 .sandbox
+                .settings
                 .environment
                 .insert("CONFIG".into(), format!("private{suffix}"));
             let message = g.validate().unwrap_err().to_string();
             assert!(message.contains("CONFIG") && !message.contains("private"));
-            assert!(g.admit("a", 0).is_err());
+            assert!(admit(&g, "a", 0).is_err());
         }
     }
 
@@ -356,8 +463,8 @@ mod tests {
             .unwrap()
             .requires
             .insert("/policy/filesystem_policy".into(), json!({"read_only": 3}));
-        assert!(g.admit("a", 0).is_err());
-        g.workers.get_mut("a").unwrap().sandbox.policy["filesystem_policy"] =
+        assert!(admit(&g, "a", 0).is_err());
+        g.workers.get_mut("a").unwrap().sandbox.settings.policy["filesystem_policy"] =
             json!({"read_only": 3});
         assert!(g.validate().is_err());
     }
@@ -365,7 +472,8 @@ mod tests {
     #[test]
     fn exception_is_bound_to_agent_policy_contents_and_expiry() {
         let mut g = config();
-        g.workers.get_mut("a").unwrap().sandbox.policy["network_policies"] = json!({"forge":{}});
+        g.workers.get_mut("a").unwrap().sandbox.settings.policy["network_policies"] =
+            json!({"forge":{}});
         g.workers.insert("b".into(), g.workers["a"].clone());
         g.exceptions.push(Exception {
             worker: "a".into(),
@@ -374,29 +482,39 @@ mod tests {
             expires_at: 10,
             reason: "migration".into(),
         });
-        assert_eq!(g.admit("a", 9).unwrap().excepted, ["protected"]);
-        assert!(g.admit("b", 9).is_err());
-        assert!(g.admit("a", 10).is_err());
+        assert_eq!(
+            admit(&g, "a", 9).unwrap().disposition("protected"),
+            Some(Disposition::Excepted)
+        );
+        assert!(admit(&g, "b", 9).is_err());
+        assert!(admit(&g, "a", 10).is_err());
         g.policies
             .get_mut("protected")
             .unwrap()
             .requires
             .insert("/providers".into(), json!([]));
-        assert!(g.admit("a", 9).is_err());
+        assert!(admit(&g, "a", 9).is_err());
     }
 
     #[test]
     fn local_checks_can_remove_access_and_cannot_grant_access() {
         let mut g = config();
         let agent = g.workers.get_mut("a").unwrap();
-        agent.sandbox.providers = vec!["forge".into()];
+        agent.sandbox.settings.providers = vec!["forge".into()];
         agent.additional.insert("/providers".into(), json!([]));
-        assert!(g.admit("a", 1).unwrap().sandbox.providers.is_empty());
+        assert!(
+            admit(&g, "a", 1)
+                .unwrap()
+                .sandbox
+                .settings
+                .providers
+                .is_empty()
+        );
         g.workers
             .get_mut("a")
             .unwrap()
             .additional
             .insert("/policy/network_policies".into(), json!({"external":{}}));
-        assert!(g.admit("a", 1).is_err());
+        assert!(admit(&g, "a", 1).is_err());
     }
 }

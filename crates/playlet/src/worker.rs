@@ -1,19 +1,14 @@
 use crate::{
     Binding,
-    policy::Governance,
-    sandbox::{Fault, Launch, OpenShell},
+    policy::{Governance, Launch},
+    sandbox::{Fault, OpenShell},
 };
 use anyhow::{Context, Result, ensure};
 use niro::{
     engine::{Job, JobOutcome, Worker, Working},
     model::text::ErrorCode,
 };
-use std::{
-    num::NonZeroU32,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 #[derive(Clone)]
@@ -32,11 +27,7 @@ impl Playlet {
         timeout: NonZeroU32,
         openshell: PathBuf,
     ) -> Result<Self> {
-        governance.validate()?;
-        ensure!(
-            governance.workers.contains_key(&profile),
-            "unknown worker profile"
-        );
+        ensure!(governance.has_worker(&profile), "unknown worker profile");
         Ok(Self {
             governance: Arc::new(governance),
             profile,
@@ -46,11 +37,10 @@ impl Playlet {
     }
 
     fn prepare(&self, job: &Job) -> Result<(Launch, Binding, Vec<u8>)> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_secs()
-            .try_into()?;
-        let launch = Launch::admit(self.governance.admit(&self.profile, now)?, job.job.as_str())?;
+        let launch = self
+            .governance
+            .admit(&self.profile)?
+            .into_launch(job.job.as_str())?;
         let (activity, _) = job
             .task
             .opened(&job.instance)
@@ -88,16 +78,23 @@ impl Playlet {
                 _ = tx.closed() => None,
                 result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds)) => Some(result),
             };
-            let removed = gateway.remove(&name).await;
-            if !removed {
+            let deletion_acknowledged = gateway.request_deletion(&name).await;
+            if !deletion_acknowledged {
                 eprintln!(
-                    "task={} sandbox={name} cleanup unconfirmed; inspect the gateway and remove the sandbox before resolving the incident",
+                    "task={} sandbox={name} deletion request unconfirmed; inspect the gateway and remove the sandbox before resolving the incident",
                     task.as_str()
                 );
             }
-            let outcome = match (removed, result) {
+            let outcome = match (deletion_acknowledged, result) {
                 (true, Some(Ok(Ok(report)))) => binding.completed(report),
                 (true, Some(Ok(Err(fault)))) => fault.outcome(task.as_str(), &name),
+                (_, Some(Err(_))) => {
+                    eprintln!(
+                        "task={} sandbox={name} playlet_deadline: reached {seconds}s; reconcile task effects before resolving the incident",
+                        task.as_str()
+                    );
+                    JobOutcome::Uncertain
+                }
                 _ => JobOutcome::Uncertain,
             };
             let _ = tx.send(outcome);
@@ -109,7 +106,13 @@ impl Fault {
     fn outcome(self, task: &str, sandbox: &str) -> JobOutcome {
         let (code, reason) = match self {
             Self::Provision(e) => ("playlet_provision", e),
-            Self::Execute(e) => ("playlet_execution", e),
+            Self::Dispatch(e) => ("playlet_dispatch", e),
+            Self::Unconfirmed(e) => {
+                eprintln!(
+                    "task={task} sandbox={sandbox} playlet_unconfirmed: {e:#}. Reconcile external effects using the task ID before resolving the Niro incident."
+                );
+                return JobOutcome::Uncertain;
+            }
             Self::Output(e) => ("playlet_invalid_output", e),
         };
         eprintln!("task={task} sandbox={sandbox} {code}: {reason:#}");

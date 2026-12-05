@@ -1,5 +1,5 @@
 //! Match published skill groups at delivery, once the assigned agent and policy are known.
-use playlet::policy::{Admission, Labels};
+use playlet::policy::{Admission, Disposition, Labels};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -47,12 +47,9 @@ impl<'a> Label<'a> {
     fn matches(&self, value: &str, platform: &Labels, admission: &Admission) -> bool {
         match *self {
             Self::Platform(k) => platform.get(k).is_some_and(|v| v == value),
-            Self::Agent(k) => admission.labels.get(k).is_some_and(|v| v == value),
-            Self::Enforced(k) => {
-                admission.required.iter().any(|p| p == k)
-                    && !admission.excepted.iter().any(|p| p == k)
-            }
-            Self::Excepted(k) => admission.excepted.iter().any(|p| p == k),
+            Self::Agent(k) => admission.labels().get(k).is_some_and(|v| v == value),
+            Self::Enforced(k) => admission.disposition(k) == Some(Disposition::Enforced),
+            Self::Excepted(k) => admission.disposition(k) == Some(Disposition::Excepted),
         }
     }
 }
@@ -109,18 +106,22 @@ mod tests {
                 "exception":{"selector":{"security.baseline":"excepted"},"files":{"except.md":"EXCEPTION"}}
             }
         })).unwrap();
-        let mut admission = Admission {
-            labels: Labels::from([("role".into(), "search".into())]),
-            sandbox: Default::default(),
-            required: vec!["baseline".into()],
-            excepted: vec![],
-        };
-        assert!(skills.instructions(&admission).contains("SELECTED"));
-        admission.labels.clear();
-        assert!(!skills.instructions(&admission).contains("SELECTED"));
-        admission.labels.insert("role".into(), "search".into());
-        admission.excepted.push("baseline".into());
-        let instructions = skills.instructions(&admission);
+        let rule = serde_json::json!({"selector":{},"requires":{"/providers":[]}});
+        let governance: playlet::policy::Governance = serde_json::from_value(serde_json::json!({
+            "workers":{
+                "search":{"labels":{"role":"search"},"sandbox":{"policy":{"version":1}}},
+                "waived":{"labels":{"role":"search"},"sandbox":{"policy":{"version":1}}},
+                "other":{"labels":{},"sandbox":{"policy":{"version":1}}}
+            },
+            "policies":{"baseline":rule},
+            "exceptions":[{"worker":"waived","policy":"baseline","approved_requirement":rule,
+                "reason":"maintenance","expires_at":i64::MAX}]
+        }))
+        .unwrap();
+        let instructions = |id| skills.instructions(&governance.admit(id).unwrap());
+        assert!(instructions("search").contains("SELECTED"));
+        assert!(!instructions("other").contains("SELECTED"));
+        let instructions = instructions("waived");
         assert!(instructions.contains("COMMON") && instructions.contains("EXCEPTION"));
         assert!(!instructions.contains("SELECTED"));
     }
