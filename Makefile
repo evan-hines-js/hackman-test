@@ -5,6 +5,10 @@ check:
 	cargo test --locked --workspace
 	$(MAKE) guard
 	bash -n harness/stock-runner.sh
+	bash -n harness/krun_image.sh
+	bash -n harness/krun_guest.sh
+	sh -n crates/worker/guest/docker
+	node --check crates/worker/guest/job.mjs
 	python3 -B harness/conformance.py --list > /dev/null
 	python3 -B -m unittest discover -s harness
 	node --check crates/server/assets/brokkr.js

@@ -28,6 +28,14 @@ spec:
                     - {key: index.html, path: index.html}
                     - {key: index.html, path: conformance/index.html}
               - configMap:
+                  name: worker-chaos
+                  optional: true
+                  items: [{key: status.json, path: conformance/chaos.json}]
+              - configMap:
+                  name: conformance-libkrun
+                  optional: true
+                  items: [{key: status.json, path: conformance/libkrun.json}]
+              - configMap:
                   name: conformance-state
                   items: [{key: status.json, path: conformance/status.json}]
 ---

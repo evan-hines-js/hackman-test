@@ -21,7 +21,9 @@ CONTROL_CASES = {"expect_registration_rejected", "cancel_after", "kill_runner_af
 ROOT = Path("/config")
 STATE = Path("/state/waves.json")
 SUITE = Path("/qualification/status.json")
-PUBLIC = {"phase": "Starting"}
+BACKEND = os.getenv("BROKKR_LOAD_BACKEND", "stock")
+ENDPOINT = "/conformance/load.json" if BACKEND == "stock" else "/conformance/libkrun-load.json"
+PUBLIC = {"phase": "Starting", "backend": BACKEND}
 ORIGIN = "http://brokkr/api/orgs/octo"
 HEADER = Path("/auth/authorization")
 
@@ -35,7 +37,7 @@ def new_wave(number, specs, git):
     copies = COPIES[(number - 1) % len(COPIES)]
     names = [name for name, spec in specs.items() if CONTROL_CASES.isdisjoint(spec)]
     order = names * copies
-    random.SystemRandom().shuffle(order)
+    random.Random(f"brokkr-wave-v1/{number}").shuffle(order)
     return {"number": number, "key": uuid4().hex, "copies": copies, "fixtures": len(names),
             "started": time.time(), "git": git, "items": [{"name": name} for name in order],
             "retries": 0, "throttled": 0, "peak_backlog": 0}
@@ -51,7 +53,7 @@ def summary(w):
     last = max((r["accepted"] for r in admitted), default=w["started"])
     jobs = sum(r["jobs"] for r in finished)
     failed = [r for r in finished if not r["ok"]]
-    return {"number": w["number"], "copies": w["copies"], "fixtures": w["fixtures"],
+    return {"paired": w.get("paired", False), "number": w["number"], "copies": w["copies"], "fixtures": w["fixtures"],
             "planned": len(rows), "accepted": len(admitted), "finished": len(finished),
             "rejected": sum("rejected" in r for r in rows), "unexpected": len(failed),
             "samples": [{"case": r["name"], "run": r["id"]} for r in failed[:3]],
@@ -94,6 +96,8 @@ def submit(w, i, specs):
     if "variables" in spec or "secrets" in spec:
         event["repo"] = "octo/load-fixtures"
     pool = "load-docker" if spec.get("needs_docker") else "load-general"
+    if w.get("backend", BACKEND) == "libkrun":
+        pool = "libkrun-" + pool
     start = time.monotonic()
     run = call("/runs", data={"workflow": (ROOT/(name+".yaml")).read_text(), "event": event},
                headers={"Idempotency-Key": f"load/{w['key']}/{i}", "X-Brokkr-Runner-Pool": pool})
@@ -160,7 +164,7 @@ def batch(executor, state, indices, action, specs):
 def display(state, phase, **extra):
     global PUBLIC
     w = state.get("wave")
-    PUBLIC = {"phase": phase, "updated": time.time(), "current": summary(w) if w else None,
+    PUBLIC = {"backend": BACKEND, "phase": phase, "updated": time.time(), "current": summary(w) if w else None,
               "history": state["history"], "gap": PAUSE, **extra}
 
 
@@ -177,7 +181,7 @@ def drive():
                     display(state, "Between waves", next_at=w["ended"]+PAUSE)
                     time.sleep(1)
                     continue
-                if not qualified(json.loads(SUITE.read_text())["cases"], specs):
+                if not SUITE.exists() or not qualified(json.loads(SUITE.read_text())["cases"], specs):
                     display(state, "Waiting for conformance")
                     time.sleep(3)
                     continue
@@ -215,10 +219,14 @@ def drive():
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/conformance/load.json":
+        snapshots = {ENDPOINT: PUBLIC}
+        if os.getenv("BROKKR_PAIRED_LOAD") == "1":
+            from paired_load import STATUS
+            snapshots = {"/conformance/load.json": STATUS["stock"], "/conformance/libkrun-load.json": STATUS["libkrun"]}
+        if self.path not in snapshots:
             self.send_error(404)
             return
-        body = json.dumps(PUBLIC).encode()
+        body = json.dumps(snapshots[self.path]).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -233,4 +241,10 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     http = ThreadingHTTPServer(("", 8080), Handler)
     threading.Thread(target=http.serve_forever, daemon=True).start()
-    drive()
+    if os.getenv("BROKKR_PAIRED_LOAD") == "1":
+        import sys
+        sys.modules["load_wave"] = sys.modules[__name__]
+        from paired_load import drive as drive_paired
+        drive_paired()
+    else:
+        drive()

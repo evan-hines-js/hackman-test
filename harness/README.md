@@ -37,3 +37,27 @@ The driver sets `X-Brokkr-Runner-Pool` when requesting a registration token and 
 `python3 -B harness/lab_load.py` installs the wave controller and four load runners in `brokkr-lab`. The public conformance page shows live admission, completions, backlog, submission p95, retries, unexpected fixture results and the last 12 drained waves. Each wave shuffles 10, 15 or 20 copies of the 29 workflow fixtures in rotation. A full 35-case qualification gates the start of each wave. Registration rejection, explicit cancellation, lost runners, broker restart, wire authentication and cross-tenant isolation run in qualification. The load driver checks the workflows' expected jobs, steps and logs. Its secret and variable fixtures use the dedicated `octo/load-fixtures` settings scope.
 
 The controller runs up to eight submissions at once. It measures admission through the in-cluster Brokkr service and counts jobs from terminal workflows. Jobs per second includes submission and drain time and excludes the 15-second inter-wave gap. Submission p95 covers acknowledged HTTP calls. A workflow that intentionally fails and matches its assertions counts as an expected result. Progress and idempotency keys persist on the `load-waves` volume so restarting the controller resumes its wave. To pause submissions, scale the `load-waves` deployment to zero. Its accepted work continues on the load runners. Restore its replica to one to resume.
+
+
+## Embedded Linux runner
+
+The lab worker uses libkrun 1.19.8, libkrunfw 5.6.4 and a pinned Debian guest containing Bash, Git, Node 20/24 and Docker. The worker opens KVM on Linux. The pod requests one device from the Brokkr device plugin and holds its listener credential outside the guest. Each job boots a fresh VM with a private QCOW2 overlay, a read-only base disk and a separate read-only job assignment. Docker actions use a daemon inside that VM.
+
+On the Linux amd64 builder, check out the sibling Pledge revision in `pledge.rev`. With Cargo, a C toolchain, Git, crane, skopeo, bsdtar, npm, Node.js, mke2fs and qemu-img installed, run:
+
+```sh
+harness/krun_image.sh /var/tmp/krun-build 10.0.0.206:5443/brokkr/krun-worker:lab
+```
+
+Reconcile the lab with the published image digest, then run both qualifications. `BROKKR_ENROLL_BIN` points to the locally built Rust worker binary for the one-time enrollment.
+
+```sh
+python3 -B harness/lab_krun.py "10.0.0.206:5443/brokkr/krun-worker@$(cat /var/tmp/krun-build/image.digest)"
+python3 -B harness/lab_suite.py --backend both
+```
+
+The two qualifications share a batch ID, rendezvous at each fixture and restart the broker once for the recovery case. After both suites pass, the load controller submits identical shuffled waves to separate pools and waits for both to drain before the 15-second pause. The controller preserves any previously submitted stock wave across the upgrade.
+
+The workflow fuzzer builds seeded workflows with dependencies, matrices, outputs, failure conditions and environment overrides. It compares job and step conclusions, outputs and emitted markers, and saves both observations and a reduced reproducer on a mismatch. Print a generated workflow with `python3 harness/workflow_fuzz.py --seed 0`. The conformance page shows the current source, paired run links and the most recent 30 completed comparisons.
+
+Every ten minutes the recovery controller checks both qualifications and trials worker loss on its two dedicated pools. It chooses a seeded idle or running fault point and records the interrupted run's conclusion and the replacement worker's time to complete a probe. Its Kubernetes role can delete only the two named chaos pods.

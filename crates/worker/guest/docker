@@ -1,0 +1,29 @@
+#!/bin/sh
+# Start one Docker daemon on demand inside this disposable Linux guest.
+set -eu
+real=/opt/brokkr/docker/docker
+if ! "$real" info >/dev/null 2>&1; then
+  (
+    flock 9
+    if ! "$real" info >/dev/null 2>&1; then
+      mkdir -p /sys/fs/cgroup /run/docker
+      mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+      # The VM already owns the outer network and storage boundary.
+      PATH="/opt/brokkr/docker:$PATH" dockerd --data-root=/var/lib/docker \
+        --storage-driver=vfs --iptables=false --ip-masq=false --bridge=none \
+        </dev/null >/tmp/brokkr-dockerd.log 2>&1 9>&- &
+      daemon=$!
+      i=0
+      until "$real" info >/dev/null 2>&1; do
+        if ! kill -0 "$daemon" 2>/dev/null || [ "$i" -ge 100 ]; then
+          tail -12 /tmp/brokkr-dockerd.log >&2
+          exit 1
+        fi
+        i=$((i+1))
+        sleep .1
+      done
+      "$real" load -i /opt/brokkr/alpine.tar >/dev/null
+    fi
+  ) 9>/run/brokkr-docker.lock
+fi
+exec "$real" "$@"

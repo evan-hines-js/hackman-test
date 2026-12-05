@@ -1,6 +1,6 @@
 # Brokkr
 
-This Rust port runs the Brokkr control plane on Pledge's Brando and Niro. Each workflow run is a BPMN process instance. Each expanded GitHub Actions job is a BPMN service task. The stock Actions runner receives the job's steps and executes the original action code.
+Brokkr runs Niro workflows on Brando. GitHub Actions YAML is one workflow frontend. The compiler turns each run into a BPMN process instance and each expanded job into a service task. A stock Actions runner or Brokkr's embedded Linux VM runner executes the job steps. The conformance lab runs the same workflows on both backends.
 
 ## Run with Docker
 

@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: worker-chaos, namespace: brokkr-lab}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: worker-chaos, namespace: brokkr-lab}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [chaos-stock-0, chaos-libkrun-0]
+    verbs: [get, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [worker-chaos]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: worker-chaos, namespace: brokkr-lab}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: worker-chaos}
+subjects: [{kind: ServiceAccount, name: worker-chaos, namespace: brokkr-lab}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: worker-chaos, namespace: brokkr-lab}
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: worker-chaos
+          securityContext: {fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: controller
+              image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+              command: [python, -Bu, /config/worker_chaos.py]
+              securityContext: {runAsUser: 65532, runAsNonRoot: true, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: config, mountPath: /config, readOnly: true}
+                - {name: auth, mountPath: /auth, readOnly: true}
+                - {name: qualification, mountPath: /qualification, readOnly: true}
+          volumes:
+            - {name: config, configMap: {name: load-config}}
+            - {name: auth, secret: {secretName: load-submit, defaultMode: 0440}}
+            - name: qualification
+              projected:
+                sources:
+                  - configMap: {name: conformance-state, optional: true, items: [{key: status.json, path: stock/status.json}]}
+                  - configMap: {name: conformance-libkrun, optional: true, items: [{key: status.json, path: libkrun/status.json}]}

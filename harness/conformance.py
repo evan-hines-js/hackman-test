@@ -4,11 +4,13 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
-from threading import Lock
+from threading import Barrier, Lock
 import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import sys
 import time
@@ -117,6 +119,11 @@ class Tenant:
 
     @contextmanager
     def runner(self, *, bad_token=False, dind=False, name=None):
+        if self.pool and self.pool.startswith("libkrun-"):
+            from krun_runner import runner
+            with runner(self, bad_token) as process:
+                yield process
+            return
         if os.getenv("BROKKR_KUBERNETES") == "1":
             import kube_runner
             with kube_runner.runner(self, bad_token=bad_token, dind=dind) as pod:
@@ -198,7 +205,9 @@ def check_case(tenant, name, spec):
         run = tenant.submit(name, event)
         try:
             with tenant.runner(bad_token=True) as container:
-                if os.getenv("BROKKR_KUBERNETES") == "1":
+                if isinstance(container, subprocess.Popen):
+                    status = container.wait(timeout=60)
+                elif os.getenv("BROKKR_KUBERNETES") == "1":
                     from kube_runner import wait_exit
                     status = wait_exit(container)
                 else:
@@ -221,14 +230,18 @@ def check_case(tenant, name, spec):
             tenant.wait(run, "running")
             if restart:
                 time.sleep(spec["restart_scheduler_after"])
-                if os.getenv("BROKKR_KUBERNETES") == "1":
+                if getattr(tenant, "restart_together", None):
+                    tenant.restart_together()
+                elif os.getenv("BROKKR_KUBERNETES") == "1":
                     from kube_runner import restart as restart_lab
                     restart_lab()
                 else:
                     docker("restart", "--time", "0", restart)
             elif "kill_runner_after" in spec:
                 time.sleep(spec["kill_runner_after"])
-                if os.getenv("BROKKR_KUBERNETES") == "1":
+                if isinstance(container, subprocess.Popen):
+                    os.killpg(container.pid, signal.SIGKILL)
+                elif os.getenv("BROKKR_KUBERNETES") == "1":
                     from kube_runner import kill
                     kill(container)
                 else:
@@ -260,6 +273,10 @@ def pool_kind(spec):
 
 
 def wait_ready(container):
+    if isinstance(container, subprocess.Popen):
+        if not select.select([container.stdout], [], [], 120)[0] or container.stdout.readline().strip() != "Listening for Jobs":
+            raise RuntimeError("libkrun runner did not enroll")
+        return
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if os.getenv("BROKKR_KUBERNETES") == "1":
@@ -282,8 +299,8 @@ def wait_ready(container):
     raise TimeoutError(f"{container} did not start listening")
 
 
-def run_suite(selected, specs, report):
-    suite = "suite-" + uuid4().hex
+def run_suite(selected, specs, report, backend="stock", *, gates=None, restart_gate=None):
+    suite = ("libkrun-" if backend == "libkrun" else "suite-") + uuid4().hex
     token = os.environ["BROKKR_ADMIN_TOKEN"]
     lock = Lock()
 
@@ -294,6 +311,9 @@ def run_suite(selected, specs, report):
     def case(name):
         spec = specs[name]
         tenant = Tenant("octo", token, pool=suite + "-" + pool_kind(spec))
+        if gates:
+            gates[name].wait()
+            tenant.restart_together = restart_gate.wait
         if report:
             publish(report.begin, name)
             tenant.observe = partial(publish, report.observe, name)
@@ -336,6 +356,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cases", nargs="*", help="case name or numeric prefix (default: all)")
     parser.add_argument("--list", action="store_true", help="validate the corpus and list matching cases")
+    parser.add_argument("--backend", choices=["stock", "libkrun", "both"], default="both" if os.getenv("BROKKR_KUBERNETES") == "1" else "stock")
     args = parser.parse_args()
     specs = json.loads(Path(__file__).with_name("expected.json").read_text())
     equal(sorted(specs), sorted(p.stem for p in FIXTURES.glob("*.yaml")), "fixture inventory")
@@ -348,21 +369,51 @@ def main():
     if args.list:
         print("\n".join(selected))
         return 0
-    report = None
-    if os.getenv("BROKKR_KUBERNETES") == "1":
-        from lab_report import Report
-        report = Report(specs)
-        if args.cases:
+    failures = 0
+    batch = uuid4().hex
+    backends = ["stock", "libkrun"] if args.backend == "both" else [args.backend]
+    reports = {}
+    for backend in backends:
+        report = None
+        if os.getenv("BROKKR_KUBERNETES") == "1":
+            from lab_report import Report
             from lab_run import kubectl
-            status = json.loads(kubectl("get","configmap","conformance-state","-o","json",capture_output=True).stdout)
-            report.cases.update({c["name"]:c for c in json.loads(status["data"]["status.json"])["cases"]})
-    if report:
-        for name in selected:
-            report.cases[name] = {"name":name, "state":"Queued"}
-        report.publish()
-    failed = run_suite(selected, specs, report)
-    print(f"{len(selected) - failed}/{len(selected)} passed", flush=True)
-    return int(bool(failed))
+            report = Report(specs, backend, batch)
+            if args.cases:
+                found = kubectl("get","configmap",report.map_name,"--ignore-not-found","-o","json",capture_output=True).stdout
+                if found:
+                    old = json.loads(json.loads(found)["data"]["status.json"])
+                    report.cases.update({c["name"]:c for c in old["cases"]})
+            for name in selected:
+                report.cases[name] = {"name":name, "state":"Queued", "batch":batch}
+            report.publish()
+        reports[backend] = report
+    with ExitStack() as cleanup, ThreadPoolExecutor(len(backends)) as executor:
+        gates, restart_gate = None, None
+        if len(backends) == 2:
+            gates = {name: Barrier(2, timeout=420) for name in selected}
+            def restart_pair():
+                if os.getenv("BROKKR_KUBERNETES") == "1":
+                    from kube_runner import restart
+                    restart()
+                else:
+                    docker("restart", "--time", "0", os.environ["BROKKR_TEST_BROKER_CONTAINER"])
+            restart_gate = Barrier(2, action=restart_pair, timeout=180)
+            # Both sides read exactly the same repository settings. Cleanup happens after both finish.
+            tenant = Tenant("octo", os.environ["BROKKR_ADMIN_TOKEN"])
+            for name in selected:
+                spec = specs[name]
+                if "secrets" in spec or "variables" in spec:
+                    event = dict(spec["event"], repo="octo/qualification-" + batch + "-" + name[:5])
+                    seed(tenant, event, spec, cleanup)
+                    specs[name] = {k:v for k,v in dict(spec,event=event).items() if k not in ("secrets","variables")}
+        runs = {k: executor.submit(run_suite, selected, specs, reports[k], k, gates=gates, restart_gate=restart_gate)
+                for k in backends}
+        for backend, task in runs.items():
+            failed = task.result()
+            failures += failed
+            print(f"{backend}: {len(selected) - failed}/{len(selected)} passed", flush=True)
+    return int(bool(failures))
 
 
 if __name__ == "__main__":

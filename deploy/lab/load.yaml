@@ -22,6 +22,7 @@ spec:
       containers:
         - name: load
           image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+          env: [{name: BROKKR_PAIRED_LOAD, value: "1"}]
           command: ["python", "-Bu", "/config/load_wave.py"]
           ports: [{name: http, containerPort: 8080}]
           readinessProbe: {httpGet: {path: /conformance/load.json, port: http}}
@@ -35,7 +36,11 @@ spec:
       volumes:
         - {name: config, configMap: {name: load-config}}
         - {name: auth, secret: {secretName: load-submit, defaultMode: 0440}}
-        - {name: qualification, configMap: {name: conformance-state}}
+        - name: qualification
+          projected:
+            sources:
+              - configMap: {name: conformance-state, items: [{key: status.json, path: status.json}]}
+              - configMap: {name: conformance-libkrun, optional: true, items: [{key: status.json, path: libkrun/status.json}]}
         - {name: state, persistentVolumeClaim: {claimName: load-waves}}
 ---
 apiVersion: v1

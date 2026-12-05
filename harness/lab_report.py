@@ -7,20 +7,23 @@ from lab_run import ROOT, NAMESPACE, kubectl
 
 
 class Report:
-    def __init__(self, names):
+    def __init__(self, names, backend="stock", batch=None):
+        self.backend = backend
+        self.batch = batch
+        self.map_name = "conformance-state" if backend == "stock" else "conformance-libkrun"
         self.specs=json.loads((ROOT/"harness/expected.json").read_text())
         self.cases={name:{"name":name,"state":"Queued"} for name in names}
 
     def publish(self):
-        status={"runner":"2.335.0","updated":int(time.time()),"cases":list(self.cases.values())}
-        obj={"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"conformance-state","namespace":NAMESPACE},
+        status={"backend":self.backend,"runner":"2.335.0" if self.backend == "stock" else "libkrun","updated":int(time.time()),"cases":list(self.cases.values())}
+        obj={"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":self.map_name,"namespace":NAMESPACE},
              "data":{"status.json":json.dumps(status)}}
         kubectl("apply","-f","-",input=json.dumps(obj),stdout=-3)
         kubectl("annotate","pods","-l","app=conformance-report","--overwrite",
                 "brokkr.io/result-update="+str(time.time_ns()),stdout=-3)
 
     def begin(self,name):
-        self.cases[name]={"name":name,"state":"Running","started":time.time()}
+        self.cases[name]={"name":name,"state":"Running","started":time.time(),"batch":self.batch}
         self.publish()
 
     def observe(self,name,run):
@@ -47,6 +50,7 @@ class Report:
             jobs.append({"name":j["name"],"status":j["conclusion"] or j["status"],"runner":j.get("runner"),"steps":steps})
         if jobs!=case.get("jobs"):
             case["jobs"]=jobs
+            case["run"]=run.get("id")
             self.publish()
 
     def finish(self,name,error):

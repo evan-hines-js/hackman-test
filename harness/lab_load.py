@@ -42,7 +42,7 @@ def main():
            "data":{"authorization":base64.b64encode(auth.encode()).decode()}}
     kubectl("apply","--server-side","--field-manager=brokkr-load","-f","-",input=json.dumps(obj),capture_output=True)
     harness = ROOT/"harness"
-    data = {p.name: p.read_text() for p in [harness/"load_wave.py", harness/"conformance.py",
+    data = {p.name: p.read_text() for p in [harness/"load_wave.py", harness/"paired_load.py", harness/"conformance.py", harness/"workflow_fuzz.py", harness/"worker_chaos.py",
              harness/"expected.json", LAB_STATE/"git.json", *FIXTURES.glob("*.yaml")]}
     apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"load-config","namespace":NAMESPACE},"data":data})
     for spec in json.loads(data["expected.json"]).values():
