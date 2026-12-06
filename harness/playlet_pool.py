@@ -4,16 +4,19 @@ import os
 from pathlib import Path
 import re
 import ssl
+from string import Template
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
 LISTENER = "10.0.0.206:5443/brokkr/playlet-worker@sha256:e9c47546d2781f37a25b8a2a6c734464e3fe84803b37f1d1ae332af13f26de71"
 ENDPOINT = "http://127.0.0.1:17670"
+# Virtiofs creates files using the gateway process's primary user and group.
+SANDBOX_ID = 65532
 
 
 def gateway_config(directory):
     """The operator supplies public CA certificates for private HTTPS services."""
-    toml = (directory / "gateway.toml").read_text()
+    toml = Template((directory / "gateway.toml.in").read_text()).substitute(sandbox_id=SANDBOX_ID)
     source = os.environ.get("BROKKR_SUPERVISOR_CA_FILE")
     if not source:
         return {"gateway.toml": toml}
@@ -74,8 +77,8 @@ exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --d
     # Kubernetes shuts down restartable init containers after the listener has drained.
     gateway["restartPolicy"] = "Always"
     gateway["startupProbe"] = {**gateway["readinessProbe"], "failureThreshold": 36}
-    spec = {"terminationGracePeriodSeconds": grace_seconds, "initContainers": [gateway], "automountServiceAccountToken": False, "securityContext": {"runAsNonRoot": True, "runAsUser": 65532,
-            "fsGroup": 65532, "supplementalGroups": [993], "seccompProfile": {"type": "RuntimeDefault"}},
+    spec = {"terminationGracePeriodSeconds": grace_seconds, "initContainers": [gateway], "automountServiceAccountToken": False, "securityContext": {"runAsNonRoot": True, "runAsUser": SANDBOX_ID,
+            "runAsGroup": SANDBOX_ID, "fsGroup": SANDBOX_ID, "supplementalGroups": [993], "seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [listener], "volumes": [{"name":"state",**state}, {"name":"staging","emptyDir":{}},
             {"name": "gateway-tmp", "emptyDir": {"sizeLimit": "2Gi"}}, {"name": "listener-tmp", "emptyDir": {}},
             {"name": "identity", **identity}, {"name": "config", "configMap": {"name": NAME}}]}

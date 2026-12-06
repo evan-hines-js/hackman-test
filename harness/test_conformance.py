@@ -1,5 +1,18 @@
 import unittest
+from pathlib import Path
 from conformance import match
+
+
+class PlayletPoolTest(unittest.TestCase):
+    def test_vm_identity_matches_the_gateway_primary_identity(self):
+        from playlet_pool import gateway_config, pod_spec
+
+        directory = Path(__file__).resolve().parents[1] / "deploy/lab/openshell"
+        config = gateway_config(directory)["gateway.toml"].splitlines()
+        pod = pod_spec({"emptyDir": {}}, {"emptyDir": {}}, 30)["securityContext"]
+        self.assertIn(f"sandbox_uid = {pod['runAsUser']}", config)
+        self.assertIn(f"sandbox_gid = {pod['runAsGroup']}", config)
+        self.assertTrue(pod["runAsNonRoot"])
 
 
 class RestartObservationTest(unittest.TestCase):
