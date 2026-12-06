@@ -34,7 +34,7 @@ Every executable service task runs a pinned OCI image in OpenShell. Older client
 | `POST /api/code/{id}/tests` | Test the revision with `{"variables":{...}}`. The returned `id` identifies a normal Niro execution. |
 | `POST /api/code/{id}/publish` | Make that exact version available in the modeler. Repeating publication is safe. |
 
-For example, run the following against a local studio with a code profile configured. For the authenticated lab, set `STUDIO_URL=https://hacksman.demo.faultdomain.io` and use your operator credentials with curl.
+For example, run the following against a local studio with a code profile configured. For the authenticated lab, set `STUDIO_URL=https://hackman.demo.faultdomain.io` and use your operator credentials with curl.
 
 ```sh
 studio_url=${STUDIO_URL:-http://127.0.0.1:4178}

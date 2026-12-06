@@ -9,15 +9,17 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [hacksman.demo.faultdomain.io]
+    - hosts: [hackman.demo.faultdomain.io, hacksman.demo.faultdomain.io]
       secretName: hackman-public-tls
   rules:
-    - host: hacksman.demo.faultdomain.io
-      http:
+    - host: hackman.demo.faultdomain.io
+      http: &studio
         paths:
           - path: /
             pathType: Prefix
             backend: {service: {name: hackman, port: {number: 8080}}}
+    - host: hacksman.demo.faultdomain.io
+      http: *studio
 ---
 apiVersion: v1
 kind: Service

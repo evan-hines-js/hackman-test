@@ -1,6 +1,6 @@
 # Hackman lab
 
-The public HTTPS host is `hacksman.demo.faultdomain.io`. The UI, Niro engine and Playlet adapter run in the studio process. Its gateway sidecar provisions KVM guests. A separate model service accepts inference requests from that pod. A CronJob submits the latest published Month's End model for the current and previous payroll months daily through the same HTTPS runs API as the UI.
+The public HTTPS host is `hackman.demo.faultdomain.io`. The UI, Niro engine and Playlet adapter run in the studio process. Its gateway sidecar provisions KVM guests. A separate model service accepts inference requests from that pod. A CronJob submits the latest published Month's End model for the current and previous payroll months daily through the same HTTPS runs API as the UI.
 
 Select the lab with `export KUBECONFIG="$HOME/.config/pledge/lab/pledge-kubeconfig.yaml"`. Apply the manifests with `kubectl apply -k deploy/lab` after provisioning the `playlet-lab` namespace and the following Secrets there.
 
