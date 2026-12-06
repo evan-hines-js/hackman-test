@@ -2,6 +2,8 @@
 mod action_lookup_test;
 mod assignment;
 mod client;
+#[cfg(test)]
+mod lease_test;
 mod progress;
 mod sandbox;
 mod search_result;
@@ -12,6 +14,12 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use std::{env, time::Duration};
 
+fn http_status(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::status)
+}
+
 fn transient(e: &anyhow::Error) -> bool {
     e.downcast_ref::<reqwest::Error>().is_some_and(|r| {
         r.status()
@@ -19,7 +27,28 @@ fn transient(e: &anyhow::Error) -> bool {
     })
 }
 
-async fn monitor(listener: &mut Listener, job: &Value) -> Result<()> {
+enum Stop {
+    Cancelled,
+    LeaseLost,
+}
+
+async fn renew(listener: &mut Listener, job: &Value) -> Result<bool> {
+    let path = format!("jobrequests/{}", job["requestId"]);
+    match listener.call(Method::PATCH, &path).await {
+        Ok(_) => Ok(true),
+        Err(e)
+            if matches!(
+                http_status(&e),
+                Some(reqwest::StatusCode::CONFLICT | reqwest::StatusCode::NOT_FOUND)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn monitor(listener: &mut Listener, job: &Value) -> Result<Stop> {
     loop {
         let stop = match listener.call(Method::GET, "messages?status=Busy").await {
             Ok(response) => response,
@@ -42,14 +71,12 @@ async fn monitor(listener: &mut Listener, job: &Value) -> Result<()> {
             listener
                 .call(Method::DELETE, &format!("messages/{id}"))
                 .await?;
-            return Ok(());
+            return Ok(Stop::Cancelled);
         }
-        if let Err(e) = listener
-            .call(Method::PATCH, &format!("jobrequests/{}", job["requestId"]))
-            .await
-            && !transient(&e)
-        {
-            return Err(e);
+        match renew(listener, job).await {
+            Ok(false) => return Ok(Stop::LeaseLost),
+            Err(e) if !transient(&e) => return Err(e),
+            _ => {}
         }
     }
 }
@@ -230,8 +257,12 @@ async fn work(listener: &mut Listener, msg: Value) -> Result<()> {
     let outcome = {
         let supervised = async {
             tokio::select! {
-                result=execution=>result,
-                stop=monitor(listener,&job)=>{stop?;Ok(json!({"result":"Canceled"}))}
+                result = execution => Some(result),
+                stop = monitor(listener, &job) => match stop {
+                    Ok(Stop::Cancelled) => Some(Ok(json!({"result":"Canceled"}))),
+                    Ok(Stop::LeaseLost) => None,
+                    Err(e) => Some(Err(e)),
+                }
             }
         };
         tokio::pin!(supervised);
@@ -239,6 +270,10 @@ async fn work(listener: &mut Listener, msg: Value) -> Result<()> {
             result = &mut supervised => result,
             () = progress.follow() => supervised.await,
         }
+    };
+    // Once the broker has revoked the lease, this assignment cannot publish a result.
+    let Some(outcome) = outcome else {
+        return Ok(());
     };
     let result = match outcome {
         Ok(result) => result,
@@ -261,6 +296,14 @@ async fn work(listener: &mut Listener, msg: Value) -> Result<()> {
         };
         match delivery.await {
             Ok(()) => return Ok(()),
+            Err(e) if http_status(&e) == Some(reqwest::StatusCode::UNAUTHORIZED) => {
+                // Completion can race a lease revocation. Confirm with the independent
+                // listener credential before treating a rejected job token as stale.
+                if !renew(listener, &job).await? {
+                    return Ok(());
+                }
+                return Err(e);
+            }
             Err(e) if attempt == 12 || !transient(&e) => return Err(e),
             Err(_) => tokio::time::sleep(Duration::from_secs(attempt.min(5))).await,
         }
@@ -305,21 +348,13 @@ async fn main() -> Result<()> {
             Ok(Some(msg)) => match work(&mut listener, msg).await {
                 // Completion or renewal can race cancellation or reassignment. The broker
                 // fenced this job, so the listener can safely accept the next assignment.
-                Err(e)
-                    if e.downcast_ref::<reqwest::Error>()
-                        .and_then(reqwest::Error::status)
-                        == Some(reqwest::StatusCode::CONFLICT) =>
-                {
+                Err(e) if http_status(&e) == Some(reqwest::StatusCode::CONFLICT) => {
                     eprintln!("job lease closed by broker")
                 }
                 result => result?,
             },
             Ok(None) => {}
-            Err(e)
-                if e.downcast_ref::<reqwest::Error>()
-                    .and_then(reqwest::Error::status)
-                    == Some(reqwest::StatusCode::FORBIDDEN) =>
-            {
+            Err(e) if http_status(&e) == Some(reqwest::StatusCode::FORBIDDEN) => {
                 eprintln!("Broker denied sandbox admission; waiting for policy update");
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
