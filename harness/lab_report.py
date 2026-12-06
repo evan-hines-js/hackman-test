@@ -1,29 +1,42 @@
 """Publish only the curated fixture results to the public conformance page."""
 import json
+import os
+from pathlib import Path
 import re
 from urllib.error import HTTPError
 import time
 from lab_run import ROOT, NAMESPACE, kubectl
 
 
+def write_report(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
 class Report:
     def __init__(self, names, backend="stock", batch=None):
         self.backend = backend
         self.batch = batch
-        self.map_name = "conformance-state" if backend == "stock" else "conformance-libkrun"
+        self.ready = 0
+        self.map_name = "conformance-state" if backend == "stock" else "conformance-playlet"
         self.specs=json.loads((ROOT/"harness/expected.json").read_text())
         self.cases={name:{"name":name,"state":"Queued"} for name in names}
 
     def publish(self):
-        status={"backend":self.backend,"runner":"2.335.0" if self.backend == "stock" else "libkrun","updated":int(time.time()),"cases":list(self.cases.values())}
+        status={"backend":self.backend,"runner":"2.335.0" if self.backend == "stock" else "playlet","updated":int(time.time()),"cases":list(self.cases.values())}
+        status["ready"] = self.ready
+        if directory := os.getenv("BROKKR_REPORT_DIR"):
+            write_report(Path(directory) / (self.backend + ".json"), status)
+            return
         obj={"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":self.map_name,"namespace":NAMESPACE},
              "data":{"status.json":json.dumps(status)}}
         kubectl("apply","-f","-",input=json.dumps(obj),stdout=-3)
         kubectl("annotate","pods","-l","app=conformance-report","--overwrite",
                 "brokkr.io/result-update="+str(time.time_ns()),stdout=-3)
 
-    def begin(self,name):
-        self.cases[name]={"name":name,"state":"Running","started":time.time(),"batch":self.batch}
+    def begin(self, name, phase):
+        self.cases[name]={"name":name,"state":"Running","phase":phase,"started":time.time(),"batch":self.batch}
         self.publish()
 
     def observe(self,name,run):
@@ -34,10 +47,10 @@ class Report:
         expected={j["name"]:j for j in self.specs[name].get("expect",{}).get("jobs",[])}
         for j in run["jobs"]:
             wanted=expected.get(j["name"],{})
-            requirements={s["name"]:s for s in wanted.get("steps",[])}
+            requirements=wanted.get("steps",[])
             steps=[]
-            for step in j["steps"]:
-                req=requirements.get(step["name"],{})
+            for index,step in enumerate(j["steps"]):
+                req=requirements[index] if index < len(requirements) else {}
                 text=step.get("log") or ""
                 item={"name":step["name"],"status":step["conclusion"] or step["status"] or "pending"}
                 if req.get("conclusion"): item["expected"]=req["conclusion"]

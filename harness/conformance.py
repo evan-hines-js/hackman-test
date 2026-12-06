@@ -1,7 +1,7 @@
 """Run Hackman's original fixture assertions on suite-scoped stock runners."""
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from threading import Barrier, Lock
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -18,7 +19,7 @@ from urllib import error, parse, request
 from uuid import uuid4
 
 
-FIXTURES = Path(__file__).resolve().parents[1] / "conformance"
+FIXTURES = Path(__file__).absolute().parents[1] / "conformance"
 IMAGE = os.getenv("BROKKR_RUNNER_IMAGE", "brokkr-stock-runner:2.335.0")
 
 
@@ -30,6 +31,9 @@ def equal(actual, expected, field):
 def match(actual, expected):
     for key, value in expected.get("run", {}).items():
         equal(actual.get(key), value, "run." + key)
+    for marker in expected.get("logs_contain", []):
+        if not any(marker in (step.get("log") or "") for job in actual["jobs"] for step in [*job["steps"], *job.get("runner_steps", [])]):
+            raise AssertionError(f"no step logged {marker!r}")
     if "jobs" not in expected:
         return
     jobs = actual["jobs"]
@@ -119,8 +123,8 @@ class Tenant:
 
     @contextmanager
     def runner(self, *, bad_token=False, dind=False, name=None):
-        if self.pool and self.pool.startswith("libkrun-"):
-            from krun_runner import runner
+        if self.pool and self.pool.startswith("playlet-"):
+            from playlet_runner import runner
             with runner(self, bad_token) as process:
                 yield process
             return
@@ -151,9 +155,16 @@ class Tenant:
         while time.monotonic() < deadline:
             try:
                 last = self.call(run)
-            except error.URLError as exc:
-                if not reconnect or (isinstance(exc, error.HTTPError) and exc.code != 503):
+            except (error.URLError, socket.timeout, ConnectionError) as exc:
+                if isinstance(exc, error.HTTPError):
+                    if exc.code not in (502, 503, 504):
+                        raise
+                elif not reconnect:
                     raise
+                # Poll the same run through transient broker unavailability. A
+                # persistent outage still fails at the original overall deadline.
+                time.sleep(0.5)
+                continue
             if self.observe:
                 self.observe(last)
             if last and last["status"] == state:
@@ -225,7 +236,14 @@ def check_case(tenant, name, spec):
         seed(tenant, event, spec, cleanup)
         if "kill_runner_after" in spec:
             container = cleanup.enter_context(tenant.runner())
+        if spec.get("supersede_running"):
+            event.update(ref="refs/heads/qualification-" + uuid4().hex, sha="1" * 40)
         run = tenant.submit(name, event)
+        if spec.get("supersede_running"):
+            tenant.wait(run, "running")
+            replacement = tenant.submit(name, dict(event, sha="2" * 40))
+            equal(tenant.wait(run)["conclusion"], "cancelled", "superseded run")
+            run = replacement
         if "cancel_after" in spec or "kill_runner_after" in spec or restart:
             tenant.wait(run, "running")
             if restart:
@@ -275,7 +293,7 @@ def pool_kind(spec):
 def wait_ready(container):
     if isinstance(container, subprocess.Popen):
         if not select.select([container.stdout], [], [], 120)[0] or container.stdout.readline().strip() != "Listening for Jobs":
-            raise RuntimeError("libkrun runner did not enroll")
+            raise RuntimeError("playlet runner did not enroll")
         return
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
@@ -299,8 +317,8 @@ def wait_ready(container):
     raise TimeoutError(f"{container} did not start listening")
 
 
-def run_suite(selected, specs, report, backend="stock", *, gates=None, restart_gate=None):
-    suite = ("libkrun-" if backend == "libkrun" else "suite-") + uuid4().hex
+def run_suite(selected, specs, report, backend="stock", *, start_gate=None, restart_gate=None):
+    suite = ("playlet-" if backend == "playlet" else "suite-") + uuid4().hex
     token = os.environ["BROKKR_ADMIN_TOKEN"]
     lock = Lock()
 
@@ -308,14 +326,13 @@ def run_suite(selected, specs, report, backend="stock", *, gates=None, restart_g
         with lock:
             method(*args)
 
-    def case(name):
+    def case(name, *, phase):
         spec = specs[name]
         tenant = Tenant("octo", token, pool=suite + "-" + pool_kind(spec))
-        if gates:
-            gates[name].wait()
+        if restart_gate:
             tenant.restart_together = restart_gate.wait
         if report:
-            publish(report.begin, name)
+            publish(report.begin, name, phase)
             tenant.observe = partial(publish, report.observe, name)
         try:
             check_case(tenant, name, spec)
@@ -330,25 +347,37 @@ def run_suite(selected, specs, report, backend="stock", *, gates=None, restart_g
         return 0
 
     with ExitStack() as cleanup:
-        workers = []
-        for kind, maximum in [("general", 2), ("docker", 1)]:
+        ready = 0
+        for kind, maximum in [("general", int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))), ("docker", 1)]:
             eligible = sum(pool_kind(specs[n]) == kind and not specs[n].get("expect_unauthorized_wire")
                            for n in selected)
             tenant = Tenant("octo", token, pool=suite + "-" + kind)
             for _ in range(min(maximum, eligible)):
-                workers.append(cleanup.enter_context(tenant.runner(dind=kind == "docker")))
-        for worker in workers:
-            wait_ready(worker)
-        if workers:
-            print(f"{len(workers)} shared runners listening", flush=True)
+                worker = cleanup.enter_context(tenant.runner(dind=kind == "docker"))
+                wait_ready(worker)
+                ready += 1
+                if report and os.getenv("BROKKR_REPORT_DIR"):
+                    report.ready = ready
+                    report.publish()
+        if ready:
+            print(f"{ready} shared runners listening", flush=True)
+        if start_gate:
+            start_gate.wait()
 
-        # Settings are repository scoped. A broker restart also affects every case.
-        exclusive = [n for n in selected if any(k in specs[n] for k in
-                     ("secrets", "variables", "restart_scheduler_after"))]
-        independent = [n for n in selected if n not in exclusive]
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            failed = sum(executor.map(case, independent))
-        failed += sum(case(n) for n in exclusive)
+        # Run recovery and repository-wide mutations outside the throughput comparison.
+        serial = []
+        parallel = []
+        for name in selected:
+            spec = specs[name]
+            group = serial if spec.keys() & {"secrets", "variables", "kill_runner_after", "restart_scheduler_after"} else parallel
+            group.append(name)
+        with ThreadPoolExecutor(max_workers=1 + int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))) as executor:
+            failed = sum(executor.map(partial(case, phase="parallel"), parallel))
+        for name in serial:
+            if start_gate and "restart_scheduler_after" in specs[name]:
+                # Only arm the bounded restart rendezvous once both suites reach this fixture.
+                start_gate.wait()
+            failed += case(name, phase="sequential")
     return failed
 
 
@@ -356,7 +385,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cases", nargs="*", help="case name or numeric prefix (default: all)")
     parser.add_argument("--list", action="store_true", help="validate the corpus and list matching cases")
-    parser.add_argument("--backend", choices=["stock", "libkrun", "both"], default="both" if os.getenv("BROKKR_KUBERNETES") == "1" else "stock")
+    parser.add_argument("--backend", choices=["stock", "playlet", "both"], default="both" if os.getenv("BROKKR_KUBERNETES") == "1" else "stock")
     args = parser.parse_args()
     specs = json.loads(Path(__file__).with_name("expected.json").read_text())
     equal(sorted(specs), sorted(p.stem for p in FIXTURES.glob("*.yaml")), "fixture inventory")
@@ -370,8 +399,8 @@ def main():
         print("\n".join(selected))
         return 0
     failures = 0
-    batch = uuid4().hex
-    backends = ["stock", "libkrun"] if args.backend == "both" else [args.backend]
+    batch = os.getenv("BROKKR_BATCH") or uuid4().hex
+    backends = ["stock", "playlet"] if args.backend == "both" else [args.backend]
     reports = {}
     for backend in backends:
         report = None
@@ -389,9 +418,9 @@ def main():
             report.publish()
         reports[backend] = report
     with ExitStack() as cleanup, ThreadPoolExecutor(len(backends)) as executor:
-        gates, restart_gate = None, None
+        start_gate, restart_gate = None, None
         if len(backends) == 2:
-            gates = {name: Barrier(2, timeout=420) for name in selected}
+            start_gate = Barrier(2)
             def restart_pair():
                 if os.getenv("BROKKR_KUBERNETES") == "1":
                     from kube_runner import restart
@@ -407,8 +436,16 @@ def main():
                     event = dict(spec["event"], repo="octo/qualification-" + batch + "-" + name[:5])
                     seed(tenant, event, spec, cleanup)
                     specs[name] = {k:v for k,v in dict(spec,event=event).items() if k not in ("secrets","variables")}
-        runs = {k: executor.submit(run_suite, selected, specs, reports[k], k, gates=gates, restart_gate=restart_gate)
+        runs = {k: executor.submit(run_suite, selected, specs, reports[k], k, start_gate=start_gate, restart_gate=restart_gate)
                 for k in backends}
+        if start_gate:
+            completed, _ = wait(runs.values(), return_when=FIRST_EXCEPTION)
+            failed_pool = next((task for task in completed if task.exception() is not None), None)
+            if failed_pool is not None:
+                start_gate.abort()
+                restart_gate.abort()
+                # Report the initiating pool error before the peer's cancelled barrier.
+                failed_pool.result()
         for backend, task in runs.items():
             failed = task.result()
             failures += failed

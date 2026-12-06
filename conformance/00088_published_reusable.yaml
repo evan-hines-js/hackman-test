@@ -1,0 +1,17 @@
+name: Call a published reusable workflow
+on: push
+jobs:
+  call:
+    uses: octo/checkout-demo/.github/workflows/reusable.yml@main
+    with:
+      value: roundtrip
+  verify:
+    needs: call
+    runs-on: self-hosted
+    steps:
+      - name: Verify reusable workflow output
+        env:
+          RESULT: ${{ needs.call.outputs.result }}
+        run: |
+          test "$RESULT" = roundtrip
+          echo "Reusable workflow returned its input"

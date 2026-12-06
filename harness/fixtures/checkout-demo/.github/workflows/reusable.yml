@@ -1,0 +1,18 @@
+name: reusable
+on:
+  workflow_call:
+    inputs:
+      value: {type: string, required: true}
+    outputs:
+      result:
+        value: ${{ jobs.echo.outputs.result }}
+jobs:
+  echo:
+    runs-on: self-hosted
+    outputs:
+      result: ${{ steps.echo.outputs.value }}
+    steps:
+      - id: echo
+        env:
+          VALUE: ${{ inputs.value }}
+        run: echo "value=$VALUE" >> "$GITHUB_OUTPUT"

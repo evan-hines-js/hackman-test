@@ -5,13 +5,13 @@ import json
 import re
 from pathlib import Path
 
-from lab_run import NAMESPACE, ROOT, kubectl
+from lab_run import checkout_origin, NAMESPACE, ROOT, kubectl
 from local import STATE, initialize
 
 ORIGIN = "https://brokkr.demo.faultdomain.io"
 LAB_STATE = STATE / "cluster"
 MANIFESTS = ROOT / "deploy/lab"
-GENERAL_RUNNERS = 2
+GENERAL_RUNNERS = 9  # Each pool also has one Docker-capable runner.
 
 
 
@@ -33,13 +33,26 @@ def main():
     cfg=json.loads((LAB_STATE/"config.json").read_text())
     if not GENERAL_RUNNERS:
         cfg["organizations"]["octo"]["runner_pool_routes"] = {
-            "load-general": "load-docker", "libkrun-load-general": "libkrun-load-docker"
+            "load-general": "load-docker", "playlet-load-general": "playlet-load-docker"
         }
     cfg.update(public_url=ORIGIN,listen="0.0.0.0:8080")
     cfg["organizations"]["octo"]["repositories"]={"octo/checkout-demo":{"checkout_token":"public-conformance-fixture"}}
+    cfg["organizations"]["octo"]["gitea_actions"]={"octo/checkout-demo":checkout_origin()}
     password=(LAB_STATE/"postgres.env").read_text().strip().split("=",1)[1]
     tls=LAB_STATE/"tls"
     ensure_secret("brokkr-config",{"config.json":json.dumps(cfg).encode(),"ca.crt":(tls/"ca.crt").read_bytes(),"oidc.der":(LAB_STATE/"oidc.der").read_bytes()})
+    # Existing deployments keep their signing keys, grants and checkout credentials.
+    if args.image:
+        stored = json.loads(kubectl("get", "secret", "brokkr-config", "-o", "json", capture_output=True).stdout)
+        current = json.loads(base64.b64decode(stored["data"]["config.json"]))
+        mirrors = current["organizations"]["octo"].setdefault("gitea_actions", {})
+        repo = "octo/checkout-demo"
+        if repo not in mirrors:
+            mirrors[repo] = cfg["organizations"]["octo"]["gitea_actions"][repo]
+            patch = {"metadata": {"resourceVersion": stored["metadata"]["resourceVersion"]},
+                     "stringData": {"config.json": json.dumps(current)}}
+            kubectl("patch", "secret", "brokkr-config", "--type=merge", "--patch-file=/dev/stdin",
+                    input=json.dumps(patch), capture_output=True)
     ensure_secret("brokkr-storage",{"password":password.encode(),"url":f"postgres://postgres:{password}@postgres/brokkr".encode()})
     ensure_secret("redpanda-tls",{n:(tls/n).read_bytes() for n in ["ca.crt","server.crt","server.key"]})
     cm=kubectl("create","configmap","redpanda-config","--from-file="+str(ROOT/"harness/stack/redpanda.yaml"),

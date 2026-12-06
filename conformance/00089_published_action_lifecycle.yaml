@@ -1,0 +1,15 @@
+name: Published JavaScript action lifecycle
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - id: check
+        name: Run published action
+        uses: octo/checkout-demo/.github/actions/lifecycle@main
+      - name: Verify action output
+        env:
+          RESULT: ${{ steps.check.outputs.result }}
+        run: |
+          test "$RESULT" = pre-and-main
+          printf '%s' "$RESULT" > after-action

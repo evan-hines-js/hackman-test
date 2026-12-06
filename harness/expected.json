@@ -808,6 +808,46 @@
             }
         }
     },
+    "00047_published_javascript": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "GitHub Script read the event repository"
+                            ],
+                            "name": "Read repository with GitHub Script v7"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Consume the action output with GitHub Script v8"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Verified published JavaScript actions for "
+                            ],
+                            "name": "Check both action outputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
     "00050_oidc": {
         "event": {
             "actor": "brokkr",
@@ -1067,5 +1107,641 @@
                 "status": "completed"
             }
         }
+    },
+    "00071_action_relative_path": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create action in a subdirectory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Invoke with default input"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Invoke with previous output"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Workspace action outputs verified"
+                            ],
+                            "name": "Verify outputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00072_file_commands": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Export environment, multiline output and path"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "All three command files took effect"
+                            ],
+                            "name": "Verify command files in next step"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00073_outcome_conclusion": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Allowed failure"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "Failure only"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Outcome differs from conclusion"
+                            ],
+                            "name": "Check status contexts"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00074_local_nested_composite": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create two actions"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Call outer action"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Nested output verified"
+                            ],
+                            "name": "Verify nested output"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00075_step_isolation": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create workspace directory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Write in working directory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "File persisted and shell state reset"
+                            ],
+                            "name": "Read file in fresh shell"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00076_docker_registry_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Write from container"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Registry action wrote to the workspace"
+                            ],
+                            "name": "Verify mounted workspace"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true
+    },
+    "00077_cache_roundtrip": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Prepare cache"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Save unique cache"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Remove original copy"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Restore exact key"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Cache round trip verified"
+                            ],
+                            "name": "Verify restored bytes"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00078_javascript_lifecycle": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Action post hook verified saved state and ran after the last step"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00079_hash_files": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create file"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Hash and empty match verified"
+                            ],
+                            "name": "Verify hashes"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00080_job_condition": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "build"
+                },
+                {
+                    "conclusion": "skipped",
+                    "name": "deploy"
+                },
+                {
+                    "conclusion": "success",
+                    "name": "inspect",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Always job observed both conclusions"
+                            ],
+                            "name": "Check dependency results"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00081_matrix_include_exclude": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "a-one",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item a-one"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "b-one",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item b-one"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "b-two",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item b-two"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "c-extra",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item c-extra"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00082_job_container_services": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Job container reached its service"
+                            ],
+                            "name": "Verify container and service DNS"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true
+    },
+    "00083_workflow_dispatch_inputs": {
+        "event": {
+            "actor": "brokkr",
+            "inputs": {
+                "count": "7",
+                "enabled": "false"
+            },
+            "name": "workflow_dispatch",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Typed inputs and event strings verified"
+                            ],
+                            "name": "Check typed inputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00084_reusable_workflow": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/checkout-demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Reusable workflow returned its input"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00085_step_timeout": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Timed step"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Timed step did not finish successfully"
+                            ],
+                            "name": "Verify step timed out"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00086_concurrency": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Revision 2222222222222222222222222222222222222222 finished"
+                            ],
+                            "name": "Hold first run"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "supersede_running": true
+    },
+    "00087_missing_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Missing action"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "Must be skipped"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Missing local action failed its step"
+                            ],
+                            "name": "Inspect action failure"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00088_published_reusable": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Reusable workflow returned its input"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00089_published_action_lifecycle": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Published action completed pre, main and post in order"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
     }
 }

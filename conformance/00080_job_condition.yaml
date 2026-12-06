@@ -1,0 +1,27 @@
+name: Job condition and dependent failure
+on: push
+jobs:
+  build:
+    runs-on: self-hosted
+    steps:
+      - name: Fail
+        run: exit 11
+  deploy:
+    runs-on: self-hosted
+    needs: build
+    steps:
+      - name: Must skip
+        run: exit 17
+  inspect:
+    runs-on: self-hosted
+    needs: [build, deploy]
+    if: always()
+    steps:
+      - name: Check dependency results
+        env:
+          BUILD: ${{ needs.build.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          test "$BUILD" = failure
+          test "$DEPLOY" = skipped
+          echo "Always job observed both conclusions"

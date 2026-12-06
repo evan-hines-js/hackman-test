@@ -1,0 +1,22 @@
+name: Outcomes, conclusions and status functions
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Allowed failure
+        id: allowed
+        run: exit 19
+        continue-on-error: true
+      - name: Failure only
+        if: failure()
+        run: exit 21
+      - name: Check status contexts
+        if: success() && !cancelled()
+        env:
+          OUTCOME: ${{ steps.allowed.outcome }}
+          CONCLUSION: ${{ steps.allowed.conclusion }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$CONCLUSION" = success
+          echo "Outcome differs from conclusion"

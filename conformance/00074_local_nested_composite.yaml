@@ -1,0 +1,46 @@
+name: Composite calling another action
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Create two actions
+        run: |
+          mkdir -p outer inner
+          cat > inner/action.yml <<'ACTION'
+          name: inner
+          description: Produce one output
+          outputs:
+            value:
+              description: Inner value
+              value: DOLLAR{{ steps.produce.outputs.value }}
+          runs:
+            using: composite
+            steps:
+              - id: produce
+                shell: bash
+                run: echo "value=inside" >> "$GITHUB_OUTPUT"
+          ACTION
+          cat > outer/action.yml <<'ACTION'
+          name: outer
+          description: Forward the inner output
+          outputs:
+            value:
+              description: Value returned by the nested action
+              value: DOLLAR{{ steps.inner.outputs.value }}
+          runs:
+            using: composite
+            steps:
+              - id: inner
+                uses: ./inner
+          ACTION
+          sed -i 's/DOLLAR/$/g' inner/action.yml outer/action.yml
+      - name: Call outer action
+        id: outer
+        uses: ./outer
+      - name: Verify nested output
+        env:
+          RESULT: ${{ steps.outer.outputs.value }}
+        run: |
+          test "$RESULT" = inside
+          echo "Nested output verified"

@@ -2,7 +2,43 @@ import unittest
 from conformance import match
 
 
+class RestartObservationTest(unittest.TestCase):
+    def test_only_restart_observation_retries_transient_reads(self):
+        import socket
+        from urllib.error import HTTPError
+        from unittest.mock import Mock, patch
+        from conformance import Tenant
+
+        tenant = object.__new__(Tenant)
+        tenant.observe = None
+        done = {"status": "completed", "conclusion": "success"}
+        tenant.call = Mock(side_effect=[socket.timeout(), ConnectionResetError(),
+                                        HTTPError("/run", 502, "upstream unavailable", {}, None), done])
+        with patch("conformance.time.sleep"):
+            self.assertEqual(tenant.wait("/run", reconnect=True), done)
+        tenant.call = Mock(side_effect=socket.timeout())
+        with self.assertRaises(socket.timeout):
+            tenant.wait("/run")
+        tenant.call = Mock(side_effect=HTTPError("/run", 401, "unauthorized", {}, None))
+        with self.assertRaises(HTTPError):
+            tenant.wait("/run", reconnect=True)
+
+
 class MatcherTest(unittest.TestCase):
+    def test_cleanup_marker_requires_execution_and_success(self):
+        spec = {"run": {"conclusion": "success"}, "logs_contain": ["cleanup finished"]}
+        run = {"conclusion": "success", "jobs": [{"steps": [
+            {"log": None}, {"log": "cleanup finished"}
+        ]}]}
+        match(run, spec)
+        run["conclusion"] = "failure"
+        with self.assertRaises(AssertionError):
+            match(run, spec)
+        run["conclusion"] = "success"
+        run["jobs"][0]["steps"].pop()
+        with self.assertRaises(AssertionError):
+            match(run, spec)
+
     def test_duplicate_step_names_match_positional_logs_and_regex(self):
         steps = [{"name": "build", "log": "v=12", "conclusion": "success"},
                  {"name": "build", "log": "done", "conclusion": "success"}]
@@ -21,6 +57,24 @@ class MatcherTest(unittest.TestCase):
 
 
 class SuitePoolTest(unittest.TestCase):
+    def test_report_follows_scheduler_phases_for_all_exclusive_fixtures(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        import conformance
+
+        specs = {"restart": {"restart_scheduler_after": 2}, "ordinary": {},
+                 "loss": {"kill_runner_after": 1}, "secret": {"secrets": {}},
+                 "vars": {"variables": {}}}
+        report = Mock()
+        with patch.dict(conformance.os.environ, BROKKR_URL="http://localhost", BROKKR_ADMIN_TOKEN="test"), \
+             patch.object(conformance.Tenant, "runner", return_value=nullcontext(None)), \
+             patch.object(conformance, "wait_ready"), patch.object(conformance, "check_case"), patch("builtins.print"):
+            self.assertEqual(conformance.run_suite(list(specs), specs, report), 0)
+        self.assertEqual([c.args for c in report.begin.call_args_list], [
+            ("ordinary", "parallel"), ("restart", "sequential"), ("loss", "sequential"),
+            ("secret", "sequential"), ("vars", "sequential"),
+        ])
+
     def test_shared_runners_span_cases_and_are_released_after_failure(self):
         from contextlib import contextmanager
         from unittest.mock import patch

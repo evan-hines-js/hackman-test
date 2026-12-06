@@ -8,7 +8,7 @@ from urllib import error
 from conformance import api
 from lab_deploy import ORIGIN, ensure_secret
 from lab_keycloak import stored
-from lab_run import KUBE, kubectl
+from lab_run import checkout_origin, KUBE, kubectl
 
 REPO = "brokkr-review-demo"
 BOT = "brokkr-reviewer"
@@ -63,7 +63,7 @@ def main():
             rows=api(prefix+"/connections",auth=admin)["connections"]
             if not any(row["repository"]=="octo/"+REPO for row in rows):
                 token=api(forge+"/users/"+BOT+"/tokens","POST",{"name":"brokkr-"+secrets.token_hex(4),"scopes":["write:repository"]},bot)["sha1"]
-                api(prefix+"/repositories","POST",{"origin":"http://checkout-git:3000","repository":"octo/"+REPO,"api_token":token,"webhook_secret":secrets.token_urlsafe(40)},admin)
+                api(prefix+"/repositories","POST",{"origin":checkout_origin(),"repository":"octo/"+REPO,"api_token":token,"webhook_secret":secrets.token_urlsafe(40)},admin)
             print("Gitea review fixture ready.")
         finally:
             tunnel.terminate()

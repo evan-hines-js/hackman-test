@@ -15,13 +15,29 @@ from threading import Thread
 from conformance import Tenant
 from watch_run import watch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 LAB = ROOT.parent / "pledge-lab"
 NAMESPACE = "brokkr-lab"
 REGISTRY = "10.0.0.206:5443"
 CONFIG = "/etc/brokkr/config.json"
 KUBE = ["kubectl", "--kubeconfig", str(Path.home() / ".config/pledge/lab/pledge-kubeconfig.yaml"),
         "--context", "pledge", "--namespace", NAMESPACE]
+
+
+if os.environ.get("KUBERNETES_SERVICE_HOST"):
+    KUBE = ["kubectl", "--namespace", NAMESPACE]
+
+
+def checkout_origin():
+    # VM guests resolve the cluster DNS name without a pod's namespace search suffix.
+    return f"http://checkout-git.{NAMESPACE}.svc.cluster.local:3000"
+
+
+def runner_metadata(name, labels):
+    meta = {"name": name, "namespace": NAMESPACE, "labels": labels}
+    if uid := os.environ.get("QUALIFICATION_POD_UID"):
+        meta["ownerReferences"] = [{"apiVersion": "v1", "kind": "Pod", "name": os.environ["QUALIFICATION_POD"], "uid": uid}]
+    return meta
 
 
 def kubectl(*args, **kwargs):
@@ -113,7 +129,7 @@ def main():
     kubectl("--request-timeout=5s", "get", "--raw=/readyz")
     name = "brokkr-" + secrets.token_hex(6)
     server = build_image("server", ROOT, ROOT / "harness/stack/Dockerfile",
-                         ["--build-context", "pledge=" + str(ROOT.parent / "pledge")])
+                         ["--build-context", "pledge=" + str(ROOT.parent / "pledge"), "--build-context", "playlet=" + str(ROOT.parent / "playlet")])
     upstream = ROOT.parent / "brokkr/brokkr/harness"
     with tempfile.TemporaryDirectory() as tmp:
         for file in ["Dockerfile", "entrypoint.sh"]:

@@ -1,0 +1,19 @@
+name: Step timeout
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Timed step
+        id: slow
+        timeout-minutes: 1
+        run: sleep 85
+        continue-on-error: true
+      - name: Verify step timed out
+        if: always()
+        env:
+          OUTCOME: ${{ steps.slow.outcome }}
+        run: |
+          test "$OUTCOME" = failure || test "$OUTCOME" = cancelled
+          echo "Timed step did not finish successfully"

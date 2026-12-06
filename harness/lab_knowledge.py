@@ -9,7 +9,7 @@ from conformance import api
 from lab_deploy import ORIGIN
 from lab_keycloak import stored
 from lab_review_demo import BOT, optional
-from lab_run import KUBE
+from lab_run import checkout_origin, KUBE
 
 REPO = "northline-knowledge"
 FILES = Path(__file__).resolve().parents[1] / "deploy/lab/knowledge"
@@ -46,7 +46,7 @@ def install(forge):
         token = api(forge + "/users/" + BOT + "/tokens", "POST", {
             "name": "hackman-knowledge-" + secrets.token_hex(4), "scopes": ["read:repository"]}, account)
         connection = api(prefix + "/repositories", "POST", {"repository": full,
-                         "origin": "http://checkout-git:3000", "api_token": token["sha1"],
+                         "origin": checkout_origin(), "api_token": token["sha1"],
                          "webhook_secret": secrets.token_urlsafe(40)}, admin)["id"]
     state = api(prefix + "/knowledge", auth=admin)
     revision = {"connection": connection, "commit": commit}

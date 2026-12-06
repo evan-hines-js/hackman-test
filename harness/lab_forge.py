@@ -1,4 +1,5 @@
 """Seed the checkout, composite and Docker action fixtures on the private lab forge."""
+import argparse
 import base64
 import json
 import secrets
@@ -7,7 +8,7 @@ from urllib import error
 
 from conformance import api
 from lab_deploy import LAB_STATE, MANIFESTS, ensure_secret
-from lab_run import KUBE, kubectl
+from lab_run import checkout_origin, KUBE, ROOT, kubectl
 
 FILES={
     ".github/workflows/workspace-check.yml":"""name: Workspace check
@@ -41,10 +42,20 @@ runs:
 ENTRYPOINT ["sh", "-c", "echo \\"docker-action hello ${INPUT_WHO}\\"; echo \\"workspace: $(cat /github/workspace/README.md)\\""]
 ''',
 }
+fixture_root = ROOT / "harness/fixtures/checkout-demo"
+FILES.update({path.relative_to(fixture_root).as_posix(): path.read_text()
+              for path in fixture_root.rglob("*") if path.is_file()})
 
 
 def main():
-    kubectl("apply","-f",str(MANIFESTS/"forge.yaml"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--internal-only", action="store_true")
+    if parser.parse_args().internal_only:
+        for doc in (MANIFESTS/"forge.yaml").read_text().split("\n---\n"):
+            if doc.splitlines()[1] in {"kind: PersistentVolumeClaim", "kind: Service", "kind: Deployment", "kind: NetworkPolicy"}:
+                kubectl("apply", "-f", "-", input=doc.replace("https://gitea.demo.faultdomain.io/", checkout_origin() + "/"))
+    else:
+        kubectl("apply","-f",str(MANIFESTS/"forge.yaml"))
     kubectl("rollout","status","deploy/checkout-git","--timeout=180s")
     ensure_secret("checkout-fixture-owner",{"password":secrets.token_hex(32).encode()})
     pwd=base64.b64decode(kubectl("get","secret","checkout-fixture-owner","-o","jsonpath={.data.password}",capture_output=True).stdout).decode()
@@ -81,7 +92,7 @@ def main():
             workspace["checkout_token"]=token
             change={"data":{"config.json":base64.b64encode(json.dumps(cfg).encode()).decode()}}
             kubectl("patch","secret","brokkr-config","--type=merge","--patch-file=/dev/stdin",input=json.dumps(change),capture_output=True)
-        (LAB_STATE/"git.json").write_text(json.dumps({"BROKKR_TEST_GIT_ORIGIN":"http://checkout-git:3000","BROKKR_TEST_GIT_SHA":sha}))
+        (LAB_STATE/"git.json").write_text(json.dumps({"BROKKR_TEST_GIT_ORIGIN":checkout_origin(),"BROKKR_TEST_GIT_SHA":sha}))
     finally:
         tunnel.terminate()
         tunnel.wait(timeout=10)

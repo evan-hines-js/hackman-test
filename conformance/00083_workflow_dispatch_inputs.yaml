@@ -1,0 +1,26 @@
+name: Typed dispatch inputs
+on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        description: Enable check
+        type: boolean
+        required: true
+      count:
+        description: Number to check
+        type: number
+        required: true
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Check typed inputs
+        env:
+          BOOLEAN_JSON: ${{ toJSON(inputs.enabled) }}
+          NUMBER_JSON: ${{ toJSON(inputs.count) }}
+          EVENT_BOOL: ${{ github.event.inputs.enabled }}
+        run: |
+          test "$BOOLEAN_JSON" = false
+          test "$NUMBER_JSON" = 7
+          test "$EVENT_BOOL" = false
+          echo "Typed inputs and event strings verified"

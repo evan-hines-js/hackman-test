@@ -1,0 +1,24 @@
+name: Environment files
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Export environment, multiline output and path
+        id: producer
+        run: |
+          echo 'NEXT_VALUE=only-next-step' >> "$GITHUB_ENV"
+          test -z "${NEXT_VALUE:-}"
+          printf 'payload<<BOUNDARY\nline one\nline=two\nBOUNDARY\n' >> "$GITHUB_OUTPUT"
+          mkdir -p "$GITHUB_WORKSPACE/tools"
+          printf '#!/bin/sh\necho path-works\n' > "$GITHUB_WORKSPACE/tools/probe-path"
+          chmod +x "$GITHUB_WORKSPACE/tools/probe-path"
+          echo "$GITHUB_WORKSPACE/tools" >> "$GITHUB_PATH"
+      - name: Verify command files in next step
+        env:
+          MULTILINE: ${{ steps.producer.outputs.payload }}
+        run: |
+          test "$NEXT_VALUE" = only-next-step
+          test "$MULTILINE" = "$(printf 'line one\nline=two')"
+          test "$(probe-path)" = path-works
+          echo "All three command files took effect"

@@ -1,0 +1,18 @@
+name: Missing local action
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Missing action
+        id: missing
+        uses: ./does-not-exist
+      - name: Must be skipped
+        run: exit 17
+      - name: Inspect action failure
+        if: failure()
+        env:
+          RESULT: ${{ steps.missing.outcome }}
+        run: |
+          test "$RESULT" = failure
+          echo "Missing local action failed its step"

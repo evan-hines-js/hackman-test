@@ -1,0 +1,9 @@
+name: Check JavaScript action lifecycle
+description: Verify state transfer across pre, main and post executions
+runs:
+  using: node20
+  pre: pre.cjs
+  pre-if: always()
+  main: main.cjs
+  post: post.cjs
+  post-if: success()

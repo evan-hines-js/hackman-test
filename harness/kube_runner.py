@@ -4,7 +4,7 @@ import json
 import time
 from uuid import uuid4
 
-from lab_run import NAMESPACE, kubectl
+from lab_run import kubectl, runner_metadata
 
 IMAGE="ghcr.io/actions/actions-runner:2.335.0@sha256:3f06bf70688f9d314884d5bde3e7403eaea257d9a5120a635f4b7788d3411bf2"
 
@@ -13,7 +13,7 @@ IMAGE="ghcr.io/actions/actions-runner:2.335.0@sha256:3f06bf70688f9d314884d5bde3e
 def runner(tenant, *, bad_token=False, dind=False):
     name="runner-"+uuid4().hex[:12]
     reg="invalid-brokkr-test-token" if bad_token else tenant.registration()
-    meta={"name":name,"namespace":NAMESPACE,"labels":{"app":"conformance-runner","brokkr.io/session":name}}
+    meta=runner_metadata(name, {"app":"conformance-runner","brokkr.io/session":name})
     secret={"apiVersion":"v1","kind":"Secret","metadata":meta,"stringData":{"registration":reg}}
     script='''set -eu
 cd /home/runner
@@ -44,7 +44,7 @@ exec ./run.sh'''
 
 def enable_docker(spec, worker):
     mounts=[{"name":"work","mountPath":"/home/runner/_work"},{"name":"docker-socket","mountPath":"/runner-docker"}]
-    spec["securityContext"]={"fsGroup":1001}
+    spec.setdefault("securityContext", {})["fsGroup"] = 1001
     spec.setdefault("volumes", []).extend({"name":n,"emptyDir":{}} for n in ("work","docker-socket"))
     worker.setdefault("volumeMounts", []).extend(mounts)
     worker["env"].append({"name":"DOCKER_HOST","value":"unix:///runner-docker/docker.sock"})

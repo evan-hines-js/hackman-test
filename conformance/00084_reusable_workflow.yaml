@@ -1,0 +1,17 @@
+name: Call a reusable workflow
+on: push
+jobs:
+  call:
+    uses: ./.github/workflows/reusable.yml
+    with:
+      value: roundtrip
+  verify:
+    needs: call
+    runs-on: self-hosted
+    steps:
+      - name: Verify reusable workflow output
+        env:
+          RESULT: ${{ needs.call.outputs.result }}
+        run: |
+          test "$RESULT" = roundtrip
+          echo "Reusable workflow returned its input"

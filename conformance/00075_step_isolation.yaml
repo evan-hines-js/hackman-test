@@ -1,0 +1,20 @@
+name: Shell processes and working directories
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Create workspace directory
+        run: mkdir -p nested
+      - name: Write in working directory
+        working-directory: nested
+        shell: bash
+        run: |
+          export STEP_LOCAL=one
+          printf '%s' "$STEP_LOCAL" > marker
+      - name: Read file in fresh shell
+        shell: sh
+        run: |
+          test -z "${STEP_LOCAL:-}"
+          test "$(cat nested/marker)" = one
+          echo "File persisted and shell state reset"
