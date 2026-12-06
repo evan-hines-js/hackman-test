@@ -1,0 +1,16 @@
+name: provenance
+
+on: push
+
+jobs:
+  build:
+    runs-on: self-hosted
+    outputs:
+      subjects: ${{ steps.build.outputs.subjects }}
+    steps:
+      - name: Build
+        id: build
+        run: |
+          echo "artifact-contents" > artifact.txt
+          sha=$(sha256sum artifact.txt | cut -d' ' -f1)
+          echo "subjects=[{\"name\":\"artifact.txt\",\"sha256\":\"$sha\"}]" >> "$GITHUB_OUTPUT"

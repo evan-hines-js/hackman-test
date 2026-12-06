@@ -1,0 +1,11 @@
+name: timeout
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    timeout-minutes: 1
+    steps:
+      - name: Sleep
+        run: sleep 120

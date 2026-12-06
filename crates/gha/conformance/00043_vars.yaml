@@ -1,0 +1,10 @@
+name: vars
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Show
+        run: echo "region=${{ vars.REGION }}"
