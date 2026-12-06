@@ -20,6 +20,8 @@ pub struct Step {
     pub condition: Option<Value>,
     #[serde(default)]
     pub continue_on_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<std::num::NonZeroU32>,
     pub working_directory: Option<String>,
     pub shell: Option<String>,
 }

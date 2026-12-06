@@ -24,6 +24,8 @@ fn var(name: &str) -> VariableName {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default)]
+    pub demo_round: i64,
     pub id: Uuid,
     pub model_id: String,
     pub version: i64,
@@ -67,6 +69,18 @@ pub async fn deploy(
             ))
         }
     }
+}
+fn prompt_args(node: roxmltree::Node, prompt: &str) -> Result<Json> {
+    let mut args = json!({"prompt":prompt});
+    if let Some(fields) = node
+        .children()
+        .find(|n| n.attribute("textFormat") == Some("application/vnd.hackman.prompt-fields+json"))
+    {
+        let fields: Vec<String> = serde_json::from_str(fields.text().unwrap_or_default())
+            .context("Invalid prompt input fields")?;
+        args["fields"] = json!(fields);
+    }
+    Ok(args)
 }
 pub async fn start(
     engine: &dyn Engine,
@@ -133,7 +147,10 @@ pub async fn start(
                 let binding = playlet::Binding::new(&at)?;
                 let doc = node
                     .children()
-                    .find(|n| n.tag_name().name() == "documentation")
+                    .find(|n| {
+                        n.tag_name().name() == "documentation"
+                            && matches!(n.attribute("textFormat"), None | Some("text/plain"))
+                    })
                     .and_then(|n| n.text());
                 let inputs = if job == gha::process::JOB_TYPE || actions_doc.is_some() {
                     let plan: gha::workflow::JobSpec = serde_json::from_str(
@@ -142,7 +159,8 @@ pub async fn start(
                     .context("Invalid Actions job plan")?;
                     gha::runtime::job_input(&at, &plan, &source)?
                 } else {
-                    binding.input(&json!({"prompt":prompt_doc.or(doc).unwrap_or_default()}))
+                    let args = prompt_args(node, prompt_doc.or(doc).unwrap_or_default())?;
+                    binding.input(&args)
                 };
                 vars.merge(&inputs);
             }

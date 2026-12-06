@@ -27,6 +27,33 @@ pub struct Workload {
     pub adapter: Option<String>,
     pub workdir: String,
 }
+impl Workload {
+    pub fn registered_command(&self, handle: &str) -> Result<playlet::ImageCommand> {
+        let (program, args) = self
+            .command
+            .split_first()
+            .context("Missing image command")?;
+        let env = self
+            .env
+            .iter()
+            .map(|entry| {
+                let (key, value) = entry
+                    .split_once('=')
+                    .context("Expected KEY=value in OCI environment")?;
+                Ok((key.to_owned(), value.to_owned()))
+            })
+            .collect::<Result<_>>()?;
+        playlet::CommandSpec {
+            handle: handle.into(),
+            image: self.image.clone().try_into()?,
+            program: program.clone(),
+            args: args.to_vec(),
+            env,
+            workdir: self.workdir.clone(),
+        }
+        .try_into()
+    }
+}
 #[derive(Deserialize)]
 struct ManifestConfig {
     os: String,

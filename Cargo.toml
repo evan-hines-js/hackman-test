@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/playlet", "crates/hackman", "crates/gha"]
+members = ["crates/hackman", "crates/gha", "crates/playlet-niro"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +8,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+playlet = { package = "playlet-niro", path = "crates/playlet-niro", default-features = false }
 anyhow = "1"
 niro = { path = "../pledge/crates/niro" }
 serde = { version = "1", features = ["derive"] }

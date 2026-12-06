@@ -22,9 +22,11 @@ properties:
     <bpmn:startEvent id="start" name="09:00 Detroit check"/>
     <bpmn:serviceTask id="timesheets" name="Check Kimai timesheets" niro:jobType="timesheets-check"/>
     <bpmn:exclusiveGateway id="member_due" name="Member reminder due?" default="skip_members"/>
+    <bpmn:serviceTask id="draft_member" name="Draft member reminders" niro:jobType="agent-review"><bpmn:documentation textFormat="application/vnd.hackman.prompt">Write one short, polite sentence asking a teammate to record their outstanding time in Kimai. Return only the message. The sender appends the dates and link.</bpmn:documentation><bpmn:documentation textFormat="application/vnd.hackman.prompt-fields+json">[]</bpmn:documentation></bpmn:serviceTask>
     <bpmn:serviceTask id="remind" name="DM overdue members in Mattermost" niro:jobType="timesheets-remind"/>
     <bpmn:exclusiveGateway id="to_hr" name="Check HR schedule"/>
     <bpmn:exclusiveGateway id="hr_due" name="HR escalation due?" default="skip_hr"/>
+    <bpmn:serviceTask id="draft_hr" name="Draft HR notification" niro:jobType="agent-review"><bpmn:documentation textFormat="application/vnd.hackman.prompt">Write one short professional sentence asking HR to follow up on missing Kimai time entries before payroll closes. Return only the message. The sender appends the month and list.</bpmn:documentation><bpmn:documentation textFormat="application/vnd.hackman.prompt-fields+json">[]</bpmn:documentation></bpmn:serviceTask>
     <bpmn:serviceTask id="escalate" name="Notify HR in Mattermost" niro:jobType="timesheets-escalate"/>
     <bpmn:exclusiveGateway id="deadline" name="Month closed?" default="keep_open"/>
     <bpmn:serviceTask id="reconcile" name="Reconcile Kimai entries" niro:jobType="timesheets-reconcile"/>
@@ -34,15 +36,16 @@ properties:
     <bpmn:exclusiveGateway id="release_decision" name="Release approved?" default="declined"/>
     <bpmn:endEvent id="held" name="Payroll held"/>
     <bpmn:endEvent id="released" name="Accountant notified"/>
+    <bpmn:serviceTask id="draft_payroll" name="Draft accountant notification" niro:jobType="agent-review"><bpmn:documentation textFormat="application/vnd.hackman.prompt">Write one short professional sentence asking the payroll accountant to review the reconciled timesheets for payment following approval. Return only the message. The sender appends the approved payroll month.</bpmn:documentation><bpmn:documentation textFormat="application/vnd.hackman.prompt-fields+json">[]</bpmn:documentation></bpmn:serviceTask>
     <bpmn:serviceTask id="payroll" name="Notify accountant in Mattermost" niro:jobType="timesheets-payroll-alert"/>
     <bpmn:endEvent id="done" name="Check complete"/>
     <bpmn:sequenceFlow id="read" sourceRef="start" targetRef="timesheets"/>
     <bpmn:sequenceFlow id="check_members" sourceRef="timesheets" targetRef="member_due"/>
-    <bpmn:sequenceFlow id="send_members" sourceRef="member_due" targetRef="remind"><bpmn:conditionExpression>send_reminders = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="send_members" sourceRef="member_due" targetRef="draft_member"><bpmn:conditionExpression>send_reminders = true</bpmn:conditionExpression></bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="skip_members" sourceRef="member_due" targetRef="to_hr"/>
     <bpmn:sequenceFlow id="after_reminders" sourceRef="remind" targetRef="to_hr"/>
     <bpmn:sequenceFlow id="check_hr" sourceRef="to_hr" targetRef="hr_due"/>
-    <bpmn:sequenceFlow id="send_hr" sourceRef="hr_due" targetRef="escalate"><bpmn:conditionExpression>notify_hr = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="send_hr" sourceRef="hr_due" targetRef="draft_hr"><bpmn:conditionExpression>notify_hr = true</bpmn:conditionExpression></bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="skip_hr" sourceRef="hr_due" targetRef="deadline"/>
     <bpmn:sequenceFlow id="after_hr" sourceRef="escalate" targetRef="deadline"/>
     <bpmn:sequenceFlow id="keep_open" sourceRef="deadline" targetRef="done"/>
@@ -53,8 +56,11 @@ properties:
     <bpmn:sequenceFlow id="documented" sourceRef="exception_review" targetRef="held"/>
     <bpmn:sequenceFlow id="decided" sourceRef="release_review" targetRef="release_decision"/>
     <bpmn:sequenceFlow id="declined" sourceRef="release_decision" targetRef="held"/>
-    <bpmn:sequenceFlow id="approved" sourceRef="release_decision" targetRef="payroll"><bpmn:conditionExpression>review_approved = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="approved" sourceRef="release_decision" targetRef="draft_payroll"><bpmn:conditionExpression>review_approved = true</bpmn:conditionExpression></bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="alerted" sourceRef="payroll" targetRef="released"/>
+    <bpmn:sequenceFlow id="draft_member_send" sourceRef="draft_member" targetRef="remind"/>
+    <bpmn:sequenceFlow id="draft_hr_send" sourceRef="draft_hr" targetRef="escalate"/>
+    <bpmn:sequenceFlow id="draft_payroll_send" sourceRef="draft_payroll" targetRef="payroll"/>
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram"><bpmndi:BPMNPlane id="Plane" bpmnElement="months_end">
     <bpmndi:BPMNShape id="shape_start" bpmnElement="start"><dc:Bounds x="30" y="132" width="36" height="36"/></bpmndi:BPMNShape>
@@ -72,15 +78,15 @@ properties:
     <bpmndi:BPMNShape id="shape_exception_review" bpmnElement="exception_review"><dc:Bounds x="420" y="492" width="150" height="65"/></bpmndi:BPMNShape>
     <bpmndi:BPMNShape id="shape_release_decision" bpmnElement="release_decision"><dc:Bounds x="181" y="497" width="50" height="50"/></bpmndi:BPMNShape>
     <bpmndi:BPMNShape id="shape_held" bpmnElement="held"><dc:Bounds x="651" y="506" width="36" height="36"/></bpmndi:BPMNShape>
-    <bpmndi:BPMNShape id="shape_payroll" bpmnElement="payroll"><dc:Bounds x="319" y="629" width="145" height="68"/></bpmndi:BPMNShape>
-    <bpmndi:BPMNShape id="shape_released" bpmnElement="released"><dc:Bounds x="545" y="645" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_payroll" bpmnElement="payroll"><dc:Bounds x="419" y="629" width="145" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_released" bpmnElement="released"><dc:Bounds x="645" y="645" width="36" height="36"/></bpmndi:BPMNShape>
     <bpmndi:BPMNEdge id="edge_read" bpmnElement="read"><di:waypoint x="66" y="150"/><di:waypoint x="104" y="150"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_check_members" bpmnElement="check_members"><di:waypoint x="249" y="150"/><di:waypoint x="299" y="150"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_send_members" bpmnElement="send_members"><di:waypoint x="324" y="125"/><di:waypoint x="324" y="49"/><di:waypoint x="369" y="49"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_send_members" bpmnElement="send_members"><di:waypoint x="324" y="125"/><di:waypoint x="324" y="-67"/><di:waypoint x="342" y="-67"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_skip_members" bpmnElement="skip_members"><di:waypoint x="349" y="150"/><di:waypoint x="537" y="150"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_after_reminders" bpmnElement="after_reminders"><di:waypoint x="517" y="49"/><di:waypoint x="562" y="49"/><di:waypoint x="562" y="125"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_check_hr" bpmnElement="check_hr"><di:waypoint x="587" y="150"/><di:waypoint x="680" y="150"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_send_hr" bpmnElement="send_hr"><di:waypoint x="730" y="150"/><di:waypoint x="853" y="150"/><di:waypoint x="853" y="200"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_send_hr" bpmnElement="send_hr"><di:waypoint x="730" y="150"/><di:waypoint x="757" y="150"/><di:waypoint x="757" y="120"/><di:waypoint x="788" y="120"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_skip_hr" bpmnElement="skip_hr"><di:waypoint x="705" y="175"/><di:waypoint x="705" y="321"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_after_hr" bpmnElement="after_hr"><di:waypoint x="853" y="266"/><di:waypoint x="853" y="346"/><di:waypoint x="730" y="346"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_keep_open" bpmnElement="keep_open"><di:waypoint x="705" y="371"/><di:waypoint x="705" y="416"/><di:waypoint x="64" y="416"/><di:waypoint x="64" y="364"/></bpmndi:BPMNEdge>
@@ -88,10 +94,16 @@ properties:
     <bpmndi:BPMNEdge id="edge_check_clean" bpmnElement="check_clean"><di:waypoint x="466" y="346"/><di:waypoint x="387" y="346"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_hold" bpmnElement="hold"><di:waypoint x="362" y="371"/><di:waypoint x="362" y="524"/><di:waypoint x="420" y="524"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_ready" bpmnElement="ready"><di:waypoint x="337" y="346"/><di:waypoint x="283" y="346"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_alerted" bpmnElement="alerted"><di:waypoint x="464" y="663"/><di:waypoint x="545" y="663"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_alerted" bpmnElement="alerted"><di:waypoint x="564" y="663"/><di:waypoint x="645" y="663"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_documented" bpmnElement="documented"><di:waypoint x="570" y="524"/><di:waypoint x="651" y="524"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_decided" bpmnElement="decided"><di:waypoint x="207" y="380"/><di:waypoint x="207" y="497"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_declined" bpmnElement="declined"><di:waypoint x="231" y="522"/><di:waypoint x="285" y="522"/><di:waypoint x="285" y="595"/><di:waypoint x="669" y="595"/><di:waypoint x="669" y="542"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_approved" bpmnElement="approved"><di:waypoint x="206" y="547"/><di:waypoint x="206" y="663"/><di:waypoint x="319" y="663"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_approved" bpmnElement="approved"><di:waypoint x="206" y="547"/><di:waypoint x="206" y="661"/><di:waypoint x="215" y="661"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNShape id="shape_draft_member" bpmnElement="draft_member"><dc:Bounds x="342" y="-99" width="148" height="64"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_draft_member_send" bpmnElement="draft_member_send"><di:waypoint x="490" y="-67"/><di:waypoint x="505" y="-67"/><di:waypoint x="505" y="17"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNShape id="shape_draft_hr" bpmnElement="draft_hr"><dc:Bounds x="788" y="88" width="148" height="64"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_draft_hr_send" bpmnElement="draft_hr_send"><di:waypoint x="862" y="152"/><di:waypoint x="862" y="200"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNShape id="shape_draft_payroll" bpmnElement="draft_payroll"><dc:Bounds x="215" y="629" width="148" height="64"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_draft_payroll_send" bpmnElement="draft_payroll_send"><di:waypoint x="363" y="661"/><di:waypoint x="419" y="661"/></bpmndi:BPMNEdge>
   </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
 </bpmn:definitions>

@@ -1,0 +1,30 @@
+pid /tmp/nginx.pid;
+events {}
+http {
+  access_log off;
+  client_body_temp_path /tmp/body;
+  proxy_temp_path /tmp/proxy;
+  fastcgi_temp_path /tmp/fastcgi;
+  uwsgi_temp_path /tmp/uwsgi;
+  scgi_temp_path /tmp/scgi;
+  server {
+    listen 8080;
+    location = /health { return 200; }
+    location = /v1/chat/completions {
+      limit_except POST { deny all; }
+      proxy_pass_request_headers off;
+      proxy_http_version 1.1;
+      proxy_set_header Host ${MODEL_HOST};
+      proxy_set_header Authorization "Bearer ${MODEL_API_KEY}";
+      proxy_set_header Content-Type application/json;
+      proxy_set_header Connection "";
+      proxy_ssl_server_name on;
+      proxy_ssl_verify on;
+      proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+      proxy_buffering off;
+      proxy_read_timeout 120s;
+      proxy_pass https://${MODEL_HOST}/chat/completions;
+    }
+    location / { return 404; }
+  }
+}

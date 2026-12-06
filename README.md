@@ -1,6 +1,6 @@
-# Hackman model studio
+# Hackman
 
-Hackman is an API-first editor for Niro BPMN processes and CMMN cases. The UI uses Askama templates, bpmn-js and cmmn-js. The Rust binary embeds the browser assets. Niro owns compilation, deployment, job dispatch, task ownership, messages, parallel joins and case execution. Playlet is a registered worker for sandboxed service tasks.
+Hackman opens in CI. Upload a GitHub Actions workflow, publish it, and follow its jobs and step logs in Workflow runs. Each run links to its BPMN execution. The BPMN studio also supports authoring processes and CMMN cases. The UI uses Askama templates, bpmn-js and cmmn-js. The Rust binary embeds the browser assets. Niro owns compilation, deployment, job dispatch, task ownership, messages, parallel joins and case execution. Playlet is a registered worker for sandboxed service tasks.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ npm ci --prefix crates/hackman
 cargo run --locked -p hackman
 ```
 
-Open [the local studio](http://127.0.0.1:4178). On macOS, use `open http://127.0.0.1:4178`.
+Open [Hackman CI](http://127.0.0.1:4178). Select **BPMN studio** in the sidebar to use the model editor and its examples.
 
 - **Request triage** offers an execution path picker and a request text field. The sandboxed path shows its worker availability. Custom inputs accept a JSON object with `text` and `route`. The existing route values are `native` for the word-count image, `human` for a review, and `agent` for the OpenCode image. Open an execution to see its diagram, activity, variables and pending actions.
 - **Parallel review** opens a human review and a message wait concurrently. Complete the review and deliver the message to release the join.
@@ -86,12 +86,23 @@ Validate and publish. **Run** builds controls for scalar fields. **Edit as JSON*
 
 ### Sandboxed agent
 
-Select the published `studio/opencode` image and enter a **Prompt**. Hackman passes the prompt and process variables to OpenCode on stdin. The lab assigns this operator-packaged image a [policy](deploy/lab/governance.json) permitting access to its inference endpoint. The [service image configuration](deploy/lab/service-images.json) pins its OCI digest. A user-registered image runs with the workspace's general image policy.
+Select the published `studio/opencode` image and enter a **Prompt**. Hackman passes the prompt and process variables to OpenCode on stdin. The lab assigns this operator-packaged image a [policy](deploy/lab/sandbox-governance.yaml) permitting access to its inference endpoint. The [service image configuration](deploy/lab/service-images.json) pins its OCI digest. A user-registered image runs with the workspace's general image policy.
+
+### CI builds and sandbox policies
+
+Open **CI** in the sidebar to inspect job output, skipped jobs, published artifacts and runner conformance. **View BPMN execution** opens the engine history for the same build. A service task runs when Niro dispatches its job. Select **Register image** to register a custom OCI image and command at runtime. The host resolves the digest and binds a published handle to the task.
+
+Operators assign policies in `deploy/lab/sandbox-governance.yaml` and apply the lab deployment. Each policy's `selector` matches all specified worker labels. An empty selector matches every worker. All matching requirements apply to the final sandbox launch. Conflicting requirements refuse admission. **Security** shows each profile’s effective OpenShell JSON. Operators can assign additional constraints by label, preview their effect, and apply a new revision. The workflow author selects policies and requests exemptions under **Step security**. The Security administrator can approve a request for one published version, image and step until a specified time. A new execution checks the grant again. The deployment’s operator policy sets the outer permission limit.
+
+**CI → Upload workflow** accepts GitHub Actions YAML. A step can also supply its request as a literal JSON string in `env.HACKMAN_SECURITY`, for example `'{"policies":["offline"]}'`. Each CI step gets a fresh sandbox. Adjacent steps share the job workspace, step outputs, and exported environment through an ephemeral checkpoint (20 MiB compressed). Put larger outputs in artifact storage.
+
+The demo Run dialog offers named scenarios alongside the editable form. **Reset demo** starts a new delivery round for future runs. Each round has separate Mattermost receipts. Past runs and messages remain available. The Month’s End OpenCode profile can contact inference, and the payroll profile can contact the Kimai/Mattermost connector. The model drafts one message per notification step. The connector supplies recipients and dates, records the actual Mattermost post, and reuses it on retries.
 
 ### JSON API
 
 | Operation | Request |
 | --- | --- |
+| List Actions builds and loaded sandbox policy assignments | `GET /api/ci/builds` or `GET /api/ci/policies` |
 | Browse models and registered job types | `GET /api/library` |
 | Create a draft | `POST /api/models` with `name`, `kind` (`bpmn` or `cmmn`), and optional `xml` |
 | Import Actions YAML as a draft | `POST /api/import/gha` with `yaml` |
@@ -122,13 +133,13 @@ Playlet is a Rust library for executing Niro service tasks in OpenShell sandboxe
 
 ## Register a worker
 
-Place the Pledge checkout at `../pledge` at the revision in `pledge.rev`. The host supplies the Niro engine, worker registry and authenticated tenant space.
+Place the standalone Playlet checkout at `../playlet` and the Pledge checkout at `../pledge` at the revision in `pledge.rev`. The host supplies the Niro engine, worker registry and authenticated tenant space.
 
 1. Construct a `Playlet` with the governance configuration, profile name, timeout and OpenShell CLI path. Register it in Niro’s `Workers` for the profile’s service job types.
 2. Bind each service node’s input with `playlet::Binding::new(&node)?.input(&value)`. The guest receives `task_id` and `input` as JSON on stdin. The admitted profile selects the image, executable, arguments, environment and providers.
 3. A text workload publishes stdout as its result. A structured workload writes a report such as `{"status":"success","outputs":{"result":"done"}}`. A failure report can retain partial outputs. A BPMN gateway can route the result to a success or failure branch.
 
-The standalone Niro interoperability example [document review workflow](examples/document-review.bpmn) combines a native Niro task, a Playlet conversion task and human review. Its [integration test](crates/playlet/tests/mixed_workflow.rs) shows registration, dispatch and replay.
+The standalone Niro interoperability example [document review workflow](examples/document-review.bpmn) combines a native Niro task, a Playlet conversion task and human review. Its [integration test](crates/playlet-niro/tests/mixed_workflow.rs) shows registration, dispatch and replay.
 
 ## Failure and recovery
 

@@ -11,7 +11,9 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS demo_rounds(model TEXT PRIMARY KEY,round INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, edit INTEGER NOT NULL, body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS archived_models(id TEXT PRIMARY KEY REFERENCES drafts(id));
           CREATE TABLE IF NOT EXISTS releases(id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(id,version));
           CREATE TABLE IF NOT EXISTS code_versions(
             id INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL,
@@ -20,6 +22,27 @@ impl Store {
           CREATE TEMP TABLE code_pins(instance TEXT NOT NULL,node TEXT NOT NULL,code INTEGER NOT NULL,PRIMARY KEY(instance,node));
           CREATE TEMP TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);")?;
         Ok(Self(Mutex::new(db)))
+    }
+    pub fn demo_round(&self, id: &str) -> Result<i64> {
+        Ok(self.0.lock().unwrap().query_row(
+            "SELECT coalesce((SELECT round FROM demo_rounds WHERE model=?),0)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn reset_demo(&self, id: &str, expected: i64) -> Result<i64> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO demo_rounds VALUES(?,0)", [id])?;
+        ensure!(
+            tx.execute(
+                "UPDATE demo_rounds SET round=round+1 WHERE model=? AND round=?",
+                params![id, expected]
+            )? == 1,
+            "Demo round changed. Reopen Run to use the current round."
+        );
+        tx.commit()?;
+        Ok(expected + 1)
     }
     pub fn create(&self, id: &str, model: &Model) -> Result<()> {
         self.0.lock().unwrap().execute(
@@ -30,8 +53,23 @@ impl Store {
     }
     pub fn list(&self) -> Result<Vec<Value>> {
         let db = self.0.lock().unwrap();
-        let mut q=db.prepare("SELECT d.id,json_extract(d.body,'$.name'),json_extract(d.body,'$.kind'),coalesce(max(r.version),0) FROM drafts d LEFT JOIN releases r ON d.id=r.id GROUP BY d.id ORDER BY d.rowid")?;
+        let mut q=db.prepare("SELECT d.id,json_extract(d.body,'$.name'),json_extract(d.body,'$.kind'),coalesce(max(r.version),0) FROM drafts d LEFT JOIN releases r ON d.id=r.id WHERE d.id NOT IN (SELECT id FROM archived_models) GROUP BY d.id ORDER BY d.rowid")?;
         Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"version":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn archived(&self, id: &str) -> Result<bool> {
+        Ok(self.0.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM archived_models WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+    pub fn archive(&self, id: &str) -> Result<()> {
+        self.draft(id)?;
+        self.0
+            .lock()
+            .unwrap()
+            .execute("INSERT OR IGNORE INTO archived_models VALUES(?)", [id])?;
+        Ok(())
     }
     pub fn draft(&self, id: &str) -> Result<Value> {
         let db = self.0.lock().unwrap();
@@ -50,7 +88,7 @@ impl Store {
         let tx = db.transaction()?;
         ensure!(
             tx.execute(
-                "UPDATE drafts SET body=?1, edit=edit+1 WHERE id=?2 AND edit=?3",
+                "UPDATE drafts SET body=?1, edit=edit+1 WHERE id=?2 AND edit=?3 AND id NOT IN (SELECT id FROM archived_models)",
                 params![body, id, edit]
             )? == 1,
             "Draft changed in another window. Reload before saving."
@@ -96,6 +134,13 @@ impl Store {
             "INSERT INTO runs VALUES(?,?)",
             params![run.id.to_string(), serde_json::to_string(run)?],
         )?;
+        Ok(())
+    }
+    pub fn remove_run(&self, id: Uuid) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM runs WHERE id=?", [id.to_string()])?;
         Ok(())
     }
     pub fn run(&self, id: Uuid) -> Result<Run> {

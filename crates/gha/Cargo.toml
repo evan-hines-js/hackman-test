@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-playlet = { path = "../playlet", default-features = false }
+playlet.workspace = true
 anyhow.workspace = true
 brando-crypto = { path = "../../../pledge/crates/brando-crypto" }
 niro.workspace = true

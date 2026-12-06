@@ -94,6 +94,13 @@ export function resultsPane(board, run, download) {
     step.parentElement.hidden = view !== "Output";
     const items = [];
     if (view === "Output") {
+      const routes = step.value ? board.routes(step.value) : [];
+      if (routes.length) {
+        const taken = new Set(current.events.filter(e => e.node === step.value && e.flow).map(e => e.flow));
+        const list = el("ul");
+        for (const route of routes) list.append(el("li", (taken.has(route.id) ? "Taken · " : "") + route.label));
+        items.push(el("h3", "Outgoing paths"), list);
+      }
       for (const result of outcomes)
         if (!step.value || result.node === step.value) items.push(outputCard(result, board.name));
       const active = current.active.filter(id => !step.value || id === step.value);
@@ -118,7 +125,7 @@ export function resultsPane(board, run, download) {
       if (view === "Activity") {
         for (const e of current.events) {
           const row = el("li");
-          row.append(el("time", time(e.timestamp_ms)), el("strong", board.name(e.node)), el("span", e.event));
+          row.append(el("time", time(e.timestamp_ms)), el("strong", board.name(e.node)), el("span", e.flow ? e.event + " · " + board.routeName(e.flow) : e.event));
           if (e.outputs?.log) row.append(valueView(e.outputs.log));
           list.append(row);
         }
@@ -132,6 +139,12 @@ export function resultsPane(board, run, download) {
       }
       items.push(list.children.length ? list : el("p", "No " + view.toLowerCase() + " recorded."));
     }
+    const ci = current.worker_calls?.some(call => call.service === "gha-job");
+    byId("ci-build").hidden = !ci;
+    byId("ci-build").href = "/ci/builds/" + encodeURIComponent(current.id);
+    byId("ci-artifacts").hidden = !(ci && outcomes.some(e =>
+      JSON.stringify(e.outputs).includes("/build-artifacts/" + current.id + "/")));
+    byId("ci-artifacts").href = "/build-artifacts/" + encodeURIComponent(current.id) + "/";
     content.replaceChildren(...items);
   }
   function show(key) {

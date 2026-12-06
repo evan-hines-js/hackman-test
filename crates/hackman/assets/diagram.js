@@ -1,3 +1,4 @@
+import {stepSecurity} from "./step-security.js";
 const bindings = {
   name: "Niro",
   uri: "urn:niro:bpmn:1",
@@ -129,17 +130,36 @@ export async function diagram({ model, library, readonly, changed, error, inspec
     canvas.zoom(canvas.zoom() * 1.2);
   document.querySelector("#minus").onclick = () =>
     canvas.zoom(canvas.zoom() / 1.2);
+  function route(flow) {
+    const bo = flow.businessObject;
+    const target = bo.targetRef?.name || bo.targetRef?.id || flow.id;
+    if (flow.source?.outgoing?.length === 1) return "Continue to " + target;
+    if (bo.sourceRef?.default?.id === bo.id) return "Otherwise → " + target;
+    return (bo.conditionExpression?.body?.trim() || "Always") + " → " + target;
+  }
   const api = {
+    routes(id) {
+      const node = registry.get(id);
+      if (node?.businessObject?.$type !== "bpmn:ExclusiveGateway") return [];
+      return node.outgoing.map(flow => ({id:flow.id, label:route(flow)}));
+    },
+    routeName(id) {
+      const flow = registry.get(id);
+      return flow ? route(flow) : id;
+    },
     async xml() {
       const result = await invoke("saveXML", { format: true });
       return process ? result.xml : result;
     },
     mark(run) {
+      const failed = new Set(run.failed_steps);
       for (const node of registry.getAll()) {
         const id = node.businessObject?.cmmnElementRef?.id || node.id;
         canvas.removeMarker(node.id, "was-entered");
         canvas.removeMarker(node.id, "is-active");
-        if (run.active.includes(id) || run.reviews.some((r) => r.node === id))
+        canvas.removeMarker(node.id, "step-failed");
+        if (failed.has(id)) canvas.addMarker(node.id, "step-failed");
+        else if (run.active.includes(id) || run.reviews.some((r) => r.node === id))
           canvas.addMarker(node.id, "is-active");
         else if (run.events.some((e) => e.node === id || e.flow === id))
           canvas.addMarker(node.id, "was-entered");
@@ -387,6 +407,12 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         modeling.updateProperties(item, { processRef: ref?.id }, s);
       };
     }
+    if (process && bo.$type === "bpmn:ExclusiveGateway") {
+      panel.append(el("h3", "Outgoing paths"), el("p", s.outgoing.length > 1
+        ? "The first matching condition wins. Otherwise the default path runs. Select a path to edit its rule."
+        : "With one outgoing arrow, execution continues directly to its destination."));
+      for (const flow of s.outgoing) btn(panel, route(flow), () => get("selection").select(flow));
+    }
     if (process && bo.$type === "bpmn:ServiceTask") {
       const current = bo.get("niro:jobType") || "";
       panel.dataset.binding = current;
@@ -396,7 +422,16 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       const documents = bo.documentation || [];
       const promptFormat = "application/vnd.hackman.prompt";
       const planFormat = "application/vnd.hackman.actions";
-      const instructions = documents.find(d => d.textFormat !== library.code.binding_format);
+      const securityFormat="application/vnd.hackman.security+json";
+      const instructions = documents.find(d => !d.textFormat || ["text/plain",promptFormat,planFormat].includes(d.textFormat));
+      const existingSecurity=documents.find(d=>d.textFormat===securityFormat);
+      try {
+        panel.append(stepSecurity(JSON.parse(existingSecurity?.text||"{}"),request=>{
+          const docs=(bo.documentation||[]).filter(d=>d.textFormat!==securityFormat);
+          docs.push(get("moddle").create("bpmn:Documentation",{textFormat:securityFormat,text:JSON.stringify(request)}));
+          modeling.updateProperties(s,{documentation:docs});
+        }));
+      }catch{panel.append(el("p","Invalid security request in the imported model."));}
       const versions = field(panel, "Image to run", el("select"));
       versions.append(new Option("Choose a published image", ""));
       for (const version of library.code.versions.filter(v => v.published && (
@@ -410,7 +445,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       const agent = handle => handle.startsWith("studio/opencode@");
       const actions = handle => handle.startsWith("studio/gha-job@");
       const bindVersion = handle => {
-        const docs = [];
+        const docs = (bo.documentation||[]).filter(d=>d.textFormat===securityFormat);
         if (handle) docs.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:handle}));
         if (instructions && ((agent(selected) && agent(handle)) || (actions(selected) && actions(handle))))
           docs.push(get("moddle").create("bpmn:Documentation", {textFormat:agent(handle) ? promptFormat : planFormat,text:instructions.text}));
@@ -441,7 +476,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         }
         const input = field(docParent, isActions ? "Job plan (JSON)" : "Prompt", el("textarea", null, {value:instructions?.text || ""}));
         input.onchange = () => modeling.updateProperties(s, {documentation:[
-          ...documents.filter(d => d !== instructions),
+          ...(bo.documentation || []).filter(d => d !== instructions),
           get("moddle").create("bpmn:Documentation", {textFormat:isActions ? planFormat : promptFormat,text:input.value}),
         ]});
       }
@@ -478,12 +513,14 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       bo.$type === "bpmn:SequenceFlow" &&
       bo.sourceRef.$type === "bpmn:ExclusiveGateway"
     ) {
+      panel.append(el("p", route(s)));
       const condition = field(
         panel,
         "Condition (FEEL)",
         el("input", null, { value: bo.conditionExpression?.body || "" }),
       );
-      condition.onchange = () =>
+      condition.onchange = () => {
+        if (condition.value && bo.sourceRef.default === bo) modeling.updateProperties(s.source, {default:undefined});
         modeling.updateProperties(s, {
           conditionExpression: condition.value
             ? get("moddle").create("bpmn:FormalExpression", {
@@ -491,6 +528,8 @@ export async function diagram({ model, library, readonly, changed, error, inspec
               })
             : undefined,
         });
+        properties(s);
+      };
       btn(panel, "Use as default path", () => {
         modeling.updateProperties(s, { conditionExpression: undefined });
         modeling.updateProperties(s.source, { default: bo });

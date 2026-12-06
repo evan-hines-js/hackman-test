@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security · Hackman</title><link rel="stylesheet" href="/assets/studio.css"></head>
+<body><aside class="shelf"><div class="brand"><i aria-hidden="true">⌁</i> Hackman</div><div class="section-label">Workspace</div>{% let section = "security" %}{% include "navigation.html" %}
+<div class="section-label">Security</div><nav><a class="nav-link" href="#profiles">Sandbox profiles</a><a class="nav-link" href="#catalog">Policy catalog</a><a class="nav-link" href="#requests">Exemption requests</a></nav></aside>
+<main><header class="top"><div><small>Hackman / Security</small><h1>Sandbox policies</h1></div></header><section class="ci-body security-body">
+<p id="status" role="status">Loading policy assignments…</p><section id="profiles"><h2>Sandbox profiles</h2><div id="assignments"></div></section>
+<section id="catalog"><h2>Policy catalog</h2><p>Assign an OpenShell policy to all profiles with an empty selector <code>{}</code>, match labels such as <code>{"workload":"agent"}</code>, or use <code>null</code> to make it available on request.</p>
+<label>Profile labels (JSON)<textarea id="labels" rows="5" spellcheck="false"></textarea></label><label>Policies and selectors (JSON)<textarea id="policies" rows="15" spellcheck="false"></textarea></label>
+<p>Administrator credentials are required to apply changes and review exemptions.</p><label>Security administrator token<input id="credential" type="password" autocomplete="off"></label><button id="preview">Preview assignments</button> <button id="apply">Apply changes</button><p id="feedback" role="status"></p></section>
+<section id="requests"><h2>Exemption requests</h2><div id="reviews"></div></section></section></main><script type="module" src="/assets/security.js"></script></body></html>

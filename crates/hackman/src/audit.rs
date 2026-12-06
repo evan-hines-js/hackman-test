@@ -17,6 +17,8 @@ impl Audit {
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS calls(run TEXT NOT NULL,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS calls_by_run ON calls(run);
+        CREATE TABLE IF NOT EXISTS ci_events(id INTEGER PRIMARY KEY,run TEXT NOT NULL,body TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ci_events_by_run ON ci_events(run,id);
         CREATE TABLE IF NOT EXISTS finished(id TEXT PRIMARY KEY,started INTEGER NOT NULL,document TEXT NOT NULL);")?;
         Ok(Arc::new(Self(Mutex::new(db))))
     }
@@ -50,6 +52,67 @@ impl Audit {
             eprintln!("Could not persist worker log for {}: {e}", job.instance);
         }
     }
+    pub fn progress(&self, job: &Job, step: Option<usize>, prefix: &str, phase: &str) {
+        if let Some(payload) = phase.strip_prefix("Workload progress ") {
+            if let Some(index) = step {
+                self.step_event(job, index, payload);
+            }
+        } else {
+            self.record(job, &format!("{prefix}{phase}"), None, None);
+        }
+    }
+    fn step_event(&self, job: &Job, index: usize, payload: &str) {
+        let Ok(mut item) = serde_json::from_str::<Value>(payload) else {
+            return;
+        };
+        match item["type"].as_str() {
+            Some("log")
+                if item["text"].as_str().is_some()
+                    && matches!(item["channel"].as_str(), Some("stdout" | "stderr")) => {}
+            Some("started") => {}
+            Some("finished")
+                if matches!(
+                    item["state"].as_str(),
+                    Some("Succeeded" | "Failed" | "Skipped")
+                ) => {}
+            _ => return,
+        }
+        let Some((activity, _)) = job.task.opened(&job.instance) else {
+            return;
+        };
+        item["node"] = json!(activity.node().as_str());
+        item["step"] = json!(index);
+        item["attempt"] = json!(job.attempt);
+        item["time"] = json!(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        );
+        if let Err(error) = self.0.lock().unwrap().execute(
+            "INSERT INTO ci_events(run,body) VALUES(?1,?2)",
+            params![job.instance.to_string(), item.to_string()],
+        ) {
+            eprintln!("Could not save step output: {error}");
+        }
+    }
+    pub fn step_events(&self, run: Uuid, after: i64) -> Result<Vec<(i64, String)>> {
+        let db = self.0.lock().unwrap();
+        let mut q = db.prepare(
+            "SELECT id,body FROM ci_events WHERE run=?1 AND id>?2 ORDER BY id LIMIT 256",
+        )?;
+        Ok(q.query_map(params![run.to_string(), after], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn archived(&self, run: Uuid) -> Result<bool> {
+        Ok(self.0.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM finished WHERE id=?)",
+            [run.to_string()],
+            |r| r.get(0),
+        )?)
+    }
     pub fn calls(&self, id: Uuid) -> Result<Vec<Value>> {
         let db = self.0.lock().unwrap();
         let mut q = db.prepare("SELECT body FROM calls WHERE run=? ORDER BY rowid")?;
@@ -79,7 +142,7 @@ impl Audit {
     }
     pub fn summaries(&self) -> Result<Vec<Value>> {
         let db = self.0.lock().unwrap();
-        let mut q=db.prepare("SELECT json_object('id',id,'started',started,'name',json_extract(document,'$.run.name'),'version',json_extract(document,'$.run.version'),'status',json_extract(document,'$.run.status')) FROM finished ORDER BY started DESC")?;
+        let mut q=db.prepare("SELECT json_object('id',id,'started',started,'model_id',json_extract(document,'$.run.model_id'),'failed_steps',json_extract(document,'$.run.failed_steps'),'ci_status',json_extract(document,'$.run.ci_status'),'name',json_extract(document,'$.run.name'),'version',json_extract(document,'$.run.version'),'status',json_extract(document,'$.run.status')) FROM finished ORDER BY started DESC")?;
         q.query_map([], |r| r.get::<_, String>(0))?
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()

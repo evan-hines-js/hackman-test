@@ -113,9 +113,9 @@ function create() {
   );
 }
 $("new").onclick = create;
-function statusLabel(value) {
-  const node = el("strong", value, { className: "status" });
-  node.dataset.status = value;
+function statusLabel(value,failed=false) {
+  const node = el("strong", failed ? "Step failed · Process "+value.toLowerCase() : value, { className: "status" });
+  node.dataset.status = failed ? "Failed" : value;
   return node;
 }
 const linkRow = (entry) => {
@@ -130,7 +130,7 @@ const linkRow = (entry) => {
       "v" + entry.version + " · " + new Date(entry.started).toLocaleString(),
     ),
   );
-  a.append(left, statusLabel(entry.status));
+  a.append(left, statusLabel(entry.status,entry.failed_steps?.length > 0));
   return a;
 };
 async function historyPage() {
@@ -165,7 +165,7 @@ function publishedTasks(model) {
 const unavailable = (job) =>
   `No worker is registered for “${job}” in this workspace.`;
 // The published JSON Schema drives both this form and the server's launch validation.
-function launchFields(parent, schema, registered) {
+function launchFields(parent, schema, registered, demo, modelId) {
   const form = el("div"),
     raw = el("div");
   const props = Object.entries(schema?.properties || {});
@@ -263,6 +263,30 @@ function launchFields(parent, schema, registered) {
     });
   }
   let extras = {};
+  if(demo){
+    const bar=el("div"), round=el("small","Demo round "+(demo.round+1));
+    parent.prepend(bar);
+    const picker=field(bar,"Demo scenario",select([["","Custom inputs"],...demo.scenarios.map((s,i)=>[String(i),s.name])]));
+    let customValues;
+    picker.onchange=()=>{
+      const current=raw.hidden?formValues():parseJson();
+      if(!customValues)customValues={...current};
+      const values=picker.value===""?customValues:{...current,...demo.scenarios[Number(picker.value)].inputs};
+      custom.value=JSON.stringify(values,null,2);
+      extras={...values};
+      for(const {key,input} of controls){input.value=values[key]??"";delete extras[key];}
+      if(picker.value==="")customValues=null;
+    };
+    bar.append(round);
+    const reset=btn(bar,"Reset demo",async()=>{
+      reset.disabled=true;
+      try{const result=await json("/api/demo/"+encodeURIComponent(modelId)+"/reset","POST",{round:demo.round});
+        demo.round=result.round;round.textContent="Demo round "+(demo.round+1)+" · Ready for fresh messages";
+      }catch(e){$("dialog-error").hidden=false;$("dialog-error").textContent=e.message;}
+      finally{reset.disabled=false;}
+    });
+    bar.append(el("small","Reset starts a new delivery round. Earlier messages and your current inputs are kept."));
+  }
   function formValues() {
     const result = Object.assign(Object.create(null), extras);
     for (const { key, spec, input } of controls) {
@@ -297,7 +321,7 @@ function launchFields(parent, schema, registered) {
   };
 }
 async function launch(draft, library) {
-  const { model, input_schema } = await json(
+  const { model, input_schema, demo } = await json(
     `/api/models/${draft.id}/versions/${draft.version}`,
   );
   const registered = library.sandbox;
@@ -309,7 +333,7 @@ async function launch(draft, library) {
     (p) => {
       p.append(el("small", "Published version " + draft.version));
       if (model.kind === "cmmn") return () => ({});
-      const values = launchFields(p, input_schema, registered);
+      const values = launchFields(p, input_schema, registered,demo,draft.id);
       for (const job of new Set(missing))
         p.append(
           el(
@@ -345,41 +369,74 @@ async function editPage(id, library) {
   $("models-tab").classList.add("active");
   $("diagram-label").textContent = model.kind.toUpperCase() + " diagram";
   heading();
+  let savedName = model.name, savedXml;
+  let generation = 0;
+  async function refreshDirty() {
+    const at = ++generation;
+    const xml = await board.xml();
+    if (at === generation) {
+      dirty = model.name !== savedName || xml !== savedXml;
+      heading();
+    }
+  }
   const board = await diagram({
     model,
     library,
     chooseImage,
     changed: () => {
+      if (savedXml === undefined) return;
       dirty = true;
       heading();
+      refreshDirty().catch(failed);
     },
     error: failed,
   });
+  savedXml = await board.xml();
   const command = (name, fn, attrs) =>
     btn($("commands"), name, safely(fn), attrs);
   async function save(publish) {
     const xml = await board.xml();
+    const snapshot = { ...model, xml };
     const updated = await json(
       "/api/models/" + id + (publish ? "/publish" : ""),
       publish ? "POST" : "PUT",
-      { edit: draft.edit, model: { ...model, xml } },
+      { edit: draft.edit, model: snapshot },
     );
     draft.edit = updated.edit;
     draft.version = updated.version;
-    dirty = false;
-    heading();
+    savedXml = xml;
+    savedName = snapshot.name;
+    await refreshDirty();
     run.disabled = !draft.version;
     message(
       publish ? "Published version " + draft.version + "." : "Draft saved.",
     );
   }
+  // Save real edits before navigating within the workspace. A stale write keeps
+  // the editor open so a second tab cannot silently replace this draft.
+  async function saveBeforeLeaving() {
+    if (!dirty) return;
+    await refreshDirty();
+    if (dirty) await save(false);
+    if (dirty) throw Error("The draft changed while saving. Try again.");
+  }
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[href]");
+    if (!dirty || !link || link.origin !== location.origin || link.target || link.hasAttribute("download") ||
+        event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    saveBeforeLeaving().then(() => location.assign(link.href)).catch(failed);
+  });
   command("Validate", async () => {
     await json("/api/validate", "POST", { ...model, xml: await board.xml() });
     message("Niro validated this model.");
   });
   command("Save draft", () => save(false));
   command("Publish", () => save(true));
-  const run = command("Run", () => launch(draft, library), {
+  const run = command("Run", async () => {
+    await saveBeforeLeaving();
+    await launch(draft, library);
+  }, {
     className: "primary",
     disabled: !draft.version,
   });
@@ -447,7 +504,7 @@ async function execution(id, library) {
   const tasks = publishedTasks(model);
   function paint(r) {
     const p = $("properties");
-    p.replaceChildren(statusLabel(r.status), executionProgress(r, board.name));
+    p.replaceChildren(statusLabel(r.status,r.failed_steps.length > 0), executionProgress(r, board.name));
     board.mark(r);
     if (r.status === "Incident") {
       for (const task of tasks.filter(
@@ -506,7 +563,7 @@ async function main() {
   data.code = code;
   data.sandbox = Object.keys(data.sandbox_programs);
   const [, page, id] = location.pathname.split("/");
-  const current = page === "models" ? id : page ? "" : "months-end";
+  const current = page === "models" ? (id || data.models[0]?.id) : undefined;
   for (const m of data.models) {
     const a = el("a", m.name, {
       href: "/models/" + m.id,
@@ -515,10 +572,11 @@ async function main() {
     a.append(el("small", m.kind.toUpperCase()));
     $("library").append(a);
   }
-  if (new URLSearchParams(location.search).get("view") === "runs")
-    await historyPage();
-  else if (page === "executions") await execution(id, data);
-  else await editPage(current, data);
+  if (page === "executions") {
+    if (id) await execution(id, data);
+    else await historyPage();
+  } else if (current) await editPage(current, data);
+  else $("heading").textContent = "Create or import a model";
 }
 main().catch(failed);
 

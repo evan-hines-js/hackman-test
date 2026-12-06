@@ -74,7 +74,12 @@ def deliver(intent):
         if username not in {u["username"] for u in roster().values()}:raise ValueError("Unknown payroll member")
     elif {"hr":"hr.operations","payroll":"payroll.accountant"}.get(purpose)!=username:
         raise ValueError("Unknown payroll destination")
-    key=hashlib.sha256(json.dumps([purpose,period,username]).encode()).hexdigest()
+    # Round zero keeps every historical receipt addressable.
+    round_id=intent.get("demo_round",0)
+    if type(round_id) is not int or round_id<0: raise ValueError("Invalid delivery round")
+    identity=[purpose,period,username]
+    if round_id: identity.append(round_id)
+    key=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     db=sqlite3.connect(DB,timeout=60,isolation_level=None)
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -101,7 +106,9 @@ def deliver(intent):
                 post=matter("/posts",dict(channel_id=channel,message=body,props={"payroll_key":key},pending_post_id=key))["id"]
             db.execute("UPDATE receipts SET post=? WHERE key=?",(post,key))
         db.commit()
-        return dict(delivery=status,post_url=f"{CHAT}/payroll/pl/{post}",post_id=post)
+        if status == "Already delivered":
+            body = matter("/posts/"+post)["message"]
+        return dict(message=body,delivery=status,post_url=f"{CHAT}/payroll/pl/{post}",post_id=post)
     finally:db.close()
 
 class Handler(BaseHTTPRequestHandler):

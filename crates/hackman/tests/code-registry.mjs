@@ -15,8 +15,12 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
     await until(runId, r => r.status === "Completed");
     return JSON.parse(await readFile(path.join(dir, "input"), "utf8")).input;
   };
+  function scriptInput(version, source) {
+    return { task: {handle: version.handle, image: JSON.parse(version.source).image, program: "/usr/local/bin/python3",
+      args: ["-I", "-c", source], env: {}, workdir: "/"}, variables, progress: false };
+  }
   const preview = await api("code/" + a.id + "/tests", "POST", {variables});
-  assert.deepEqual(await sandboxInput(preview.id), {handle:a.handle,task:JSON.parse(a.source),variables});
+  assert.deepEqual(await sandboxInput(preview.id), scriptInput(a, "print(1)"));
   const doc = (await api("runs/" + preview.id)).model;
   const invalid = async (model) => {
     const r = await fetch(base + "/api/validate", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(model)});
@@ -33,7 +37,7 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   assert.equal(b.version,2);
   await api("code/" + b.id + "/publish", "POST");
   const run = await api("runs","POST",{model_id:m.id,version:pub.version,variables});
-  assert.deepEqual(await sandboxInput(run.id), {handle:a.handle,task:JSON.parse(a.source),variables});
+  assert.deepEqual(await sandboxInput(run.id), scriptInput(a, "print(1)"));
   assert.deepEqual((await api("code?name=payroll%2Fcheck")).versions.map(v=>v.id),[b.id,a.id]);
   await page.goto(base + "/models/" + m.id);
   await page.locator('[data-element-id="execute"].djs-shape').click();
@@ -45,7 +49,7 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   const result = await saved;
   assert.ok(result.ok(), await result.text());
   const next = await api("runs","POST",{model_id:m.id,variables});
-  assert.deepEqual(await sandboxInput(next.id), {handle:b.handle,task:JSON.parse(b.source),variables});
+  assert.deepEqual(await sandboxInput(next.id), scriptInput(b, "print(2)"));
   const image = await api("images","POST",{name:"image/default",image:"busybox:latest"});
   assert.deepEqual(JSON.parse(image.source).command,["/bin/busybox","cat"]);
   const previewImage = await api("code/"+image.id+"/tests","POST",{variables:{hours:7}});
@@ -73,8 +77,8 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   assert.ok((await imageModel).ok());
   const imageRun = await api("runs","POST",{model_id:m.id,variables:{hours:40}});
   const actual = await sandboxInput(imageRun.id);
-  assert.deepEqual(actual.task.command,["/bin/cat"]);
-  assert.equal(actual.handle,"image/ui@1");
+  assert.deepEqual([actual.task.program, ...actual.task.args],["/bin/cat"]);
+  assert.equal(actual.task.handle,"image/ui@1");
   const waits=await imageWaits({page,base,api,until,handle:"image/ui@1",name:"Review and resume an image"});
   const parkedInput=await sandboxInput(waits.runs[1]);
   assert.equal(parkedInput.variables.review_note,"Approved");

@@ -19,10 +19,13 @@ struct Images {
 }
 #[derive(Default)]
 pub struct Services {
+    pub profiles: Vec<serde_json::Value>,
     pub handles: SandboxPrograms,
     pub aliases: BTreeMap<String, Workload>,
     pub agent: Option<Playlet>,
     pub payroll: Option<Playlet>,
+    pub actions: Option<Playlet>,
+    pub artifact_key: Option<String>,
 }
 
 pub fn worker(file_var: &str, profile: &str) -> Result<Option<Playlet>> {
@@ -63,7 +66,7 @@ impl Services {
                     job,
                     &["/usr/local/bin/python3", "-I", "/app/builtins.py", job],
                 );
-                s.add(store, base, job, task)?;
+                s.add(store, job, task)?;
             }
             // Older script handles supply their own source. They use the same OCI launcher.
             s.aliases.insert(
@@ -87,7 +90,7 @@ impl Services {
                     "kimai-payroll",
                     &["/usr/local/bin/python3", "-I", "/app/payroll.py", job],
                 );
-                s.add(store, &policy, job, task)?;
+                s.add(store, job, task)?;
             }
             s.payroll = Some(policy);
         }
@@ -97,7 +100,6 @@ impl Services {
                 .context("OpenCode needs its model access profile")?;
             s.add(
                 store,
-                &agent,
                 crate::model::AGENT,
                 Workload::packaged(
                     &image,
@@ -109,16 +111,32 @@ impl Services {
         }
         if let Some(mut task) = images.actions {
             task.adapter = Some(gha::process::JOB_TYPE.into());
-            s.add(store, base, gha::process::JOB_TYPE, task)?;
+            let policy = worker("HACKMAN_ACTIONS_GOVERNANCE", "actions")?;
+            s.artifact_key = std::env::var("HACKMAN_ARTIFACT_SIGNING_KEY").ok();
+            if policy.is_some() {
+                ensure!(
+                    s.artifact_key.as_ref().is_some_and(|key| key.len() >= 32),
+                    "Missing build artifact signing key"
+                );
+            }
+            s.add(store, gha::process::JOB_TYPE, task)?;
+            s.actions = policy;
+        }
+        for worker in [
+            Some(base),
+            s.agent.as_ref(),
+            s.actions.as_ref(),
+            s.payroll.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            s.profiles.push(worker.policy_assignments()?);
         }
         Ok(Arc::new(s))
     }
-    fn add(&mut self, store: &Store, worker: &Playlet, job: &str, task: Workload) -> Result<()> {
-        let command = task
-            .command
-            .first()
-            .context("Packaged image needs a command")?;
-        worker.with_image(&task.image, &[command, &task.workdir])?;
+    fn add(&mut self, store: &Store, job: &str, task: Workload) -> Result<()> {
+        task.registered_command(job)?;
         let name = if job == crate::model::AGENT {
             "opencode"
         } else {

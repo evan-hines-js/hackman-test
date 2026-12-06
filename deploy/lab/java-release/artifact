@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+url=http://java-artifacts.playlet-lab.svc.cluster.local:8083/object
+op=$1
+file=${2:-}
+set -- --fail-with-body --silent --show-error --max-time 90 -H "X-Run: $GITHUB_RUN_ID" -H "Authorization: Bearer $ARTIFACT_TOKEN" -H "X-Action: $op" -H "X-File: $file" "$url"
+case "$op" in
+  get) curl -d '' "$@" --output "$file" ;;
+  put) curl --data-binary "@$file" "$@" ;;
+  publish) curl -d '' "$@"; printf '\nArtifacts: /build-artifacts/%s/\n' "$GITHUB_RUN_ID" ;;
+  *) exit 2 ;;
+esac

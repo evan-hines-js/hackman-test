@@ -1,0 +1,11 @@
+const fs = require('node:fs');
+const result = JSON.parse(fs.readFileSync(process.argv[2]));
+const jars = (result.Results || []).filter(entry => entry.Type === 'jar');
+const packages = jars.flatMap(entry => entry.Packages || []);
+if (!packages.some(pkg => pkg.Name.includes('commons-lang3'))) throw Error('Trivy did not identify the bundled application dependency');
+const findings = jars.flatMap(entry => entry.Vulnerabilities || []);
+const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const items = rows => '<ul>' + rows.map(row => '<li>' + escape(row) + '</li>').join('') + '</ul>';
+const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Java release scan</title><style>body{font:17px/1.6 system-ui;margin:4vw auto;padding:1rem;max-width:60rem;color:#193433}</style><h1>Java release scan</h1><p>Scanned release-label.jar with Trivy. SHA-256 <code>${escape(fs.readFileSync('scanned.sha256','utf8').trim())}</code>.</p><h2>Java packages (${packages.length})</h2>${items(packages.map(p => p.Name+' '+p.Version))}<h2>Vulnerability findings (${findings.length})</h2>${findings.length ? items(findings.map(v => v.Severity+' '+v.VulnerabilityID+' · '+v.PkgName)) : '<p>Trivy reported no known vulnerabilities in the identified packages.</p>'}</html>`;
+fs.writeFileSync(process.argv[3], html);
+console.log(`Trivy identified ${packages.length} Java packages and reported ${findings.length} vulnerabilities.`);

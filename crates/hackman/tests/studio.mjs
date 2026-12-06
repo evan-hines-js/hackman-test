@@ -24,7 +24,7 @@ const exe =
   process.env.HACKMAN_BIN || path.join(crate, "../../target/debug/hackman");
 const gateway = path.join(dir, "openshell");
 await copyFile(
-  path.join(crate, "../playlet/tests/fixtures/openshell"),
+  path.join(crate, "../../../playlet/tests/fixtures/openshell"),
   gateway,
 );
 await chmod(gateway, 0o700);
@@ -32,7 +32,16 @@ await copyFile(path.join(crate, "agent/builtins.py"),path.join(dir,"builtins.py"
 await writeFile(path.join(dir,"image.sh"), `exec python3 - <<'PY'
 import json, subprocess, sys
 p = json.load(open("input"))["input"]
-command = p["task"]["command"]
+command = [p["task"]["program"], *p["task"]["args"]]
+if p.get("progress") and p["variables"].get("event", {}).get("live_test"):
+    import pathlib, time
+    print('PLAYLET_PROGRESS {"type":"started"}', flush=True)
+    print('PLAYLET_PROGRESS {"type":"log","channel":"stdout","text":"first live line"}', flush=True)
+    for _ in range(300):
+        if pathlib.Path("release-stream").exists(): break
+        time.sleep(0.1)
+    else: raise RuntimeError("Browser failed to observe live output")
+    print('PLAYLET_PROGRESS {"type":"finished","state":"Succeeded"}', flush=True)
 out = "Test reply"
 if command[:3] == ["/usr/local/bin/python3", "-I", "/app/builtins.py"]:
     proc = subprocess.run([sys.executable,"-I","builtins.py",command[3]],input=json.dumps(p["variables"]),capture_output=True,text=True,check=True)
@@ -90,10 +99,11 @@ await writeFile(packer,"#!/bin/sh\ncat\n",{mode:0o700});
 const configured = startStudio({
   PLAYLET_ROOTFS_TOOL: packer,
   HACKMAN_CRANE: registry,
-  HACKMAN_IMAGE_GOVERNANCE: path.join(crate, "../../deploy/lab/image-governance.yaml"),
+  PLAYLET_CRANE: registry,
+  HACKMAN_IMAGE_GOVERNANCE: path.join(crate, "../../deploy/lab/sandbox-governance.yaml"),
   HACKMAN_DATA: dir,
   HACKMAN_SERVICE_IMAGES: path.join(dir,"catalog"),
-  HACKMAN_GOVERNANCE: path.join(crate,"../../deploy/lab/governance.json"),
+  HACKMAN_GOVERNANCE: path.join(crate,"../../deploy/lab/sandbox-governance.yaml"),
   HACKMAN_OPENSHELL: gateway,
 });
 const offline = startStudio({ HACKMAN_DATA: path.join(dir, "offline") });
@@ -139,7 +149,13 @@ try {
   page.setDefaultTimeout(7000);
   const faults = [];
   page.on("pageerror", (e) => faults.push(e.message));
-  await page.goto(base + "/?view=runs");
+  await page.goto(base);
+  await page.waitForURL("**/ci/");
+  await page.getByRole("heading", { name: "Workflow runs" }).waitFor();
+  await page.getByRole("button", { name: "Upload workflow" }).waitFor();
+  await page.getByRole("link", { name: "Runner conformance" }).waitFor();
+  await page.getByRole("link", { name: "BPMN studio" }).click();
+  await page.getByRole("link", { name: "Executions", exact: true }).click();
   await page
     .getByText("Start a published model to see its executions here.")
     .waitFor();
@@ -280,6 +296,40 @@ try {
   assert.equal(sent.input.variables.job.key, "verify");
   assert.deepEqual(sent.input.variables.event, { ref: "sample" });
   assert.equal(await page.locator(".task-output").count(), 2);
+  const streamId = await launch(modelId,{live_test:true,custom_result:JSON.stringify({status:"failure"})});
+  const ci = await context.newPage();
+  await ci.goto(base + "/ci/builds/" + streamId);
+  const firstStep = ci.locator(".ci-step").filter({hasText:"first live line"}).first();
+  await firstStep.waitFor();
+  assert.equal(await firstStep.locator(".ci-state").textContent(),"Running");
+  assert.equal((await run(streamId)).status,"Running");
+  await ci.reload();
+  await firstStep.waitFor();
+  await writeFile(path.join(dir,"release-stream"),"yes");
+  await until(streamId, r => r.status === "Completed");
+  await ci.locator(".ci-run-meta [data-state=Succeeded]").waitFor();
+  const archivedBuild = (await api("ci/builds")).find(build => build.id === streamId);
+  assert.equal(archivedBuild.ci_status, "Succeeded");
+  assert.deepEqual(archivedBuild.failed_steps, []);
+  const home = await context.newPage();
+  await home.goto(base);
+  await home.getByRole("combobox", {name:"Select workflow"}).selectOption(modelId);
+  await home.waitForURL("**/ci/?workflow=" + modelId);
+  await home.getByRole("link", {name:"Open workflow", exact:true}).waitFor();
+  await home.locator('a[href="/ci/builds/' + streamId + '"]').click();
+  await home.getByRole("link", {name:"BPMN execution"}).click();
+  await home.waitForURL("**/executions/" + streamId);
+  await home.close();
+  const address = base + "/api/ci/builds/" + streamId + "/events";
+  const stream = await (await fetch(address)).text();
+  const ids = [...stream.matchAll(/^id: ?(\d+)/gm)].map(row=>row[1]);
+  assert.ok(ids.length >= 6);
+  const resumed = await (await fetch(address,{headers:{"Last-Event-ID":ids.at(-2)}})).text();
+  assert.deepEqual([...resumed.matchAll(/^id: ?(\d+)/gm)].map(row=>row[1]),[ids.at(-1)]);
+  assert.match(resumed,/event: complete/);
+  await ci.getByRole("link",{name:"BPMN execution"}).click();
+  await ci.waitForURL("**/executions/"+streamId);
+  await ci.close();
   await page.getByRole("button", { name: "Import workflow" }).click();
   await page.getByLabel("GitHub Actions YAML").fill("jobs: {}");
   await page.getByRole("button", { name: "Import as BPMN" }).click();

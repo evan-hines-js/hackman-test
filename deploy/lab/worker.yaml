@@ -68,21 +68,27 @@ spec:
             - {name: gateway-tmp, mountPath: /tmp}
       containers:
         - name: studio
-          image: 10.0.0.206:5443/hackman/studio@sha256:71ec8a7f4243cf5508c5cc91356558077d99637403ca28a958073d86be74a676
+          image: 10.0.0.206:5443/hackman/studio@sha256:ce9cdb507bf1385007ec4b90a283886b673f73f6c5585737148f6c291fb1c823
           securityContext: *restricted
           command: [/opt/hackman/lib/ld-linux-x86-64.so.2, --library-path, /opt/hackman/lib, /opt/hackman/hackman]
           env:
             - *endpoint
             - {name: HOME, value: /tmp}
             - {name: PATH, value: /opt/hackman/transport:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+            - {name: HACKMAN_SECURITY_ADMIN_TOKEN, valueFrom: {secretKeyRef: {name: hackman-security, key: token}}}
+            - {name: HACKMAN_DEMO_SCENARIOS, value: /config/demo-scenarios.json}
             - {name: HACKMAN_DATA, value: /data}
-            - {name: HACKMAN_IMAGE_GOVERNANCE, value: /config/image-governance.yaml}
+            - {name: HACKMAN_IMAGE_GOVERNANCE, value: /config/sandbox-governance.yaml}
             - {name: HACKMAN_IMAGE_REGISTRIES, value: "docker.io,ghcr.io,quay.io,registry.k8s.io,10.0.0.206:5443"}
+            - {name: PLAYLET_CRANE, value: /opt/hackman/crane}
+            - {name: PLAYLET_GUEST_LAUNCHER, value: /opt/hackman/playlet-task}
             - {name: PLAYLET_ROOTFS_TOOL, value: /opt/hackman/playlet-image-rootfs}
             - {name: HACKMAN_CRANE, value: /opt/hackman/crane}
-            - {name: HACKMAN_PAYROLL_GOVERNANCE, value: /config/payroll-governance.yaml}
+            - {name: HACKMAN_ARTIFACT_SIGNING_KEY, valueFrom: {secretKeyRef: {name: java-artifact-access, key: ARTIFACT_SIGNING_KEY}}}
+            - {name: HACKMAN_ACTIONS_GOVERNANCE, value: /config/sandbox-governance.yaml}
+            - {name: HACKMAN_PAYROLL_GOVERNANCE, value: /config/sandbox-governance.yaml}
             - {name: HACKMAN_SERVICE_IMAGES, value: /config/service-images.json}
-            - {name: HACKMAN_GOVERNANCE, value: /config/governance.json}
+            - {name: HACKMAN_GOVERNANCE, value: /config/sandbox-governance.yaml}
           volumeMounts:
             - *stage
             - *config

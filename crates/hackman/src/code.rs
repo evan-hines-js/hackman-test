@@ -215,6 +215,7 @@ pub(crate) fn input_variables(vars: &niro::model::value::Variables) -> Result<Va
 
 #[derive(Clone)]
 pub struct CodeWorker {
+    pub security: Arc<crate::security::Security>,
     pub audit: Arc<crate::audit::Audit>,
     pub store: Arc<Store>,
     pub playlet: Playlet,
@@ -264,6 +265,8 @@ impl CodeWorker {
                 .payroll
                 .as_ref()
                 .context("Missing payroll policy")?
+        } else if adapter == gha::process::JOB_TYPE {
+            self.services.actions.as_ref().unwrap_or(&self.playlet)
         } else if adapter == crate::model::AGENT {
             self.services
                 .agent
@@ -272,41 +275,63 @@ impl CodeWorker {
         } else {
             &self.playlet
         };
-        let worker = worker.with_image(
-            &task.image,
-            &[
-                task.command.first().context("Missing image command")?,
-                &task.workdir,
-            ],
-        )?;
+        let run = self.store.run(job.instance.as_str().parse()?)?;
+        let publication = self.store.release(&run.model_id, run.version)?;
+        let node = activity.node().as_str();
+        let policy = crate::security::node_request(&publication.xml, node)?;
+        let scope = crate::security::Scope {
+            profile_digest: brando_crypto::sha256_hex(&serde_json::to_vec(
+                &worker.policy_assignments()?,
+            )?),
+            image: task.image.clone(),
+            model: run.model_id,
+            version: run.version,
+            node: node.into(),
+            step: None,
+            profile: worker.profile().into(),
+        };
+        let command = task.registered_command(&handle)?;
         let variables = match adapter {
             crate::model::AGENT => {
-                let prompt = binding
-                    .arguments(&job.variables)?
-                    .and_then(|v| v.get("prompt").cloned())
-                    .unwrap_or_default();
+                let args = binding.arguments(&job.variables)?.unwrap_or_default();
                 let mut vars = input_variables(&job.variables)?;
-                if let Some(obj) = vars.as_object_mut() {
-                    obj.remove(&format!("{}_input", activity.node().as_str()));
+                let obj = vars.as_object_mut().context("Expected process variables")?;
+                obj.remove(&format!("{}_input", activity.node().as_str()));
+                if let Some(fields) = args["fields"].as_array() {
+                    obj.retain(|key, _| fields.iter().any(|field| field.as_str() == Some(key)));
                 }
-                json!({"prompt":prompt,"variables":vars})
+                json!({"prompt":args["prompt"],"variables":vars})
             }
-            gha::process::JOB_TYPE => binding
-                .arguments(&job.variables)?
-                .context("Missing Actions plan")?,
-            _ => input_variables(&job.variables)?,
+            gha::process::JOB_TYPE => {
+                let mut plan = binding
+                    .arguments(&job.variables)?
+                    .context("Missing Actions plan")?;
+                plan["job"] = crate::security::published_plan(&publication.xml, node)?;
+                if let Some(key) = &self.services.artifact_key {
+                    let id = job.instance.as_str();
+                    let mac = brando_crypto::hmac_sha256(key.as_bytes(), id.as_bytes());
+                    let signed: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+                    plan["run_id"] = json!(id);
+                    plan["artifact_token"] = json!(signed);
+                }
+                plan
+            }
+            _ => {
+                let mut vars = input_variables(&job.variables)?;
+                let args = vars
+                    .as_object_mut()
+                    .context("Expected workflow variables")?;
+                args.remove("_hackman_demo_round");
+                if run.demo_round > 0 {
+                    args.insert("_hackman_demo_round".into(), json!(run.demo_round));
+                }
+                vars
+            }
         };
-        let mut request = job.clone();
-        request.job = niro::model::text::JobType::new(crate::image::RUNTIME)?;
-        request.variables =
-            binding.input(&json!({"task":task,"handle":handle,"variables":variables}));
-        let audit = self.audit.clone();
-        let original = job.clone();
-        let outcome = worker
-            .work_with_progress(&request, move |phase| {
-                audit.record(&original, phase, None, None);
-            })
-            .await;
+        let calls = dispatch_plan(adapter, scope, policy, variables)?;
+        let outcome = self
+            .dispatch(job, &binding, &command, worker, calls)
+            .await?;
         if (adapter == "kimai-payroll" || crate::builtins::JOBS.contains(&adapter))
             && let JobOutcome::Completed { variables } = &outcome
         {
@@ -318,11 +343,131 @@ impl CodeWorker {
         }
         Ok(outcome)
     }
+    async fn dispatch(
+        &self,
+        job: &Job,
+        binding: &Binding,
+        command: &playlet::ImageCommand,
+        worker: &Playlet,
+        calls: Vec<Invocation>,
+    ) -> Result<JobOutcome> {
+        let profile = worker.policy_assignments()?;
+        let total = calls.len();
+        let mut checkpoint = None;
+        let mut logs = String::new();
+        let mut outcome = None;
+        for (index, (scope, policy, variables)) in calls.into_iter().enumerate() {
+            let (constraints, decision) = self.security.resolve(&scope, &profile, &policy)?;
+            let prefix = scope
+                .step
+                .map_or_else(String::new, |i| format!("Step {} · ", i + 1));
+            self.audit
+                .record(job, &format!("{prefix}{decision}"), None, None);
+            let admitted = worker.constrained(constraints)?;
+            let invocation = playlet::Invocation::Image {
+                command,
+                variables: Some(&variables),
+                workspace: playlet::Workspace {
+                    restore: checkpoint.as_ref(),
+                    capture: index + 1 < total,
+                },
+                progress: scope.step.is_some(),
+            };
+            let audit = self.audit.clone();
+            let original = job.clone();
+            let step_index = scope.step;
+            let output = match admitted
+                .invoke(
+                    crate::image::RUNTIME,
+                    job.task.as_str(),
+                    invocation,
+                    move |phase| {
+                        audit.progress(&original, step_index, &prefix, phase);
+                    },
+                )
+                .await
+            {
+                Ok(output) => output,
+                Err(outcome) => return Ok(outcome),
+            };
+            checkpoint = output.checkpoint;
+            let result = binding.completed(output.report);
+            if total > 1
+                && let JobOutcome::Completed { variables } = &result
+                && let Some(done) =
+                    append_step_report(binding, variables, &mut logs, index + 1 == total)?
+            {
+                return Ok(done);
+            }
+            outcome = Some(result);
+        }
+        outcome.context("Missing task result")
+    }
+}
+fn append_step_report(
+    binding: &Binding,
+    variables: &niro::model::value::Variables,
+    logs: &mut String,
+    last: bool,
+) -> Result<Option<JobOutcome>> {
+    let report = binding
+        .report(variables)?
+        .context("Missing CI step report")?;
+    if let Some(stdout) = report.outputs().get("stdout") {
+        if !logs.is_empty() {
+            logs.push('\n');
+        }
+        logs.push_str(stdout);
+    }
+    if last {
+        let mut outputs = report.outputs().clone();
+        let mut start = logs.len().saturating_sub(63000);
+        while !logs.is_char_boundary(start) {
+            start += 1;
+        }
+        outputs.insert("stdout".into(), logs[start..].to_owned());
+        let combined = if let Some(reason) = report.failure_message() {
+            playlet::Report::failure(reason.into(), outputs)?
+        } else {
+            playlet::Report::success(outputs)?
+        };
+        return Ok(Some(binding.completed(combined)));
+    }
+    Ok(None)
+}
+type Invocation = (crate::security::Scope, crate::security::Request, Value);
+fn dispatch_plan(
+    adapter: &str,
+    scope: crate::security::Scope,
+    policy: crate::security::Request,
+    variables: Value,
+) -> Result<Vec<Invocation>> {
+    let mut calls = vec![];
+    if adapter == gha::process::JOB_TYPE {
+        let plan = &variables["job"];
+        let policy = policy.with_env(&plan["env"])?;
+        let steps = plan["steps"].as_array().context("Expected CI steps")?;
+        ensure!(!steps.is_empty(), "CI job has no steps");
+        for (i, step) in steps.iter().enumerate() {
+            let mut input = variables.clone();
+            input["job"]["steps"] = json!([step]);
+            input["step_index"] = json!(i);
+            input["save_state"] = json!(i + 1 < steps.len());
+            let mut scope = scope.clone();
+            scope.step = Some(i);
+            calls.push((scope, policy.clone().with_env(&step["env"])?, input));
+        }
+    } else {
+        calls.push((scope, policy, variables));
+    }
+    Ok(calls)
 }
 impl Worker for CodeWorker {
     fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
         Box::pin(async move {
             self.execute(job).await.unwrap_or_else(|e| {
+                self.audit
+                    .record(job, &format!("Dispatch refused: {e:#}"), None, None);
                 eprintln!("Image task {} failed: {e:#}", job.task.as_str());
                 JobOutcome::Failed {
                     code: niro::model::text::ErrorCode::new("STUDIO_IMAGE_TASK_FAILED")

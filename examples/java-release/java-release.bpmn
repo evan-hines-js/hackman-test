@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:niro="urn:niro:bpmn:1" id="definitions" targetNamespace="urn:brokkr">
+  <bpmn:process id="workflow_8fe62d7e755005ce4164dcaf5be462fa5c2230d6be9f157eef59a4af176eedf0" isExecutable="true">
+    <bpmn:endEvent id="end" />
+    <bpmn:exclusiveGateway id="guard1" default="skip1" />
+    <bpmn:exclusiveGateway id="guard2" default="skip2" />
+    <bpmn:serviceTask id="job0" name="Build and test executable JAR" niro:jobType="gha-job" ><bpmn:documentation>{&quot;key&quot;:&quot;build&quot;,&quot;name&quot;:&quot;Build and test executable JAR&quot;,&quot;needs&quot;:[],&quot;labels&quot;:[&quot;self-hosted&quot;],&quot;matrix&quot;:{},&quot;steps&quot;:[{&quot;name&quot;:&quot;Compile, unit test and package&quot;,&quot;id&quot;:null,&quot;run&quot;:&quot;cp -r /opt/demo/src /opt/demo/pom.xml .\ncp -r /opt/maven-repo /tmp/repository\nmvn -o -B -ntp -Dmaven.repo.local=/tmp/repository verify &gt; build.log 2&gt;&amp;1 || { tail -60 build.log; exit 1; }\ngrep -E &apos;Tests run:|BUILD SUCCESS&apos; build.log\n&quot;,&quot;with&quot;:{},&quot;env&quot;:{},&quot;if&quot;:null,&quot;continue-on-error&quot;:false,&quot;working-directory&quot;:null,&quot;shell&quot;:null},{&quot;name&quot;:&quot;Run packaged application and stage JAR&quot;,&quot;id&quot;:null,&quot;run&quot;:&quot;cp target/release-label-1.0.0.jar release-label.jar\ntest \&quot;$(java -jar release-label.jar &apos; Java   17 &apos;)\&quot; = &apos;Release Java 17&apos;\nsha256sum release-label.jar\nartifact put release-label.jar\n&quot;,&quot;with&quot;:{},&quot;env&quot;:{},&quot;if&quot;:null,&quot;continue-on-error&quot;:false,&quot;working-directory&quot;:null,&quot;shell&quot;:null}],&quot;env&quot;:{},&quot;defaults&quot;:{},&quot;outputs&quot;:{},&quot;id_token&quot;:false,&quot;timeout_seconds&quot;:21600}</bpmn:documentation></bpmn:serviceTask>
+    <bpmn:serviceTask id="job1" name="Publish release to MinIO" niro:jobType="gha-job" ><bpmn:documentation>{&quot;key&quot;:&quot;publish&quot;,&quot;name&quot;:&quot;Publish release to MinIO&quot;,&quot;needs&quot;:[2],&quot;labels&quot;:[&quot;self-hosted&quot;],&quot;matrix&quot;:{},&quot;steps&quot;:[{&quot;name&quot;:&quot;Verify scanned digest and publish artifacts&quot;,&quot;id&quot;:null,&quot;run&quot;:&quot;artifact publish&quot;,&quot;with&quot;:{},&quot;env&quot;:{},&quot;if&quot;:null,&quot;continue-on-error&quot;:false,&quot;working-directory&quot;:null,&quot;shell&quot;:null}],&quot;env&quot;:{},&quot;defaults&quot;:{},&quot;outputs&quot;:{},&quot;id_token&quot;:false,&quot;timeout_seconds&quot;:21600}</bpmn:documentation></bpmn:serviceTask>
+    <bpmn:serviceTask id="job2" name="Scan packaged JAR with Trivy" niro:jobType="gha-job" ><bpmn:documentation>{&quot;key&quot;:&quot;scan&quot;,&quot;name&quot;:&quot;Scan packaged JAR with Trivy&quot;,&quot;needs&quot;:[0],&quot;labels&quot;:[&quot;self-hosted&quot;],&quot;matrix&quot;:{},&quot;steps&quot;:[{&quot;name&quot;:&quot;Identify Java packages and vulnerabilities&quot;,&quot;id&quot;:null,&quot;run&quot;:&quot;artifact get release-label.jar\nsha256sum release-label.jar | cut -d&apos; &apos; -f1 &gt; scanned.sha256\ncurl --fail-with-body --silent --show-error --max-time 210 -H \&quot;X-Run: $GITHUB_RUN_ID\&quot; -H \&quot;Authorization: Bearer $ARTIFACT_TOKEN\&quot; -H &apos;X-Action: scan&apos; -d &apos;&apos; http://java-artifacts.playlet-lab.svc.cluster.local:8083/object --output trivy.json\nnode /opt/actions/report.cjs trivy.json scan.html\nartifact put trivy.json\nartifact put scan.html\nartifact put scanned.sha256\n&quot;,&quot;with&quot;:{},&quot;env&quot;:{},&quot;if&quot;:null,&quot;continue-on-error&quot;:false,&quot;working-directory&quot;:null,&quot;shell&quot;:null}],&quot;env&quot;:{},&quot;defaults&quot;:{},&quot;outputs&quot;:{},&quot;id_token&quot;:false,&quot;timeout_seconds&quot;:21600}</bpmn:documentation></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="merge1" />
+    <bpmn:exclusiveGateway id="merge2" />
+    <bpmn:exclusiveGateway id="out0" />
+    <bpmn:exclusiveGateway id="out1" />
+    <bpmn:exclusiveGateway id="out2" />
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="take1" sourceRef="guard1" targetRef="job1">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">job2_ok = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="skip1" sourceRef="guard1" targetRef="merge1" />
+    <bpmn:sequenceFlow id="take2" sourceRef="guard2" targetRef="job2">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">job0_ok = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="skip2" sourceRef="guard2" targetRef="merge2" />
+    <bpmn:sequenceFlow id="f1" sourceRef="job0" targetRef="out0" />
+    <bpmn:sequenceFlow id="f3" sourceRef="job1" targetRef="merge1" />
+    <bpmn:sequenceFlow id="f6" sourceRef="job2" targetRef="merge2" />
+    <bpmn:sequenceFlow id="f4" sourceRef="merge1" targetRef="out1" />
+    <bpmn:sequenceFlow id="f7" sourceRef="merge2" targetRef="out2" />
+    <bpmn:sequenceFlow id="f5" sourceRef="out0" targetRef="guard2" />
+    <bpmn:sequenceFlow id="f8" sourceRef="out1" targetRef="end" />
+    <bpmn:sequenceFlow id="f2" sourceRef="out2" targetRef="guard1" />
+    <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="job0" />
+  </bpmn:process>
+</bpmn:definitions>

@@ -210,7 +210,7 @@ export async function browserFlows({ page, base, api }) {
   await other.locator("#feedback").filter({ hasText: "Draft saved" }).waitFor();
   await other.close();
   console.log(
-    "Browser · edit decision conditions, change the default path, move nodes, cancel unsaved navigation",
+    "Browser · edit decision conditions, change the default path, move nodes, preserve edits on navigation",
   );
   const triage = (await api("models/triage")).model.xml;
   await dropFile("Route editor.bpmn", triage);
@@ -257,18 +257,17 @@ export async function browserFlows({ page, base, api }) {
     { steps: 9 },
   );
   await page.mouse.up();
-  assert.notEqual(await node.getAttribute("transform"), oldPos);
+  const nodePositionAfterMove = await node.getAttribute("transform");
+  assert.notEqual(nodePositionAfterMove, oldPos);
   await page.getByTitle("Place Human review").click();
   await canvas.click({ position: { x: 100, y: 120 } });
   await button("Undo").click();
-  const prompt = page.waitForEvent("dialog");
-  const navigating = page
-    .getByRole("link", { name: "Executions", exact: true })
-    .click({ noWaitAfter: true });
-  await (await prompt).dismiss();
-  await navigating;
-  assert.equal(model(), routeId);
-  await save();
+  const savedOnLeave = page.waitForResponse(r => r.request().method() === "PUT");
+  await page.getByRole("link", { name: "Executions", exact: true }).click();
+  assert.equal((await savedOnLeave).status(), 200);
+  await page.waitForURL("**/executions");
+  await open(routeId);
+  assert.equal(await shape("native").getAttribute("transform"), nodePositionAfterMove);
   await publish();
   await launch(routeId, { route: "human" });
   await state("Awaiting review");
@@ -381,7 +380,8 @@ export async function browserFlows({ page, base, api }) {
   await state("Completed");
   await page.getByRole("link", { name: "Open model" }).click();
   await page.waitForURL("**/models/parallel-review");
-  await page.getByRole("link", { name: "Model studio" }).click();
+  await page.getByRole("link", { name: "BPMN studio", exact: true }).click();
+  await page.getByRole("link", { name: /Month's End/ }).click();
   await page.getByRole("heading", { name: "Month's End" }).waitFor();
   const payrollModel = (await api("models/months-end")).model;
   const imported = await api("models", "POST", {
@@ -389,7 +389,7 @@ export async function browserFlows({ page, base, api }) {
     xml: payrollModel.xml.replace(/<bpmndi:BPMNDiagram[\s\S]*?<\/bpmndi:BPMNDiagram>/, ""),
   });
   await open(imported.id);
-  await page.waitForFunction(() => document.querySelectorAll(".djs-connection").length === 19);
+  await page.waitForFunction(() => document.querySelectorAll(".djs-connection").length === 22);
   console.log("Browser · Month's End weekly and month-close reminders, escalation, duplicate suppression and logs");
   for (const [date, key, names] of [
     ["2026-12-25", null, []],
@@ -404,7 +404,7 @@ export async function browserFlows({ page, base, api }) {
     ["2027-01-04", null, []],
   ]) {
     await open("months-end");
-    assert.equal(await page.locator(".djs-connection").count(), 19);
+    assert.equal(await page.locator(".djs-connection").count(), 22);
     await button("Run").click();
     await field("Reporting date").fill(date);
     await button("Start execution").click();
@@ -425,29 +425,29 @@ export async function browserFlows({ page, base, api }) {
     await state("Completed");
     const id = page.url().split("/").pop();
     const run = (await api("runs/" + id)).run;
-    assert.equal(await page.locator(".djs-connection").count(), 19);
+    assert.equal(await page.locator(".djs-connection").count(), 22);
     if (date==="2027-01-01") assert.equal(run.variables.reconciled_clean,false);
     if (date==="2027-01-04") assert.ok(!run.events.some(e=>e.node==="payroll"));
     if (date==="2027-01-03") assert.equal(run.variables.accountant_messages[0].delivery,"Already recorded");
     if (date === "2026-12-28") {
       const cards = page.locator(".output-heading");
       assert.deepEqual(await cards.locator("h3").allTextContents(),
-        ["Check Kimai timesheets", "DM overdue members in Mattermost"]);
-      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 1", "Result 2"]);
+        ["Check Kimai timesheets", "Draft member reminders", "DM overdue members in Mattermost"]);
+      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 1", "Result 2", "Result 3"]);
       assert.deepEqual(await field("Task output").locator("option").allTextContents(),
-        ["All steps", "1 · Check Kimai timesheets", "2 · DM overdue members in Mattermost"]);
+        ["All steps", "1 · Check Kimai timesheets", "2 · Draft member reminders", "3 · DM overdue members in Mattermost"]);
       const [download] = await Promise.all([page.waitForEvent("download"), button("Download outputs").click()]);
       const output = JSON.parse(await readFile(await download.path(), "utf8"));
-      assert.deepEqual(output.map(r => [r.sequence, r.node]), [[1, "timesheets"], [2, "remind"]]);
+      assert.deepEqual(output.map(r => [r.sequence, r.node]), [[1, "timesheets"], [2, "draft_member"], [3, "remind"]]);
       await clickShape(shape("remind"));
-      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 2"]);
+      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 3"]);
       assert.equal(await field("Task output").inputValue(), "remind");
       assert.equal(await page.locator(".task-output").count(), 1);
       await page.locator(".task-output").getByText("Morgan Lee", {exact: true}).waitFor();
       await clickShape(shape("payroll"));
       await page.getByText("This step has not run.").waitFor();
       await field("Task output").selectOption("");
-      assert.equal(await page.locator(".task-output").count(), 2);
+      assert.equal(await page.locator(".task-output").count(), 3);
       await button("Activity").click();
       await page.locator(".timeline").getByText(/Avery Chen.*filed.*skipped/).waitFor();
       await button("Worker calls").click();

@@ -527,3 +527,60 @@ dialog label textarea {
 .output-heading small { margin: 0; color: var(--teal); font-weight: 650; }
 .output-heading h3 { margin: 0; }
 .output-heading time { margin-left: auto; font-size: 12px; color: #52665d; font-variant-numeric: tabular-nums; }
+
+.ci-body { padding: 20px clamp(16px, 3vw, 44px); overflow: auto; }
+.ci-body article { max-width: 72rem; background: white; border: 1px solid var(--rule); border-radius: 6px; padding: 16px 20px; margin-bottom: 12px; }
+.ci-body summary { cursor: pointer; padding: .3rem 0; }
+.ci-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.security-body label, #import label {display:grid;gap:.4rem;margin:.8rem 0}
+.security-body textarea {font: .9rem/1.5 ui-monospace,monospace;width:100%;box-sizing:border-box}
+.security-body section {scroll-margin-top:6rem;margin-bottom:2rem}
+.security-body input {max-width:32rem;margin:.3rem}
+.security-body pre {overflow:auto}
+
+.ci-body fieldset, #properties fieldset {margin:.5rem 0;border:1px solid #c9d5cd}
+.ci-body fieldset label,#properties fieldset label{display:inline-flex;align-items:center;gap:.4rem;margin-right:1rem}
+#properties fieldset input[type=checkbox]{width:auto}
+
+#canvas .step-failed .djs-visual > :first-child {stroke: #a2342a !important; stroke-width: 3px !important}
+.qualification {width: 100%; max-width: 75rem; border-collapse: collapse; background: white; font-variant-numeric: tabular-nums}
+.qualification th, .qualification td {padding: .65rem .85rem; text-align: left; border-bottom: 1px solid var(--rule); vertical-align: top}
+.qualification thead th {background: #e9eeea}
+.qualification-filter {display:inline-flex;align-items:center;gap:.45rem;margin:.25rem 0 .75rem}
+.qualification-filter input {width:auto}
+.qualification td small {display: block; max-width: 32ch; overflow-wrap: anywhere}
+.qualification [data-state=Failed], .qualification [data-state=Interrupted] {color: #a2342a}
+.qualification [data-state=Passed] {color: #0a634a}
+
+.ci-run-meta,.ci-run-links {display:flex; align-items:center; gap:.75rem 1.2rem; flex-wrap:wrap; margin-bottom:1rem}
+.ci-run-meta time,.ci-run-meta>span:not(.ci-state),.ci-jobs small,.ci-runs small,.ci-runs time {color:#50665b}
+.ci-run-links {font-size:.92rem}
+.ci-run-layout {display:grid;grid-template-columns:minmax(12rem,21%) minmax(0,1fr);gap:1.25rem;align-items:start}
+.ci-jobs,.ci-job-panel,.ci-runs {border:1px solid var(--rule);border-radius:.55rem;background:white;overflow:hidden}
+.ci-jobs h2,.ci-job-panel h2 {margin:0;padding:.85rem 1rem;font-size:1.1rem;border-bottom:1px solid var(--rule)}
+.ci-jobs a {display:flex;flex-wrap:wrap;gap:.35rem .6rem;align-items:center;padding:.8rem 1rem;text-decoration:none;border-left:3px solid transparent}
+.ci-jobs a>span:first-child {flex-basis:100%;font-weight:600}
+.ci-jobs a[aria-current] {background:#edf5ef;border-color:var(--teal)}
+.ci-state {display:inline-block;border-radius:1rem;padding:.12rem .65rem;background:#edf0ed;color:#49564e;font-size:.8rem;font-weight:650}
+.ci-state:is([data-state=Succeeded],[data-state=Success]) {background:#dcf1e1;color:#1c643c}
+.ci-state:is([data-state=Failed],[data-state=Incident]) {background:#f9e2df;color:#952e25}
+.ci-state[data-state=Running] {background:#fff0c7;color:#73500a}
+.ci-step {border-bottom:1px solid var(--rule)}
+.ci-step summary {padding:.8rem 1rem;overflow-wrap:anywhere}
+.ci-step summary span,.ci-step summary small {margin-right:.6rem}
+.ci-step summary small {color:#52665d}
+.ci-body .ci-console {background:#152325;color:#e1eee7;font:13px/1.6 ui-monospace,monospace;padding:.8rem 1rem;max-height:55vh;overflow:auto;margin:0;tab-size:4}
+.ci-console:empty {display:none}
+.ci-runs {margin-top:1rem}
+.ci-runs a {display:grid;grid-template-columns:6rem 1fr auto;gap:1rem;align-items:center;padding:1rem;border-bottom:1px solid var(--rule);text-decoration:none}
+.ci-runs a:hover {background:#f1f6f1}
+.ci-runs small {display:block}.ci-runs .ci-state {justify-self:start}
+.ci-body input[type=search] {max-width:32rem}.ci-connection {font-size:.9rem;color:#50665b}
+@media(max-width:800px){.ci-run-layout{grid-template-columns:1fr}.ci-runs a{grid-template-columns:auto 1fr}.ci-runs time{grid-column:2}}
+
+.ci-phase {margin:.7rem 1rem;color:#50665b}
+.ci-phase:empty {display:none}
+.ci-run-links button {margin-left:auto}
+
+.ci-step-link {float:right; margin-left:.6rem; font-size:.85rem}

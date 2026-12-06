@@ -1,11 +1,14 @@
 mod audit;
 mod builtins;
+mod ci_state;
+mod ci_stream;
 mod code;
 mod image;
 mod local;
 mod model;
 mod review;
 mod run;
+mod security;
 mod services;
 mod store;
 use anyhow::{Context, Result};
@@ -31,6 +34,8 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type SandboxPrograms = std::collections::BTreeMap<String, String>;
 type Pins = HashMap<(String, i64), Release>;
 struct Host {
+    security: Arc<security::Security>,
+    demo: std::collections::BTreeMap<String, Vec<Value>>,
     store: Arc<Store>,
     code_runtimes: SandboxPrograms,
     services: Arc<services::Services>,
@@ -74,6 +79,7 @@ fn workers(
     data: &std::path::Path,
     audit: &Arc<audit::Audit>,
     store: &Arc<Store>,
+    security: &Arc<security::Security>,
 ) -> Result<(Workers, SandboxPrograms, Arc<services::Services>)> {
     let profile = std::env::var("HACKMAN_IMAGE_PROFILE").unwrap_or_else(|_| "images".into());
     let Some(playlet) = services::worker("HACKMAN_IMAGE_GOVERNANCE", &profile)? else {
@@ -81,6 +87,7 @@ fn workers(
     };
     let services = services::Services::load(store, &playlet)?;
     let handler = code::CodeWorker {
+        security: security.clone(),
         audit: audit.clone(),
         store: store.clone(),
         playlet,
@@ -108,9 +115,19 @@ async fn main() -> Result<()> {
         .context("Another Hackman host already owns this workspace.")?;
     let store = Arc::new(Store::open(&dir.join("studio.sqlite"))?);
     let audit = audit::Audit::open(&dir.join("execution-audit.sqlite"))?;
-    let (workers, sandbox, services) = workers(&dir, &audit, &store)?;
+    let security = Arc::new(security::Security::open(
+        &dir.join("security.sqlite"),
+        std::env::var("HACKMAN_SECURITY_ADMIN_TOKEN").ok(),
+    )?);
+    let (workers, sandbox, services) = workers(&dir, &audit, &store, &security)?;
     let (engine, history) = local::open(workers)?;
+    let demo = std::env::var_os("HACKMAN_DEMO_SCENARIOS")
+        .map(|file| -> Result<_> { Ok(serde_json::from_reader(std::fs::File::open(file)?)?) })
+        .transpose()?
+        .unwrap_or_default();
     let app = Arc::new(Host {
+        demo,
+        security,
         store,
         code_runtimes: sandbox
             .iter()
@@ -177,17 +194,42 @@ async fn main() -> Result<()> {
 }
 fn routes(app: App) -> Router {
     Router::new()
-        .route("/", get(shell))
+        .route("/", get(ci_home))
+        .route("/models", get(shell))
+        .route("/executions", get(shell))
+        .route("/ci", get(ci_home))
+        .route("/ci/", get(ci_shell))
+        .route("/ci/builds/{id}", get(ci_shell))
+        .route("/api/ci/builds/{id}/events", get(ci_stream::events))
+        .route("/ci/conformance", get(ci_shell))
+        .route(
+            "/security",
+            get(|| async { axum::response::Redirect::permanent("/security/") }),
+        )
+        .route("/security/", get(security_shell))
+        .route(
+            "/ci/policies",
+            get(|| async { axum::response::Redirect::permanent("/security/") }),
+        )
+        .route("/api/security", get(security::view).put(security::save))
+        .route("/api/security/preview", post(security::check))
+        .route("/api/security/review", post(security::decide))
+        .route("/ci/workflows", get(ci_shell))
+        .route("/ci/workflows/{id}", get(ci_shell))
+        .route("/api/ci/workflows", get(ci_workflows))
+        .route("/api/ci/builds", get(ci_builds))
+        .route("/api/ci/policies", get(ci_policies))
         .route("/models/{id}", get(shell))
         .route("/executions/{id}", get(shell))
         .route("/api/code", get(code::list).post(code::register))
         .route("/api/code/{id}", get(code::version))
         .route("/api/code/{id}/publish", post(code::publish))
         .route("/api/code/{id}/tests", post(code::test))
+        .route("/api/demo/{id}/reset", post(reset_demo))
         .route("/api/library", get(library))
         .route("/api/models", post(create))
         .route("/api/import/gha", post(import_gha))
-        .route("/api/models/{id}", get(draft).put(save))
+        .route("/api/models/{id}", get(draft).put(save).delete(archive))
         .route("/api/models/{id}/publish", post(publish))
         .route("/api/models/{id}/versions/{version}", get(publication))
         .route("/api/images", post(image::register))
@@ -232,6 +274,49 @@ async fn shell() -> Html<String> {
         .expect("render shell"),
     )
 }
+async fn ci_home() -> axum::response::Redirect {
+    axum::response::Redirect::temporary("/ci/")
+}
+
+#[derive(Template)]
+#[template(path = "ci.html")]
+struct CiShell;
+
+async fn ci_shell() -> Html<String> {
+    Html(CiShell.render().expect("render CI"))
+}
+
+#[derive(Template)]
+#[template(path = "security.html")]
+struct SecurityShell;
+
+async fn security_shell() -> Html<String> {
+    Html(SecurityShell.render().expect("render security"))
+}
+async fn ci_policies(State(a): State<App>) -> Reply {
+    Ok(Json(json!(a.services.profiles)))
+}
+async fn ci_workflows(State(a): State<App>) -> Reply {
+    let mut found = vec![];
+    for row in a.store.list()? {
+        let id = row["id"].as_str().context("Missing workflow id")?;
+        let d = a.store.draft(id)?;
+        if d["model"]["xml"]
+            .as_str()
+            .is_some_and(ci_state::is_workflow)
+        {
+            found.push(row);
+        }
+    }
+    Ok(Json(json!(found)))
+}
+async fn ci_builds(State(a): State<App>) -> Reply {
+    let Json(mut all) = runs(State(a)).await?;
+    all.as_array_mut()
+        .context("Expected a list of runs")?
+        .retain(|row| row["ci_status"].is_string());
+    Ok(Json(all))
+}
 async fn static_file(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     match asset(path) {
@@ -249,12 +334,16 @@ async fn static_file(uri: axum::http::Uri) -> Response {
     }
 }
 async fn library(State(a): State<App>) -> Reply {
+    let models = a.store.list()?;
+    let visible: std::collections::BTreeSet<_> =
+        models.iter().filter_map(|m| m["id"].as_str()).collect();
     let processes: std::collections::BTreeSet<_> = a
         .pins
         .lock()
         .await
-        .values()
-        .filter_map(|release| match release {
+        .iter()
+        .filter(|((id, _), _)| visible.contains(id.as_str()))
+        .filter_map(|(_, release)| match release {
             Release::Process(p, _) => Some(p.process.as_str().to_owned()),
             _ => None,
         })
@@ -266,7 +355,7 @@ async fn library(State(a): State<App>) -> Reply {
         .chain([AGENT, gha::process::JOB_TYPE])
         .collect();
     Ok(Json(
-        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":Vec::<String>::new(),"image_handles":a.services.handles,"sandbox_programs":a.sandbox,"agent_type":AGENT}),
+        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":models,"native":Vec::<String>::new(),"image_handles":a.services.handles,"sandbox_programs":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]
@@ -311,14 +400,40 @@ async fn import_gha(State(a): State<App>, Json(p): Json<Import>) -> Reply {
 async fn draft(State(a): State<App>, Path(id): Path<String>) -> Reply {
     Ok(Json(a.store.draft(&id)?))
 }
+async fn archive(State(a): State<App>, Path(id): Path<String>) -> Reply {
+    a.store.archive(&id)?;
+    Ok(Json(json!({"archived": true})))
+}
+#[derive(Deserialize)]
+struct DemoRound {
+    round: i64,
+}
+async fn reset_demo(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Json(p): Json<DemoRound>,
+) -> Reply {
+    if !a.demo.contains_key(&id) {
+        return Err(Error(anyhow::anyhow!(
+            "No demo scenarios configured for this workflow"
+        )));
+    }
+    Ok(Json(json!({"round":a.store.reset_demo(&id,p.round)?})))
+}
 async fn publication(State(a): State<App>, Path((id, version)): Path<(String, i64)>) -> Reply {
     let model = a.store.release(&id, version)?;
     let pins = a.pins.lock().await;
-    let schema = match pins.get(&(id, version)) {
+    let schema = match pins.get(&(id.clone(), version)) {
         Some(Release::Process(_, Some(inputs))) => Some(&inputs.schema),
         _ => None,
     };
-    Ok(Json(json!({"model":model,"input_schema":schema})))
+    let demo = match a.demo.get(&id) {
+        Some(scenarios) => Some(json!({"round":a.store.demo_round(&id)?,"scenarios":scenarios})),
+        None => None,
+    };
+    Ok(Json(
+        json!({"model":model,"input_schema":schema,"demo":demo}),
+    ))
 }
 #[derive(Deserialize)]
 struct Edit {
@@ -365,6 +480,9 @@ struct Launch {
     variables: serde_json::Map<String, Value>,
 }
 async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
+    if a.store.archived(&p.model_id)? {
+        return Err(Error(anyhow::anyhow!("This model has been archived.")));
+    }
     let version = match p.version {
         Some(version) => version,
         None => a.store.draft(&p.model_id)?["version"]
@@ -394,6 +512,11 @@ async fn launch_run(
     let bindings = code::bindings(&a.store, &m, &a.code_runtimes, preview)?;
     a.store.pin_code(id, &bindings)?;
     let r = Run {
+        demo_round: if a.demo.contains_key(&model_id) {
+            a.store.demo_round(&model_id)?
+        } else {
+            0
+        },
         id,
         model_id,
         version,
@@ -403,7 +526,8 @@ async fn launch_run(
             .unwrap_or_default()
             .as_millis() as i64,
     };
-    run::start(
+    a.store.insert_run(&r)?;
+    if let Err(error) = run::start(
         a.engine.as_ref(),
         id,
         &m,
@@ -412,8 +536,11 @@ async fn launch_run(
         &a.sandbox,
         &bindings,
     )
-    .await?;
-    a.store.insert_run(&r)?;
+    .await
+    {
+        a.store.remove_run(r.id)?;
+        return Err(Error(error));
+    }
     Ok(Json(json!({"id":id})))
 }
 async fn runs(State(a): State<App>) -> Reply {
@@ -427,7 +554,7 @@ async fn runs(State(a): State<App>) -> Reply {
             continue;
         }
         let document = execution_view(&a, r.id).await?;
-        list.push(json!({"id":r.id,"name":r.name,"version":r.version,"started":r.started,"status":document["run"]["status"]}));
+        list.push(json!({"id":r.id,"model_id":r.model_id,"name":r.name,"version":r.version,"started":r.started,"status":document["run"]["status"],"failed_steps":document["run"]["failed_steps"],"ci_status":document["run"]["ci_status"]}));
     }
     list.sort_by_key(|v| std::cmp::Reverse(v["started"].as_i64()));
     Ok(Json(json!(list)))
@@ -443,6 +570,7 @@ async fn execution_view(a: &App, id: Uuid) -> anyhow::Result<Value> {
         v["events"] = a.history.events(id)?;
     }
     v["worker_calls"] = json!(a.audit.calls(id)?);
+    ci_state::annotate(&m.xml, &mut v)?;
     let finished = matches!(v["status"].as_str(), Some("Completed" | "Ended" | "Failed"));
     let doc = json!({"run":v,"model":m});
     if finished {

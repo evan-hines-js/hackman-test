@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Service
+metadata: {name: inference, namespace: playlet-lab}
+spec:
+  selector: {app: inference}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: inference, namespace: playlet-lab}
+spec:
+  podSelector: {matchLabels: {app: inference}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: hackman}}}]
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: inference, namespace: playlet-lab}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: inference}}
+  template:
+    metadata: {labels: {app: inference}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: proxy
+          image: nginx:1.28-alpine
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              umask 077
+              envsubst '${MODEL_API_KEY} ${MODEL_HOST}' < /config/inference-proxy.conf.template > /tmp/nginx.conf
+              unset MODEL_API_KEY
+              exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+          env:
+            - {name: MODEL_HOST, value: api.deepseek.com}
+            - {name: MODEL_API_KEY, valueFrom: {secretKeyRef: {name: hackman-deepseek, key: DEEPSEEK_API_KEY}}}
+          readinessProbe: {httpGet: {path: /health, port: 8080}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /config, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {medium: Memory}}
+        - {name: config, configMap: {name: hackman-inference}}
