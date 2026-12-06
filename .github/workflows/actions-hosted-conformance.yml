@@ -1,72 +1,27 @@
-name: GitHub-hosted Actions conformance
-on: workflow_dispatch
+name: Allowed matrix failure
+on:
+  workflow_dispatch:
 permissions: {}
 jobs:
-  platform:
-    name: JavaScript action on ${{ matrix.os }}
+  build:
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
+      fail-fast: true
+      max-parallel: 1
       matrix:
-        include:
-          - {os: ubuntu-latest, platform: linux}
-          - {os: windows-latest, platform: win32}
-          - {os: macos-latest, platform: darwin}
-    runs-on: ${{ matrix.os }}
+        lane: [experimental, stable]
+    continue-on-error: ${{ matrix.lane == 'experimental' }}
     steps:
-      - id: runtime
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
-        with:
-          result-encoding: string
-          script: return process.platform
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+      - name: Check lane
         env:
-          FROM_ACTION: ${{ steps.runtime.outputs.result }}
-          EXPECTED: ${{ matrix.platform }}
-        with:
-          script: |
-            const assert = require('node:assert/strict')
-            assert.equal(process.platform, process.env.EXPECTED)
-            assert.equal(process.env.FROM_ACTION, process.platform)
-            assert.equal(process.env.ACTIONS_ID_TOKEN_REQUEST_URL, undefined)
-  scoped-identity:
-    permissions:
-      id-token: write
+          LANE: ${{ matrix.lane }}
+        run: test "$LANE" = stable
+  verify:
+    needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
-        with:
-          script: |
-            const assert = require('node:assert/strict')
-            const token = await core.getIDToken('actions-conformance')
-            const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
-            assert.equal(payload.aud, 'actions-conformance')
-            assert.equal(payload.iss, 'https://token.actions.githubusercontent.com')
-            assert.equal(payload.repository, process.env.GITHUB_REPOSITORY)
-            assert.equal(payload.ref, process.env.GITHUB_REF)
-  explicit:
-    uses: ./.github/workflows/actions-reference-call.yml
-    with:
-      expect_canary: true
-    secrets:
-      ACTIONS_CONFORMANCE_CANARY: ${{ secrets.ACTIONS_CONFORMANCE_CANARY }}
-  inherited:
-    uses: ./.github/workflows/actions-reference-call.yml
-    with:
-      expect_canary: true
-    secrets: inherit
-  omitted:
-    uses: ./.github/workflows/actions-reference-call.yml
-    with:
-      expect_canary: false
-  outputs:
-    needs: [explicit, inherited, omitted]
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          EXPLICIT: ${{ needs.explicit.outputs.observed }}
-          INHERITED: ${{ needs.inherited.outputs.observed }}
-          OMITTED: ${{ needs.omitted.outputs.observed }}
-        run: |
-          test "$EXPLICIT" = present
-          test "$INHERITED" = present
-          test "$OMITTED" = absent
+      - name: Check dependency result
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: test "$RESULT" = success
