@@ -293,6 +293,36 @@ fn config() -> Config {
     }))
     .unwrap()
 }
+#[test]
+fn search_uses_the_same_managed_pool_classification_as_job_pickup() {
+    let mut cfg = config();
+    for (pool, valid) in [("playlet-northline", true), ("stock", false)] {
+        cfg.organizations
+            .get_mut("octo")
+            .unwrap()
+            .search_runner_pool = Some(pool.into());
+        assert_eq!(cfg.validate().is_ok(), valid, "{pool}");
+    }
+}
+
+async fn assert_action_download_resolves_pin(app: &Router, plan: &str, job_auth: &str) {
+    let pin = "a".repeat(40);
+    let actions =
+        json!({"actions":[{"nameWithOwner":"actions/hello-world-javascript-action","ref":pin}]});
+    let info = ok(
+        app,
+        "POST",
+        &format!("{plan}/actions/downloadinfo"),
+        job_auth,
+        actions.to_string(),
+    )
+    .await;
+    assert_eq!(
+        info["actions"][format!("actions/hello-world-javascript-action@{pin}")]["resolvedSha"],
+        pin
+    );
+}
+
 #[tokio::test]
 async fn stock_wire_registers_redelivers_and_finishes_an_unchanged_action() {
     let config = config();
@@ -329,31 +359,10 @@ async fn stock_wire_registers_redelivers_and_finishes_an_unchanged_action() {
         "/octo/_apis/distributedtask/scope/build/plans/{}/events",
         message["plan"]["planId"].as_str().unwrap()
     );
-    let job_auth = format!(
-        "Bearer {}",
-        message
-            .pointer("/resources/endpoints/0/authorization/parameters/AccessToken")
-            .unwrap()
-            .as_str()
-            .unwrap()
-    );
+    let job_auth = job_bearer(&message);
     assert_eq!(http(&app, "POST", &url, &auth, "{}").await.0, 401);
     let plan = url.strip_suffix("/events").unwrap();
-    let pin = "a".repeat(40);
-    let actions =
-        json!({"actions":[{"nameWithOwner":"actions/hello-world-javascript-action","ref":pin}]});
-    let info = ok(
-        &app,
-        "POST",
-        &format!("{plan}/actions/downloadinfo"),
-        &job_auth,
-        actions.to_string(),
-    )
-    .await;
-    assert_eq!(
-        info["actions"][format!("actions/hello-world-javascript-action@{pin}")]["resolvedSha"],
-        pin
-    );
+    assert_action_download_resolves_pin(&app, plan, &job_auth).await;
     let step = message["steps"][0]["id"].as_str().unwrap();
     let log = ok(
         &app,
@@ -376,7 +385,7 @@ async fn stock_wire_registers_redelivers_and_finishes_an_unchanged_action() {
         "PATCH",
         &format!("{plan}/timelines/test/records"),
         &job_auth,
-        json!({"value":[{"id":message["jobId"],"type":"Job","workerName":"stock-runner-01"},{"id":step,"state":"completed","result":"succeeded"}]}).to_string(),
+        json!({"value":[{"id":message["jobId"],"type":"Job","workerName":"stock-runner-01"},{"id":step,"type":"Task","state":"completed","result":"succeeded"},{"id":"extra-post","type":"Task","order":5,"name":"Post cleanup","result":"succeeded"}]}).to_string(),
     )
     .await;
     ok(
@@ -403,6 +412,11 @@ async fn stock_wire_registers_redelivers_and_finishes_an_unchanged_action() {
     )
     .await;
     assert_eq!(shown["conclusion"], "success");
+    assert_eq!(
+        shown["jobs"][0]["runner_steps"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(shown["jobs"][0]["runner_steps"][0]["name"], "Post cleanup");
     assert_eq!(shown["jobs"][0]["runner"], "stock-runner-01");
     assert_eq!(shown["jobs"][0]["steps"][0]["log"], "runner test output");
     assert_eq!(shown["jobs"][0]["steps"][0]["conclusion"], "success");
@@ -536,6 +550,94 @@ async fn a_webhook_is_authenticated_before_selecting_a_repository() {
     host.owner.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_delivery() {
+    use axum::{Json, extract::Query, routing::get};
+    use std::collections::HashMap;
+
+    const SHA: &str = "1234567890123456789012345678901234567890";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    cfg.git_origins.push(origin.parse().unwrap());
+    let forge = Router::new()
+        .route(
+            "/api/v1/repos/octo/demo",
+            get(|| async { Json(json!({"full_name":"octo/demo","default_branch":"main"})) }),
+        )
+        .route(
+            "/api/v1/repos/octo/demo/contents/.github/workflows",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(params["ref"], SHA);
+                Json(json!([{"type":"file","name":"ci.yml"},{"type":"file","name":"build.yml"}]))
+            }),
+        )
+        .route(
+            "/api/v1/repos/octo/demo/raw/.github/workflows/{file}",
+            get(|axum::extract::Path(file): axum::extract::Path<String>,
+                 Query(params): Query<HashMap<String, String>>,
+                 headers: axum::http::HeaderMap| async move {
+                assert_eq!(params["ref"], SHA);
+                assert_eq!(headers["authorization"], "token fixture-read-token");
+                match file.as_str() {
+                    "ci.yml" => "on: push\njobs:\n  call:\n    uses: ./.github/workflows/build.yml",
+                    "build.yml" => "on: workflow_call\njobs:\n  verify:\n    runs-on: self-hosted\n    steps: [{run: echo connected}]",
+                    _ => panic!("unexpected workflow"),
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, forge).await.unwrap() });
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    let connection = ok(&app, "POST", "/api/orgs/octo/repositories", &format!("Bearer {ADMIN}"),
+        json!({"repository":"octo/demo","origin":origin,"webhook_secret":ADMIN,"api_token":"fixture-read-token"}).to_string()).await;
+    let path = format!(
+        "/webhooks/git_repo/octo/{}",
+        connection["id"].as_str().unwrap()
+    );
+    let body = json!({"repository":{"full_name":"octo/demo"},"ref":"refs/heads/main","after":SHA})
+        .to_string();
+    let signature = hex::encode(brando_crypto::hmac_sha256(
+        ADMIN.as_bytes(),
+        body.as_bytes(),
+    ));
+    let mut first = None;
+    for _ in 0..2 {
+        let req = Request::post(&path)
+            .header("x-gitea-event", "push")
+            .header("x-gitea-signature", &signature)
+            .header("x-gitea-delivery", "test-delivery")
+            .body(Body::from(body.clone()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let result: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(result["dispatched"], 1);
+        let id = result["run_ids"][0].as_str().unwrap().to_owned();
+        if let Some(expected) = &first {
+            assert_eq!(&id, expected);
+        }
+        first = Some(id);
+    }
+    let run = ok(
+        &app,
+        "GET",
+        &format!("/api/orgs/octo/runs/{}", first.unwrap()),
+        &format!("Bearer {ADMIN}"),
+        "",
+    )
+    .await;
+    assert!(run["jobs"].as_array().unwrap().iter().any(|job| {
+        job["name"]
+            .as_str()
+            .is_some_and(|name| name.contains("verify"))
+    }));
+    server.abort();
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
 const ARTIFACT_SERVICE: &str = "/twirp/github.actions.results.api.v1.ArtifactService";
 
 async fn artifact_call(app: &Router, method: &str, auth: &str, body: Value) -> Value {
@@ -547,6 +649,15 @@ async fn artifact_call(app: &Router, method: &str, auth: &str, body: Value) -> V
         body.to_string(),
     )
     .await
+}
+
+fn job_bearer(msg: &Value) -> String {
+    format!(
+        "Bearer {}",
+        msg["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"]
+            .as_str()
+            .unwrap()
+    )
 }
 
 async fn delivered_job(app: &Router, listener: &str) -> (Value, String) {
@@ -564,12 +675,7 @@ async fn delivered_job(app: &Router, listener: &str) -> (Value, String) {
         resource["data"]["ResultsServiceUrl"],
         "http://localhost:4000/"
     );
-    let auth = format!(
-        "Bearer {}",
-        resource["authorization"]["parameters"]["AccessToken"]
-            .as_str()
-            .unwrap()
-    );
+    let auth = job_bearer(&msg);
     (msg, auth)
 }
 
@@ -646,6 +752,77 @@ async fn forge_runs_pin_and_serve_the_brokkr_compatibility_archives() {
 }
 
 #[tokio::test]
+async fn cache_reservations_are_immutable_scoped_and_support_partial_downloads() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let listener = register(&app).await;
+    let request = json!({"workflow":"on: push\njobs: {build: {runs-on: self-hosted, steps: [{run: echo}]}}","event":{"repo":"octo/demo","ref":"refs/heads/main","name":"push"}});
+    ok(
+        &app,
+        "POST",
+        "/api/orgs/octo/runs",
+        &format!("Bearer {ADMIN}"),
+        request.to_string(),
+    )
+    .await;
+    let (_, auth) = delivered_job(&app, &listener).await;
+    let call = |method: &str, body: Value| {
+        let path = format!("/twirp/github.actions.results.api.v1.CacheService/{method}");
+        let (app, auth) = (&app, &auth);
+        async move { ok(app, "POST", &path, auth, body.to_string()).await }
+    };
+    let spec = json!({"key":"prefix-exact","version":"linux-v1"});
+    let upload = signed_path(&call("CreateCacheEntry", spec.clone()).await["signed_upload_url"]);
+    assert_eq!(
+        blob_request(&app, "PUT", &upload, "cached file").await.0,
+        201
+    );
+    assert_eq!(
+        call("GetCacheEntryDownloadURL", spec.clone()).await["ok"],
+        false
+    );
+    let mut finalize = spec.clone();
+    finalize["size_bytes"] = json!("11");
+    assert_eq!(call("FinalizeCacheEntryUpload", finalize).await["ok"], true);
+    assert_eq!(call("CreateCacheEntry", spec.clone()).await["ok"], false);
+    assert_eq!(
+        blob_request(&app, "PUT", &upload, "replacement").await.0,
+        409
+    );
+    assert_eq!(
+        call(
+            "GetCacheEntryDownloadURL",
+            json!({"key":"prefix-exact","version":"other"})
+        )
+        .await["ok"],
+        false
+    );
+    let hit = call(
+        "GetCacheEntryDownloadURL",
+        json!({"key":"prefix-other","restore_keys":["prefix-"],"version":"linux-v1"}),
+    )
+    .await;
+    assert_eq!(hit["matched_key"], "prefix-exact");
+    let path = signed_path(&hit["signed_download_url"]);
+    let req = Request::builder()
+        .method("GET")
+        .uri(&path)
+        .header("x-ms-range", "bytes=7-10")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.headers()["content-range"], "bytes 7-10/11");
+    assert_eq!(&to_bytes(res.into_body(), 32).await.unwrap()[..], b"file");
+    assert_eq!(
+        artifact_call(&app, "ListArtifacts", &auth, json!({})).await["artifacts"],
+        json!([])
+    );
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn dependents_download_only_finalized_artifacts_in_committed_block_order() {
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();
@@ -663,28 +840,10 @@ async fn dependents_download_only_finalized_artifacts_in_committed_block_order()
     let request = json!({"workflow_run_backend_id":run["run_id"],"workflow_job_run_backend_id":producer["jobId"],"name":"my-artifact","version":4});
     let reply = artifact_call(&app, "CreateArtifact", &auth, request.clone()).await;
     let upload = signed_path(&reply["signed_upload_url"]);
-    assert_eq!(
-        blob_request(
-            &app,
-            "PUT",
-            &format!("{upload}&comp=block&blockid=Yg%3D%3D"),
-            "world"
-        )
-        .await
-        .0,
-        201
-    );
-    assert_eq!(
-        blob_request(
-            &app,
-            "PUT",
-            &format!("{upload}&comp=block&blockid=YQ%3D%3D"),
-            "hello "
-        )
-        .await
-        .0,
-        201
-    );
+    for (block_id, data) in [("Yg%3D%3D", "world"), ("YQ%3D%3D", "hello ")] {
+        let block = format!("{upload}&comp=block&blockid={block_id}");
+        assert_eq!(blob_request(&app, "PUT", &block, data).await.0, 201);
+    }
     let blocks = "<BlockList><Latest>YQ==</Latest><Latest>Yg==</Latest></BlockList>";
     assert_eq!(
         blob_request(&app, "PUT", &format!("{upload}&comp=blocklist"), blocks)
@@ -1102,7 +1261,7 @@ async fn workspace_and_suite_runners_only_claim_work_from_their_own_pool() {
             org: "octo".into(),
             request: uuid::Uuid::new_v4().to_string(),
             operation: Operation::Pickup {
-                openshell: false,
+                backend: brokkr_agent::Backend::Stock,
                 pool_routes: Default::default(),
                 runner: claims["rid"].as_str().unwrap().into(),
                 defaults: None,

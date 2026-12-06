@@ -20,8 +20,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod cache;
+
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/twirp/github.actions.results.api.v1.CacheService/{method}",
+            post(cache::rpc).layer(DefaultBodyLimit::max(64 << 10)),
+        )
         .route(
             "/twirp/github.actions.results.api.v1.ArtifactService/{method}",
             post(rpc).layer(DefaultBodyLimit::max(64 << 10)),
@@ -54,15 +60,24 @@ async fn write(s: &Api, org: &str, job: &JobId, name: &str, write: Write) -> Res
     }
 }
 fn signed(s: &Api, org: &str, job: &JobId, name: &str, id: i64, kind: &str) -> Result<String> {
-    let sig = auth::mint(
-        &s.key,
-        kind,
+    signed_blob(
+        s,
         org,
-        s.now(),
-        3600,
+        job,
+        id,
+        kind,
         json!({"job":job,"id":id,"name":name}),
     )
-    .map_err(unavailable)?;
+}
+fn signed_blob(
+    s: &Api,
+    org: &str,
+    job: &JobId,
+    id: i64,
+    kind: &str,
+    claims: Value,
+) -> Result<String> {
+    let sig = auth::mint(&s.key, kind, org, s.now(), 3600, claims).map_err(unavailable)?;
     Ok(format!(
         "{}/_brokkr/artifacts/{}/{id}?sig={sig}",
         s.config.origin(),
@@ -99,6 +114,17 @@ struct Params {
     size: Option<Value>,
     hash: Option<String>,
 }
+fn list_artifacts(catalog: &Catalog, job: &JobId, p: &Params, now: i64) -> Json<Value> {
+    let rows=catalog.entries.iter().filter(|(name,a)|a.visible(now) &&
+            p.name_filter.as_ref().is_none_or(|f|f==*name) &&
+            p.id_filter.as_ref().is_none_or(|f|f==&a.id.to_string())).map(|(name,a)|{
+            json!({"workflow_run_backend_id":job.run,"workflow_job_run_backend_id":ident(&job.run,a),
+                "database_id":a.id.to_string(),"name":name,"size":a.bytes().to_string(),"created_at":timestamp(a.created_ms),
+                "digest":a.digest.as_ref().map(|d|format!("sha256:{d}"))})
+        }).collect::<Vec<_>>();
+    Json(json!({"artifacts":rows}))
+}
+
 async fn rpc(
     State(s): State<App>,
     Path(method): Path<String>,
@@ -115,14 +141,7 @@ async fn rpc(
     let now = s.clock.now_millis();
     let catalog = catalog(&s, &org, &job.run).await?;
     if method == "ListArtifacts" {
-        let rows=catalog.entries.iter().filter(|(name,a)|a.visible(now) &&
-            p.name_filter.as_ref().is_none_or(|f|f==*name) &&
-            p.id_filter.as_ref().is_none_or(|f|f==&a.id.to_string())).map(|(name,a)|{
-            json!({"workflow_run_backend_id":job.run,"workflow_job_run_backend_id":ident(&job.run,a),
-                "database_id":a.id.to_string(),"name":name,"size":a.bytes().to_string(),"created_at":timestamp(a.created_ms),
-                "digest":a.digest.as_ref().map(|d|format!("sha256:{d}"))})
-        }).collect::<Vec<_>>();
-        return Ok(Json(json!({"artifacts":rows})));
+        return Ok(list_artifacts(&catalog, &job, &p, now));
     }
     let name = p
         .name
@@ -221,6 +240,7 @@ struct Blob {
     job: JobId,
     name: String,
     artifact: Artifact,
+    version: Option<String>,
 }
 async fn authorized(s: &Api, path: (String, i64), query: &BlobQuery, kind: &str) -> Result<Blob> {
     let claims = auth::verify(&s.key, &query.sig, kind, s.now()).map_err(|_| unauthorized())?;
@@ -230,17 +250,25 @@ async fn authorized(s: &Api, path: (String, i64), query: &BlobQuery, kind: &str)
     if path.0 != job.run || claims["id"].as_i64() != Some(path.1) {
         return Err(unauthorized());
     }
-    let mut catalog = catalog(s, org, &job.run).await?;
-    let artifact = catalog
-        .entries
-        .remove(name)
-        .filter(|a| a.id == path.1 && a.expires_ms.is_none_or(|t| s.clock.now_millis() < t))
-        .ok_or_else(missing)?;
+    let version = claims["version"].as_str().map(str::to_owned);
+    let artifact = if version.is_some() {
+        let scope = claims["scope"].as_str().ok_or_else(unauthorized)?;
+        cache::catalog(s, org, scope)
+            .await?
+            .entries
+            .get(name)
+            .and_then(|e| e.blob().cloned())
+    } else {
+        catalog(s, org, &job.run).await?.entries.remove(name)
+    }
+    .filter(|a| a.id == path.1 && a.expires_ms.is_none_or(|t| s.clock.now_millis() < t))
+    .ok_or_else(missing)?;
     Ok(Blob {
         org: org.into(),
         job,
         name: name.into(),
         artifact,
+        version,
     })
 }
 #[derive(Deserialize)]
@@ -301,7 +329,11 @@ async fn upload(
         }
         _ => return Err(bad("unknown blob operation")),
     };
-    write(&s, &b.org, &b.job, &b.name, op).await?;
+    if let Some(version) = &b.version {
+        cache::write(&s, &b.org, &b.job, &b.name, version, op).await?;
+    } else {
+        write(&s, &b.org, &b.job, &b.name, op).await?;
+    }
     Ok((
         StatusCode::CREATED,
         [
@@ -315,6 +347,7 @@ async fn download(
     State(s): State<App>,
     Path(path): Path<(String, i64)>,
     Query(q): Query<BlobQuery>,
+    headers: HeaderMap,
 ) -> Result<Response> {
     let b = authorized(&s, path, &q, "artifact-download").await?;
     if !b.artifact.visible(s.clock.now_millis()) {
@@ -322,10 +355,55 @@ async fn download(
     }
     let store = crate::artifact_storage::chunks(&s, &b.org, &b.artifact).await?;
     let size = b.artifact.bytes();
+    let mut response = Response::builder()
+        .header(
+            "content-type",
+            if b.version.is_some() {
+                "application/octet-stream"
+            } else {
+                "application/zip"
+            },
+        )
+        .header("accept-ranges", "bytes")
+        .header(
+            "etag",
+            format!("\"{}\"", b.artifact.digest.as_deref().unwrap_or_default()),
+        )
+        .header("x-ms-blob-type", "BlockBlob");
+    let range = if let Some(raw) = headers.get("x-ms-range").or_else(|| headers.get("range")) {
+        let Some(range) = raw.to_str().ok().and_then(|s| byte_range(s, size)) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header("content-range", format!("bytes */{size}"))
+                .body(axum::body::Body::empty())
+                .map_err(unavailable);
+        };
+        response = response.status(StatusCode::PARTIAL_CONTENT).header(
+            "content-range",
+            format!("bytes {}-{}/{size}", range.start, range.end - 1),
+        );
+        range
+    } else {
+        0..size
+    };
     let parts = b.artifact.manifest.ok_or_else(missing)?;
-    Response::builder()
-        .header("content-type", "application/zip")
-        .header("content-length", size)
-        .body(store.body(b.org, parts))
+    response
+        .header("content-length", range.end - range.start)
+        .body(store.body_range(b.org, parts, range))
         .map_err(unavailable)
+}
+
+fn byte_range(header: &str, size: u64) -> Option<std::ops::Range<u64>> {
+    let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().ok()?;
+        return (size > 0 && suffix > 0).then(|| size.saturating_sub(suffix)..size);
+    }
+    let from = start.parse::<u64>().ok()?;
+    let to = if end.is_empty() {
+        size
+    } else {
+        end.parse::<u64>().ok()?.saturating_add(1).min(size)
+    };
+    (from < to).then_some(from..to)
 }

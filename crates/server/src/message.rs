@@ -3,7 +3,7 @@
 use anyhow::Result;
 use brokkr_engine::{
     queue::{Assignment, JobId},
-    workflow::{JobSpec, Step, scalar},
+    workflow::{JobSpec, Step, next_interpolation, scalar},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -26,23 +26,19 @@ pub fn token(s: &str) -> Value {
     let mut rest = s;
     let mut format = String::new();
     let mut args = vec![];
-    while let Some((literal, after)) = rest.split_once("${{") {
-        let mut quoted = false;
-        let end = after.char_indices().find_map(|(i, c)| {
-            if c == '\'' {
-                quoted = !quoted;
-            }
-            (!quoted && after[i..].starts_with("}}")).then_some(i)
-        });
-        let Some(end) = end else { return json!(s) };
-        let expr = after[..end].trim();
-        if literal.is_empty() && args.is_empty() && after[end + 2..].is_empty() {
+    loop {
+        let (literal, expr, suffix) = match next_interpolation(rest) {
+            Ok(Some(parts)) => parts,
+            Ok(None) => break,
+            Err(_) => return json!(s),
+        };
+        if literal.is_empty() && args.is_empty() && suffix.is_empty() {
             return json!({"type":3,"expr":expr});
         }
         format.push_str(&escape(literal));
         format.push_str(&format!("{{{}}}", args.len()));
         args.push(expr);
-        rest = &after[end + 2..];
+        rest = suffix;
     }
     if args.is_empty() {
         return json!(s);
@@ -57,6 +53,9 @@ fn mapping(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
             json!({"type":2,"map":map.iter().map(|(k,v)|json!({"key":k,"value":mapping(v)})).collect::<Vec<_>>()})
+        }
+        Value::Array(items) => {
+            json!({"type":1,"seq":items.iter().map(mapping).collect::<Vec<_>>()})
         }
         _ => token(&scalar(v)),
     }
@@ -163,6 +162,9 @@ fn step(id: &JobId, index: usize, s: &Step) -> Value {
             )
         });
     let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"type":"action","name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"condition":condition(s.condition.as_ref()),"continueOnError":s.continue_on_error,"displayNameToken":token(&name),"reference":reference,"inputs":mapping(&inputs)});
+    if let Some(minutes) = s.timeout_minutes {
+        v["timeoutInMinutes"] = json!(minutes);
+    }
     if !s.env.is_empty() {
         v["environment"] = mapping(&json!(s.env));
     }
@@ -190,6 +192,25 @@ fn snapshot_refs(sources: &Value) -> Vec<String> {
     refs
 }
 
+fn scoped_variables(spec: &JobSpec, workspace: &Workspace, token: &str) -> Value {
+    let mut variables = json!({"system.github.token":{"value":token,"isSecret":true}});
+    if let Some(names) = spec
+        .call_scope
+        .as_ref()
+        .and_then(|scope| scope.secrets.as_ref())
+    {
+        for (alias, source) in names {
+            if let Some(value) = workspace.secrets.get(source) {
+                variables[alias] = json!({"value":value,"isSecret":true});
+            }
+        }
+    } else {
+        for (k, v) in &workspace.secrets {
+            variables[k] = json!({"value":v,"isSecret":true});
+        }
+    }
+    variables
+}
 pub fn build(
     assignment: &Assignment,
     spec: &JobSpec,
@@ -201,14 +222,36 @@ pub fn build(
     let id = &assignment.id;
     let repo = assignment.repo.as_str();
     let git_ref = event["ref"].as_str().unwrap_or("refs/heads/main");
-    let token = workspace.checkout_token.as_deref().unwrap_or_default();
-    let github = json!({"event":event,"event_name":event["name"].as_str().unwrap_or("push"),"repository":repo,"repository_owner":repo.split('/').next(),"ref":git_ref,"ref_name":git_ref.strip_prefix("refs/heads/").or_else(||git_ref.strip_prefix("refs/tags/")).unwrap_or(git_ref),"ref_type":if git_ref.starts_with("refs/tags/"){"tag"}else{"branch"},"sha":event["sha"],"workflow":assignment.workflow,"run_id":id.run,"run_number":"1","run_attempt":"1","job":spec.key,"actor":event["actor"],"server_url":event["server_url"].as_str().unwrap_or("https://github.com"),"token":token});
-    let mut variables = json!({"system.github.token":{"value":token,"isSecret":true}});
-    for (k, v) in &workspace.secrets {
-        variables[k] = json!({"value":v,"isSecret":true});
+    // A repository checkout credential cannot express a called workflow's reduced permissions.
+    let token = if spec.call_scope.is_some() {
+        ""
+    } else {
+        workspace.checkout_token.as_deref().unwrap_or_default()
+    };
+    let projected;
+    let needs = match &spec.dependencies {
+        None => &assignment.needs,
+        Some(bindings) => {
+            projected = bindings
+                .iter()
+                .map(|(name, view)| (name.clone(), view.materialize(&assignment.needs)))
+                .collect();
+            &projected
+        }
+    };
+    let local_job = spec.key.rsplit('.').next().unwrap_or(&spec.key);
+    let github = json!({"event":event.get("github_event").unwrap_or(event),"event_name":event["name"].as_str().unwrap_or("push"),"repository":repo,"repository_owner":repo.split('/').next(),"ref":git_ref,"ref_name":git_ref.strip_prefix("refs/heads/").or_else(||git_ref.strip_prefix("refs/tags/")).unwrap_or(git_ref),"ref_type":if git_ref.starts_with("refs/tags/"){"tag"}else{"branch"},"sha":event["sha"],"workflow":assignment.workflow,"run_id":id.run,"run_number":"1","run_attempt":"1","job":local_job,"actor":event["actor"],"server_url":event["server_url"].as_str().unwrap_or("https://github.com"),"token":token});
+    let variables = scoped_variables(spec, workspace, token);
+    let mut context_data = json!({"github":context(&github),"strategy":context(&json!({"fail-fast":true,"job-index":id.index,"job-total":assignment.job_count})),"matrix":if spec.matrix.is_empty(){Value::Null}else{context(&json!(spec.matrix))},"needs":context(&json!(needs)),"vars":context(&json!(workspace.vars))});
+    if let Some(g) = &spec.strategy {
+        context_data["strategy"] = context(
+            &json!({"fail-fast":g.fail_fast,"job-index":g.index,"job-total":g.total,"max-parallel":g.parallel}),
+        );
     }
-    let mut context_data = json!({"github":context(&github),"strategy":context(&json!({"fail-fast":true,"job-index":id.index,"job-total":assignment.job_count})),"matrix":if spec.matrix.is_empty(){Value::Null}else{context(&json!(spec.matrix))},"needs":context(&json!(&assignment.needs)),"vars":context(&json!(workspace.vars))});
-    if spec.needs.is_empty() {
+    if !spec.inputs.is_empty() {
+        context_data["inputs"] = context(&json!(spec.inputs));
+    }
+    if needs.is_empty() {
         context_data.as_object_mut().map(|m| m.remove("needs"));
     }
     let env = if spec.env.is_empty() {
@@ -221,24 +264,31 @@ pub fn build(
     } else {
         vec![mapping(&json!({"run":spec.defaults}))]
     };
-    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":spec.key,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Vec<_>>()});
+    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":local_job,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Vec<_>>()});
+    if let Some(image) = &spec.container {
+        msg["jobContainer"] = mapping(&json!(image));
+    }
+    if !spec.services.is_empty() {
+        msg["jobServiceContainers"] = mapping(&json!(spec.services));
+    }
     msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
     if let Some(task) = &spec.agent {
         // Missing predecessor output is a task failure, never a failed poll that strands a lease.
-        let context = task.context.as_ref().and_then(|source| {
-            assignment
-                .needs
-                .get(&source.job)?
-                .outputs
-                .get(&source.output)
-        });
+        let context = task
+            .context
+            .as_ref()
+            .and_then(|source| needs.get(&source.job)?.outputs.get(&source.output));
         msg["agentInvocation"] = json!(if task.context.is_some() && context.is_none() {
             brokkr_agent::AgentInvocation::MissingContext
         } else {
             brokkr_agent::AgentInvocation::Ready(brokkr_agent::AgentInput {
                 prompt: match (&task.skills, &assignment.admission) {
                     (Some(skills), Some(admission)) => {
-                        format!("{}\n\n{}", skills.instructions(admission), task.prompt)
+                        format!(
+                            "{}\n\n{}",
+                            skills.instructions(&admission.admission()?),
+                            task.prompt
+                        )
                     }
                     _ => task.prompt.clone(),
                 },

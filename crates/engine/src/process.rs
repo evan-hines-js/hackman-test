@@ -17,6 +17,10 @@ pub struct Process {
 impl Process {
     pub fn compile(jobs: &[JobSpec]) -> Result<Self> {
         ensure!(!jobs.is_empty(), "workflow has no jobs");
+        ensure!(
+            jobs.iter().all(|job| job.call.is_none()),
+            "reusable workflow requires a source resolver"
+        );
         // A script-only change is a distinct deployment even when the DAG is identical.
         let digest = brando_crypto::sha256_hex(&serde_json::to_vec(jobs)?);
         let model = ModelBuilder::new(
@@ -60,11 +64,11 @@ impl Process {
                     })?,
                 }),
             });
-            let completed = if job.needs.is_empty() {
+            let completed = if job.needs.is_empty() && job.condition != Some(false) {
                 graph.link(&entry, &task)?;
                 task
             } else {
-                graph.dependencies(i, &job.needs, &task)?
+                graph.dependencies(i, job, &task, &entry)?
             };
             let exit = if successors[i] > 1 {
                 Gateway::Parallel
@@ -143,9 +147,11 @@ impl Graph {
     fn dependencies(
         &mut self,
         index: usize,
-        needs: &[usize],
+        job: &JobSpec,
         task: &ElementId,
+        root: &ElementId,
     ) -> Result<ElementId> {
+        let needs = &job.needs;
         let skip = ElementId::new(format!("skip{index}"))?;
         let guard = self.gateway(
             format!("guard{index}"),
@@ -160,6 +166,9 @@ impl Graph {
         } else {
             guard.clone()
         };
+        if needs.is_empty() {
+            self.link(root, &entry)?;
+        }
         for predecessor in needs {
             self.link(&ElementId::new(format!("out{predecessor}"))?, &entry)?;
         }
@@ -167,11 +176,16 @@ impl Graph {
             format!("merge{index}"),
             Gateway::Exclusive { default: None },
         )?;
-        let condition = needs
-            .iter()
-            .map(|i| format!("ok{i} = true"))
-            .collect::<Vec<_>>()
-            .join(" and ");
+        let condition = job.condition.map_or_else(
+            || {
+                needs
+                    .iter()
+                    .map(|i| format!("ok{i} = true"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            },
+            |run| run.to_string(),
+        );
         self.flow(
             ElementId::new(format!("take{index}"))?,
             &guard,
@@ -190,14 +204,32 @@ pub struct CompiledWorkflow {
     name: String,
     xml: String,
     source_sha: String,
+    dispatch_inputs: serde_json::Value,
+    concurrency: Option<crate::workflow::Concurrency>,
     jobs: Vec<JobSpec>,
 }
 impl CompiledWorkflow {
+    pub fn process_xml(&self) -> &str {
+        &self.xml
+    }
     pub fn parse(yaml: &str) -> Result<Self> {
         let workflow = crate::workflow::Workflow::parse(yaml)?;
         let jobs = workflow.plan()?;
+        Self::with_jobs(yaml, workflow, jobs)
+    }
+    pub(crate) fn with_jobs(
+        yaml: &str,
+        workflow: crate::workflow::Workflow,
+        jobs: Vec<JobSpec>,
+    ) -> Result<Self> {
+        ensure!(
+            jobs.iter().all(|job| job.call.is_none()),
+            "reusable workflow sources are required"
+        );
         Ok(Self {
             xml: Process::compile(&jobs)?.xml,
+            concurrency: workflow.concurrency,
+            dispatch_inputs: workflow.on["workflow_dispatch"]["inputs"].clone(),
             name: workflow.name.unwrap_or_default(),
             source_sha: brando_crypto::sha256_hex(yaml.as_bytes()),
             jobs,
@@ -220,10 +252,23 @@ impl CompiledWorkflow {
                 metadata.insert(key.into(), v.clone());
             }
         }
+        if let Some(branch) = event["repository"]["default_branch"].as_str() {
+            metadata.insert("default_branch".into(), branch.into());
+        }
         let mut jobs = Vec::with_capacity(self.jobs.len());
-        for spec in self.jobs {
+        let inputs = dispatch_values(&self.dispatch_inputs, event)?;
+        let group = self
+            .concurrency
+            .as_ref()
+            .map(|c| c.resolve(event, &self.name, &inputs))
+            .transpose()?;
+        for mut spec in self.jobs {
+            if spec.call_scope.is_none() {
+                spec.inputs.clone_from(&inputs);
+            }
             let body = store(serde_json::to_vec(&spec)?).await?;
             jobs.push(PreparedJob {
+                strategy: spec.strategy,
                 agent: spec.agent.is_some(),
                 header: JobHeader {
                     name: (spec.name != spec.key).then_some(spec.name),
@@ -240,6 +285,7 @@ impl CompiledWorkflow {
             });
         }
         Ok(PreparedWorkflow {
+            group,
             pool: None,
             name: self.name,
             xml: self.xml,
@@ -248,4 +294,56 @@ impl CompiledWorkflow {
             source_sha: self.source_sha,
         })
     }
+}
+
+/// Keep the event payload intact; the separate inputs context carries the declared types.
+pub(crate) fn dispatch_values(
+    schema: &serde_json::Value,
+    event: &serde_json::Value,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>> {
+    use serde_json::Value;
+    let mut inputs = std::collections::BTreeMap::new();
+    if event["name"] != "workflow_dispatch" {
+        return Ok(inputs);
+    }
+    let Some(declarations) = schema.as_object() else {
+        return Ok(inputs);
+    };
+    for (name, declaration) in declarations {
+        let provided = event["inputs"]
+            .get(name)
+            .or_else(|| declaration.get("default"));
+        ensure!(
+            provided.is_some() || declaration["required"] != true,
+            "missing workflow input {name}"
+        );
+        let value = match declaration["type"].as_str().unwrap_or("string") {
+            "boolean" => match provided {
+                None => Value::Bool(false),
+                Some(Value::Bool(b)) => Value::Bool(*b),
+                Some(v) => Value::Bool(
+                    v.as_str()
+                        .context("expected boolean input")?
+                        .parse()
+                        .context("invalid boolean input")?,
+                ),
+            },
+            "number" => match provided {
+                None => Value::from(0),
+                Some(Value::Number(n)) => Value::Number(n.clone()),
+                Some(v) => Value::Number(
+                    v.as_str()
+                        .context("expected numeric input")?
+                        .parse()
+                        .context("invalid numeric input")?,
+                ),
+            },
+            "choice" | "environment" | "string" => {
+                Value::String(provided.map(crate::workflow::scalar).unwrap_or_default())
+            }
+            kind => anyhow::bail!("unknown workflow input type {kind}"),
+        };
+        inputs.insert(name.clone(), value);
+    }
+    Ok(inputs)
 }

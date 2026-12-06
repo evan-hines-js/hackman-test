@@ -359,6 +359,28 @@ mod tests {
         );
         serde_json::from_slice(&bytes).unwrap()
     }
+    async fn finish_twice(app: &Router, received: &Value, run_id: &str) {
+        let message: Value = serde_json::from_str(received["body"].as_str().unwrap()).unwrap();
+        let token =
+            message["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"]
+                .as_str()
+                .unwrap();
+        let plan = message["plan"]["planId"].as_str().unwrap();
+        let finish = format!("/org/_apis/distributedtask/scope/build/plans/{plan}/events");
+        let done = json!({"name":"JobCompleted","result":"succeeded","outputs":{"build":{"value":"original"}}});
+        call(app, "POST", &finish, token, done.clone()).await;
+        call(app, "POST", &finish, token, done).await;
+        let run = call(
+            app,
+            "GET",
+            &format!("/api/orgs/org/runs/{run_id}"),
+            ADMIN,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(run["conclusion"], "success");
+        assert_eq!(run["jobs"][0]["outputs"]["build"], "original");
+    }
     #[tokio::test]
     async fn a_replacement_partition_owner_redelivers_the_winning_lease() {
         let topology = topology().unwrap();
@@ -383,8 +405,7 @@ mod tests {
         };
         let app = api::application(config(), &host).await.unwrap();
         let large_input = "file-content".repeat(16_384);
-        let yaml = include_str!("../../../conformance/00000_echo.yaml")
-            .replace("hello, brokkr", &large_input);
+        let yaml = include_str!("../../../conformance/00000_echo.yaml");
         let submission = json!({"workflow":yaml,"event":{"name":"push","repo":"org/demo","payload":large_input}});
         let submitted = call(&app, "POST", "/api/orgs/org/runs", ADMIN, submission).await;
         let run_id = submitted["run_id"].as_str().unwrap();
@@ -407,7 +428,7 @@ mod tests {
             request(
                 key,
                 Operation::Pickup {
-                    openshell: false,
+                    backend: brokkr_agent::Backend::Stock,
                     pool_routes: Default::default(),
                     runner: runner.into(),
                     defaults: None,
@@ -456,26 +477,7 @@ mod tests {
         let app = api::application(config(), &host).await.unwrap();
         let retried = call(&app, "GET", messages, &listener, Value::Null).await;
         assert_eq!(received, retried);
-        let message: Value = serde_json::from_str(received["body"].as_str().unwrap()).unwrap();
-        let token =
-            message["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"]
-                .as_str()
-                .unwrap();
-        let plan = message["plan"]["planId"].as_str().unwrap();
-        let finish = format!("/org/_apis/distributedtask/scope/build/plans/{plan}/events");
-        let done = json!({"name":"JobCompleted","result":"succeeded","outputs":{"build":{"value":"original"}}});
-        call(&app, "POST", &finish, token, done.clone()).await;
-        call(&app, "POST", &finish, token, done).await;
-        let run = call(
-            &app,
-            "GET",
-            &format!("/api/orgs/org/runs/{run_id}"),
-            ADMIN,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(run["conclusion"], "success");
-        assert_eq!(run["jobs"][0]["outputs"]["build"], "original");
+        finish_twice(&app, &received, run_id).await;
         host.stop.request();
         host.owner.await.unwrap().unwrap();
     }

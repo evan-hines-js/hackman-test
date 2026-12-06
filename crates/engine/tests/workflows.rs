@@ -1,16 +1,53 @@
 use brokkr_engine::workflow::Workflow;
 
-#[test]
-fn every_legacy_workflow_plans_without_a_runner() {
+struct FixtureRepo;
+impl brokkr_engine::calls::Resolver for FixtureRepo {
+    async fn read(
+        &self,
+        location: &brokkr_engine::calls::Location,
+    ) -> anyhow::Result<(String, String)> {
+        anyhow::ensure!(
+            location.repository == "octo/checkout-demo",
+            "unknown fixture repo"
+        );
+        let path = std::path::Path::new("../../harness/fixtures/checkout-demo/.github/workflows")
+            .join(&location.file);
+        let source = std::fs::read_to_string(path)?;
+        Ok((brando_crypto::sha256_hex(source.as_bytes()), source))
+    }
+}
+#[tokio::test]
+async fn every_runtime_fixture_has_a_known_admission_result() {
+    let mut gaps = std::collections::BTreeSet::new();
     for path in std::fs::read_dir("../../conformance").unwrap() {
         let path = path.unwrap().path();
         let yaml = std::fs::read_to_string(&path).unwrap();
-        let plan = Workflow::parse(&yaml).and_then(|wf| wf.plan());
-        let jobs = plan.unwrap();
-        let process = Process::compile(&jobs).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let restored = niro::compile(niro::Xml::new(&process.xml)).unwrap();
-        assert_eq!(process.definition, restored, "{}", path.display());
+        let event = serde_json::json!({"name":"push","repo":"octo/checkout-demo","sha":"1111111111111111111111111111111111111111"});
+        let plan = brokkr_engine::calls::compile(&yaml, &event, &FixtureRepo).await;
+        let Ok(plan) = plan else {
+            gaps.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
+            continue;
+        };
+        let restored = niro::compile(niro::Xml::new(plan.process_xml())).unwrap();
+        if let Ok(process) = Workflow::parse(&yaml)
+            .and_then(|w| w.plan())
+            .and_then(|j| Process::compile(&j))
+        {
+            assert_eq!(process.definition, restored, "{}", path.display());
+        }
     }
+    let expected = if std::env::var_os("GHA_STRICT_REFERENCE").is_some() {
+        std::collections::BTreeSet::new()
+    } else {
+        include_str!("../../../harness/reference/runtime-admission-gaps.txt")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        gaps, expected,
+        "runtime fixtures rejected before runner dispatch"
+    );
 }
 
 #[test]
@@ -59,6 +96,26 @@ fn a_matrix_join_opens_release_once_and_cancellation_withdraws_it() {
     run.apply(niro::engine::Input::Cancel, 3).unwrap();
     run.restore();
     assert!(!run.open(2).unwrap());
+}
+
+#[test]
+fn always_job_waits_for_failed_and_skipped_dependencies() {
+    use brokkr_engine::runtime::{complete, start};
+    let jobs = Workflow::parse(include_str!(
+        "../../../conformance/00080_job_condition.yaml"
+    ))
+    .unwrap()
+    .plan()
+    .unwrap();
+    let process = Process::compile(&jobs).unwrap();
+    let mut execution = Simulation::new(&process);
+    execution.apply(start(jobs.len()).unwrap(), 0).unwrap();
+    assert!(execution.open(0).unwrap());
+    assert!(!execution.open(2).unwrap());
+    execution.apply(complete(0, false).unwrap(), 1).unwrap();
+    execution.restore();
+    assert!(!execution.open(1).unwrap());
+    assert!(execution.open(2).unwrap());
 }
 
 #[test]

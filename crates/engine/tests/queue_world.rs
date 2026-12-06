@@ -247,7 +247,7 @@ impl World for QueueWorld {
             Action::Poll(org, r) => (
                 org,
                 Operation::Pickup {
-                    openshell: false,
+                    backend: brokkr_agent::Backend::Stock,
                     pool_routes: Default::default(),
                     runner: r.to_string(),
                     defaults: None,
@@ -415,7 +415,7 @@ async fn simulate_sandbox(job: &str) {
         })
         .await
         .unwrap();
-    plan.pool = Some("openshell-ci".into());
+    plan.pool = Some("playlet-ci".into());
     let mut world = QueueWorld::default();
     let runner = "sandbox";
     world
@@ -443,10 +443,10 @@ async fn simulate_sandbox(job: &str) {
         .unwrap();
     let mut current = None;
     for (number, exception) in [false, true, false].into_iter().enumerate() {
-        let mut registry = serde_json::json!({"agents":{"sandbox":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1},"providers":["forge"]}}},
+        let mut registry = serde_json::json!({"workers":{"sandbox":{"labels":{"env":"prod"},"sandbox":{"policy":{"version":1},"providers":["forge"]}}},
                 "policies":{"production":rule},"exceptions":[]});
         if exception {
-            registry["exceptions"] = serde_json::json!([{"agent":"sandbox","policy":"production","reason":"approved for test","expires_at":10,"approved_requirement":rule}]);
+            registry["exceptions"] = serde_json::json!([{"worker":"sandbox","policy":"production","reason":"approved for test","expires_at":10,"approved_requirement":rule}]);
         }
         let document =
             serde_json::json!({"revision":number.to_string(),"governance":registry}).to_string();
@@ -470,20 +470,20 @@ async fn simulate_sandbox(job: &str) {
 fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
     let held = HeldRows::of(rows.clone());
     for now in [9_999, 10_000, 10_001] {
-        for openshell in [false, true] {
+        for backend in [brokkr_agent::Backend::Stock, brokkr_agent::Backend::Playlet] {
             let command = Request {
                 org: "0".into(),
                 request: "poll".into(),
                 operation: Operation::Pickup {
                     runner: "sandbox".into(),
-                    openshell,
+                    backend,
                     defaults: None,
                     pool_routes: BTreeMap::new(),
                 },
             };
             let mut ctx = Ctx::at(now, command.route(), 0, brando_crypto::sha256);
             let decision = Queue::decide(&state::items(&held), &command, &mut ctx);
-            let allowed = openshell && exception && now < 10_000;
+            let allowed = backend == brokkr_agent::Backend::Playlet && exception && now < 10_000;
             assert_eq!(
                 decision
                     .facts()
@@ -493,8 +493,8 @@ fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
             );
             if allowed {
                 assert!(matches!(decision.reply(), Some(Reply::Assignment(a)) if
-                    a.admission.as_ref().is_some_and(|admission| admission.excepted == ["production"])));
-            } else if openshell {
+                    a.admission.as_ref().is_some_and(|admission| admission.admission().unwrap().disposition("production") == Some(brokkr_agent::policy::Disposition::Excepted))));
+            } else if backend == brokkr_agent::Backend::Playlet {
                 assert!(matches!(decision.reply(), Some(Reply::PolicyDenied(_))));
             } else {
                 assert!(matches!(decision.reply(), Some(Reply::Unregistered)));

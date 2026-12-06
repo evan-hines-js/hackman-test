@@ -63,7 +63,13 @@ pub enum Update {
     },
 }
 fn store_in_use(items: &Items<State>, id: &str, now: i64) -> bool {
-    items.each(State::ARTIFACTS).any(|(run_id, catalog)| {
+    items.each(State::CACHE).any(|(_, cache)| {
+        cache.entries.values().any(|e| {
+            e.blob().is_some_and(|a| {
+                a.store.as_deref() == Some(id) && a.expires_ms.is_none_or(|t| now < t)
+            })
+        })
+    }) || items.each(State::ARTIFACTS).any(|(run_id, catalog)| {
         let run = items.get(State::RUN, &run_id);
         catalog.entries.values().any(|a| {
             a.store.as_deref() == Some(id)
@@ -86,8 +92,7 @@ impl Update {
             Self::Governance {
                 previous, document, ..
             } => {
-                let revision: brokkr_agent::policy::Revision = serde_json::from_str(document)?;
-                revision.governance.validate()?;
+                serde_json::from_str::<brokkr_agent::policy::Revision>(document)?;
                 ensure!(
                     items.get(State::GOVERNANCE, &0) == previous.as_ref(),
                     "policy changed; reload before saving"

@@ -5,6 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Map = BTreeMap<String, Value>;
 
+/// Split the next Actions interpolation, preserving braces inside quoted expression strings.
+pub fn next_interpolation(source: &str) -> Result<Option<(&str, &str, &str)>> {
+    let Some((literal, rest)) = source.split_once("${{") else {
+        return Ok(None);
+    };
+    let mut quoted = false;
+    for (index, ch) in rest.char_indices() {
+        if ch == '\'' {
+            quoted = !quoted;
+        } else if !quoted && rest[index..].starts_with("}}") {
+            let expression = rest[..index].trim();
+            ensure!(!expression.is_empty(), "empty Actions expression");
+            return Ok(Some((literal, expression, &rest[index + 2..])));
+        }
+    }
+    anyhow::bail!("unterminated Actions expression")
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Step {
@@ -20,6 +38,8 @@ pub struct Step {
     pub condition: Option<Value>,
     #[serde(default)]
     pub continue_on_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<std::num::NonZeroU32>,
     pub working_directory: Option<String>,
     pub shell: Option<String>,
 }
@@ -30,21 +50,64 @@ struct Job {
     #[serde(default)]
     name: Option<String>,
     needs: Option<Strings>,
+    #[serde(rename = "if")]
+    condition: Option<Value>,
     runs_on: Option<Strings>,
+    container: Option<ContainerSpec>,
+    #[serde(default)]
+    services: BTreeMap<String, ContainerSpec>,
     #[serde(default)]
     steps: Vec<Step>,
     agent: Option<brokkr_agent::AgentTask>,
     uses: Option<String>,
-    with: Option<brokkr_agent::AgentTask>,
+    with: Option<Value>,
+    secrets: Option<Value>,
     strategy: Option<Strategy>,
     #[serde(default)]
     outputs: Map,
     #[serde(default)]
     env: Map,
     defaults: Option<Defaults>,
-    permissions: Option<Value>,
+    permissions: Option<crate::permissions::Permissions>,
     timeout_minutes: Option<f64>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContainerSpec {
+    Image(String),
+    Definition(ContainerDefinition),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerDefinition {
+    image: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    env: Map,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<ContainerPort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    volumes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credentials: Option<RegistryCredentials>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ContainerPort {
+    Number(u16),
+    Mapping(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistryCredentials {
+    username: String,
+    password: String,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Strings {
@@ -64,6 +127,10 @@ impl Strings {
 #[serde(deny_unknown_fields)]
 struct Strategy {
     matrix: Map,
+    #[serde(rename = "fail-fast")]
+    fail_fast: Option<bool>,
+    #[serde(rename = "max-parallel")]
+    parallel: Option<std::num::NonZeroU32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,15 +139,77 @@ struct Defaults {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "kebab-case")]
+pub(crate) enum Concurrency {
+    Group(String),
+    Options {
+        group: String,
+        #[serde(default)]
+        cancel_in_progress: bool,
+    },
+}
+
+impl Concurrency {
+    pub(crate) fn resolve(
+        &self,
+        event: &Value,
+        workflow: &str,
+        inputs: &Map,
+    ) -> Result<crate::queue::RunGroup> {
+        let (source, replace) = match self {
+            Self::Group(group) => (group, false),
+            Self::Options {
+                group,
+                cancel_in_progress,
+            } => (group, *cancel_in_progress),
+        };
+        let repo = event["repo"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("concurrency requires a repository"))?;
+        let mut rest = source.as_str();
+        let mut key = String::new();
+        while let Some((text, expression)) = rest.split_once("${{") {
+            key.push_str(text);
+            let (expression, remaining) = expression
+                .split_once("}}")
+                .ok_or_else(|| anyhow::anyhow!("unclosed concurrency expression"))?;
+            let expression = expression.trim();
+            let val = match expression {
+                "github.workflow" => workflow.into(),
+                "github.repository" => repo.into(),
+                "github.ref" | "github.sha" | "github.actor" => scalar(&event[&expression[7..]]),
+                _ if expression.starts_with("inputs.") => {
+                    inputs.get(&expression[7..]).map(scalar).unwrap_or_default()
+                }
+                _ => anyhow::bail!("unsupported concurrency expression {expression}"),
+            };
+            key.push_str(&val);
+            rest = remaining;
+        }
+        key.push_str(rest);
+        ensure!(!key.is_empty(), "empty concurrency group");
+        Ok(crate::queue::RunGroup {
+            repository: repo.to_lowercase(),
+            name: key.to_lowercase(),
+            replace,
+            order: 0,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
     pub name: Option<String>,
+    #[serde(rename = "description")]
+    _description: Option<String>,
+    pub(crate) concurrency: Option<Concurrency>,
     #[serde(default)]
     pub on: Value,
     #[serde(default)]
     env: Map,
     defaults: Option<Defaults>,
-    permissions: Option<Value>,
+    pub(crate) permissions: Option<crate::permissions::Permissions>,
     jobs: BTreeMap<String, Job>,
 }
 
@@ -88,11 +217,29 @@ pub struct Workflow {
 pub struct JobSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<brokkr_agent::AgentTask>,
+    #[serde(skip)]
+    pub(crate) call: Option<crate::calls::Call>,
+    #[serde(skip)]
+    pub(crate) requested_permissions: Option<crate::permissions::Permissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_scope: Option<crate::calls::Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<BTreeMap<String, crate::calls::DependencyView>>,
     pub key: String,
     pub name: String,
     pub needs: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub services: BTreeMap<String, ContainerSpec>,
     pub labels: Vec<String>,
     pub matrix: Map,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<MatrixGroup>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub inputs: Map,
     pub steps: Vec<Step>,
     pub env: Map,
     pub defaults: BTreeMap<String, String>,
@@ -101,16 +248,40 @@ pub struct JobSpec {
     pub timeout_seconds: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
+pub struct MatrixGroup {
+    pub key: String,
+    pub index: usize,
+    pub total: usize,
+    pub parallel: usize,
+    pub fail_fast: bool,
+}
+
 impl Job {
-    fn agent_task(&self) -> Result<Option<&brokkr_agent::AgentTask>> {
+    fn is_call(&self) -> bool {
+        self.uses.as_deref().is_some_and(|r| r != "brokkr/agent@v1")
+    }
+    fn agent_task(&self) -> Result<Option<brokkr_agent::AgentTask>> {
+        if self.is_call() {
+            return Ok(None);
+        }
+        ensure!(
+            self.secrets.is_none(),
+            "job secrets require a reusable workflow"
+        );
         let task = match (&self.agent, self.uses.as_deref(), &self.with) {
             (None, None, None) => return Ok(None),
-            (Some(task), None, None) | (None, Some("brokkr/agent@v1"), Some(task)) => task,
+            (Some(task), None, None) => task.clone(),
+            (None, Some("brokkr/agent@v1"), Some(inputs)) => {
+                serde_json::from_value(inputs.clone())?
+            }
             _ => anyhow::bail!("expected agent or uses: brokkr/agent@v1 with task inputs"),
         };
         task.validate()?;
         ensure!(
             self.steps.is_empty()
+                && self.container.is_none()
+                && self.services.is_empty()
                 && self.runs_on.is_none()
                 && self.outputs.is_empty()
                 && self.env.is_empty()
@@ -131,6 +302,109 @@ impl Job {
     }
 }
 
+/// The two path components shared by action and reusable-workflow references.
+pub fn repository_parts(full: &str) -> Option<(&str, &str)> {
+    let (owner, repo) = full.split_once('/')?;
+    [owner, repo]
+        .iter()
+        .all(|p| {
+            !p.is_empty()
+                && !matches!(*p, "." | "..")
+                && p.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+        .then_some((owner, repo))
+}
+
+fn validate_id(id: &str, seen: &mut BTreeSet<String>) -> Result<()> {
+    let valid = id.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && !id.starts_with("__")
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+    ensure!(valid, "invalid workflow identifier {id}");
+    ensure!(
+        seen.insert(id.to_ascii_lowercase()),
+        "duplicate workflow identifier {id}"
+    );
+    Ok(())
+}
+
+// Validate the interface before a workflow is admitted, even if this run was
+// triggered by a different event. Dispatch values are bound later at submission.
+fn validate_event_interfaces(on: &Value) -> Result<()> {
+    let Some(events) = on.as_object() else {
+        return Ok(());
+    };
+    for (event, configuration) in events {
+        let callable = event == "workflow_call";
+        let dispatch = event == "workflow_dispatch";
+        if !(callable || dispatch) {
+            ensure!(
+                configuration.get("inputs").is_none(),
+                "{event} cannot declare inputs"
+            );
+            continue;
+        }
+        if configuration.is_null() {
+            continue;
+        }
+        let sections = configuration
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("{event} requires a mapping"))?;
+        for (section, definitions) in sections {
+            let allowed: &[&str] = match section.as_str() {
+                "inputs" if callable => &["type", "default", "description", "required"],
+                "inputs" => &["type", "default", "description", "required", "options"],
+                "secrets" if callable => &["description", "required"],
+                "outputs" if callable => &["description", "value"],
+                _ if dispatch => continue,
+                _ => anyhow::bail!("unknown {event} property {section}"),
+            };
+            if dispatch && definitions.is_null() {
+                continue;
+            }
+            let definitions = definitions
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("{event}.{section} requires a mapping"))?;
+            for (name, declaration) in definitions {
+                if (dispatch || section == "secrets") && declaration.is_null() {
+                    continue;
+                }
+                if section == "secrets" && declaration.is_null() {
+                    continue;
+                }
+                let fields = declaration.as_object().ok_or_else(|| {
+                    anyhow::anyhow!("{event}.{section}.{name} requires a mapping")
+                })?;
+                for key in fields.keys() {
+                    ensure!(
+                        allowed.contains(&key.as_str()),
+                        "unknown {event}.{section}.{name} property {key}"
+                    );
+                }
+                if section == "inputs" {
+                    let kind = fields.get("type").and_then(Value::as_str);
+                    ensure!(
+                        matches!(kind, Some("boolean" | "number" | "string"))
+                            || (dispatch
+                                && (matches!(kind, Some("choice" | "environment"))
+                                    || !fields.contains_key("type"))),
+                        "invalid or missing type for {event} input {name}"
+                    );
+                }
+                if section == "outputs" {
+                    ensure!(
+                        fields.get("value").is_some_and(Value::is_string),
+                        "workflow_call output {name} requires a value"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Workflow {
     pub fn parse(yaml: &str) -> Result<Self> {
         Ok(serde_yaml::from_str(yaml)?)
@@ -138,10 +412,42 @@ impl Workflow {
 
     pub fn plan(&self) -> Result<Vec<JobSpec>> {
         ensure!(!self.jobs.is_empty(), "workflow has no jobs");
+        validate_event_interfaces(&self.on)?;
         let mut specs = Vec::new();
         let mut groups = BTreeMap::new();
+        let mut job_ids = BTreeSet::new();
+        static REMOTE_ACTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^[^/@:]+/[^/@:]+(?:/[^@]+)?@[^@]+$").unwrap()
+        });
         for (key, job) in &self.jobs {
-            if job.agent_task()?.is_none() {
+            validate_id(key, &mut job_ids)?;
+            let mut step_ids = BTreeSet::new();
+            for step in &job.steps {
+                if let Some(id) = &step.id {
+                    validate_id(id, &mut step_ids)?;
+                }
+                if let Some(reference) = &step.uses {
+                    let local = reference.strip_prefix("./").is_some_and(|p| !p.is_empty());
+                    let image = reference.strip_prefix("docker://").is_some_and(|p| {
+                        !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace)
+                    });
+                    ensure!(
+                        local || image || REMOTE_ACTION.is_match(reference),
+                        "invalid action reference {reference}"
+                    );
+                }
+                if let Some(script) = &step.run {
+                    ensure!(
+                        script.encode_utf16().count() <= 21000,
+                        "step script exceeds 21000 characters"
+                    );
+                    let mut remaining = script.as_str();
+                    while let Some((_, _, suffix)) = next_interpolation(remaining)? {
+                        remaining = suffix;
+                    }
+                }
+            }
+            if !job.is_call() && job.agent_task()?.is_none() {
                 ensure!(
                     job.runs_on.is_some() && !job.steps.is_empty(),
                     "{key}: job requires runs-on and steps"
@@ -156,8 +462,17 @@ impl Workflow {
             let matrix = combinations(job.strategy.as_ref())?;
             let first = specs.len();
             ensure!(first + matrix.len() <= 256, "workflow exceeds 256 jobs");
-            for values in matrix {
-                specs.push(self.spec(key, job, values)?);
+            let total = matrix.len();
+            for (index, values) in matrix.into_iter().enumerate() {
+                let mut spec = self.spec(key, job, values)?;
+                spec.strategy = job.strategy.as_ref().map(|strategy| MatrixGroup {
+                    key: key.clone(),
+                    index,
+                    total,
+                    parallel: strategy.parallel.map_or(total, |n| n.get() as usize),
+                    fail_fast: strategy.fail_fast.unwrap_or(true),
+                });
+                specs.push(spec);
             }
             groups.insert(key.clone(), first..specs.len());
         }
@@ -189,7 +504,9 @@ impl Workflow {
             defaults.extend(level.run.clone());
         }
         let base = job.name.as_deref().unwrap_or(key);
-        let name = if matrix.is_empty() {
+        let name = if base.contains("${{") {
+            matrix_text(base, &matrix)?
+        } else if matrix.is_empty() {
             base.into()
         } else {
             format!(
@@ -204,20 +521,70 @@ impl Workflow {
             "invalid timeout for {key}"
         );
         Ok(JobSpec {
-            agent: job.agent_task()?.cloned(),
+            agent: job.agent_task()?,
+            call: if job.is_call() {
+                ensure!(
+                    job.agent.is_none()
+                        && job.runs_on.is_none()
+                        && job.steps.is_empty()
+                        && job.env.is_empty()
+                        && job.outputs.is_empty()
+                        && job.defaults.is_none()
+                        && job.container.is_none()
+                        && job.services.is_empty()
+                        && job.timeout_minutes.is_none(),
+                    "a workflow call cannot also declare a runner job"
+                );
+                Some(crate::calls::Call::new(
+                    job.uses.as_deref().unwrap(),
+                    job.with.as_ref(),
+                    job.secrets.as_ref(),
+                )?)
+            } else {
+                None
+            },
+            requested_permissions: perm.cloned(),
+            call_scope: None,
+            dependencies: None,
             key: key.into(),
             name,
             needs: vec![],
+            condition: match job.condition.as_ref() {
+                None | Some(Value::Null) | Some(Value::Bool(true)) => None,
+                Some(Value::Bool(false)) => Some(false),
+                Some(Value::String(text)) => {
+                    let text = text.trim();
+                    let inner = text
+                        .strip_prefix("${{")
+                        .and_then(|s| s.strip_suffix("}}"))
+                        .unwrap_or(text)
+                        .trim();
+                    match inner.to_ascii_lowercase().as_str() {
+                        "always()" => Some(true),
+                        "" | "true" | "success()" => None,
+                        "false" => Some(false),
+                        _ => anyhow::bail!("unsupported job condition {text}"),
+                    }
+                }
+                Some(_) => anyhow::bail!("invalid job condition"),
+            },
+            container: job.container.clone(),
+            services: job.services.clone(),
             labels: job
                 .runs_on
                 .as_ref()
-                .map_or_else(Vec::new, |r| r.list().to_vec()),
+                .map_or(&[][..], Strings::list)
+                .iter()
+                .map(|label| matrix_text(label, &matrix))
+                .collect::<Result<Vec<_>>>()?,
+            strategy: None,
             matrix,
+            inputs: Map::new(),
             steps: job.steps.clone(),
             env,
             defaults,
             outputs: job.outputs.clone(),
-            id_token: perm.is_some_and(|p| p == "write-all" || p["id-token"] == "write"),
+            id_token: perm.is_some_and(crate::permissions::Permissions::permits_oidc),
             timeout_seconds: (minutes * 60.).ceil() as u64,
         })
     }
@@ -233,22 +600,40 @@ impl Workflow {
             },
             _ => return Ok(false),
         };
-        if name == "repository_dispatch" {
-            return Ok(filter
-                .get("types")
-                .is_none_or(|x| strings(x).contains(&event["action"].as_str().unwrap_or(""))));
+        if let Some(types) = filter.get("types")
+            && !strings(types).contains(&event["action"].as_str().unwrap_or(""))
+        {
+            return Ok(false);
         }
-        if name != "push" {
+        let reference = event["ref"].as_str().unwrap_or("");
+        let branch = match name {
+            "push" if reference.starts_with("refs/tags/") => {
+                return matches_ref(
+                    filter,
+                    "tags",
+                    "branches",
+                    reference.trim_start_matches("refs/tags/"),
+                );
+            }
+            "push" => reference.strip_prefix("refs/heads/").unwrap_or(reference),
+            "pull_request" | "pull_request_target" => {
+                event["pull_request"]["base"]["ref"].as_str().unwrap_or("")
+            }
+            "workflow_run" => event["workflow_run"]["head_branch"].as_str().unwrap_or(""),
+            _ => return Ok(true),
+        };
+        if !matches_ref(filter, "branches", "tags", branch)? {
+            return Ok(false);
+        }
+        if filter.get("paths").is_none() && filter.get("paths-ignore").is_none() {
             return Ok(true);
         }
-        let branch = event["ref"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("refs/heads/"));
-        let paths = strings(&event["changed_files"]);
-        Ok(patterns(
-            filter.get("branches"),
-            &branch.into_iter().collect::<Vec<_>>(),
-        )? && patterns(filter.get("paths"), &paths)?)
+        let files = strings(&event["changed_files"]);
+        let include = patterns(filter.get("paths"))?;
+        let ignore = patterns(filter.get("paths-ignore"))?;
+        Ok(files.iter().any(|file| {
+            matches_patterns(&include, file, true) && !matches_patterns(&ignore, file, false)
+        }))
     }
 }
 
@@ -259,34 +644,58 @@ fn strings(value: &Value) -> Vec<&str> {
         _ => vec![],
     }
 }
-fn patterns(filter: Option<&Value>, candidates: &[&str]) -> Result<bool> {
-    let Some(filter) = filter else {
-        return Ok(true);
-    };
-    let mut positive = vec![];
-    let mut negative = vec![];
-    for s in strings(filter) {
-        let (pattern, set) = match s.strip_prefix('!') {
-            Some(p) => (p, &mut negative),
-            None => (s, &mut positive),
-        };
-        let mut regex = String::from(r"\A");
+
+fn matches_ref(filter: &Value, kind: &str, other: &str, reference: &str) -> Result<bool> {
+    let include = filter.get(kind);
+    let ignore = filter.get(format!("{kind}-ignore"));
+    if include.is_none() && ignore.is_none() {
+        return Ok(filter.get(other).is_none() && filter.get(format!("{other}-ignore")).is_none());
+    }
+    Ok(matches_patterns(&patterns(include)?, reference, true)
+        && !matches_patterns(&patterns(ignore)?, reference, false))
+}
+
+fn matches_patterns(patterns: &[(bool, regex::Regex)], value: &str, when_empty: bool) -> bool {
+    if patterns.is_empty() {
+        return when_empty;
+    }
+    patterns
+        .iter()
+        .rev()
+        .find(|(_, pattern)| pattern.is_match(value))
+        .is_some_and(|(include, _)| *include)
+}
+
+fn patterns(filter: Option<&Value>) -> Result<Vec<(bool, regex::Regex)>> {
+    let mut compiled = Vec::new();
+    for s in filter.into_iter().flat_map(strings) {
+        let pattern = s.strip_prefix('!').unwrap_or(s);
+        let mut re = String::from(r"\A");
         let mut chars = pattern.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
-                '*' if chars.next_if_eq(&'*').is_some() => regex.push_str(".*"),
-                '*' => regex.push_str("[^/]*"),
-                '?' => regex.push_str("[^/]"),
-                _ => regex.push_str(&regex::escape(&c.to_string())),
+                '*' if chars.next_if_eq(&'*').is_some() => {
+                    if chars.next_if_eq(&'/').is_some() {
+                        re.push_str("(?:.*/)?");
+                    } else {
+                        re.push_str(".*");
+                    }
+                }
+                '*' => re.push_str("[^/]*"),
+                '?' => re.push_str("[^/]"),
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        re.push_str(&regex::escape(&next.to_string()));
+                    }
+                }
+                _ => re.push_str(&regex::escape(&c.to_string())),
             }
         }
-        set.push(regex::Regex::new(&(regex + r"\z"))?);
+        compiled.push((!s.starts_with('!'), regex::Regex::new(&(re + r"\z"))?));
     }
-    Ok(candidates.iter().any(|s| {
-        (positive.is_empty() || positive.iter().any(|re| re.is_match(s)))
-            && !negative.iter().any(|re| re.is_match(s))
-    }))
+    Ok(compiled)
 }
+
 pub fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -294,16 +703,34 @@ pub fn scalar(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
+fn matrix_text(source: &str, matrix: &Map) -> Result<String> {
+    let mut rest = source;
+    let mut rendered = String::new();
+    while let Some((prefix, expr)) = rest.split_once("${{") {
+        rendered.push_str(prefix);
+        let (expr, suffix) = expr
+            .split_once("}}")
+            .ok_or_else(|| anyhow::anyhow!("unclosed matrix expression"))?;
+        let axis = expr
+            .trim()
+            .strip_prefix("matrix.")
+            .ok_or_else(|| anyhow::anyhow!("unsupported matrix expression {expr}"))?;
+        rendered.push_str(&matrix.get(axis).map(scalar).unwrap_or_default());
+        rest = suffix;
+    }
+    rendered.push_str(rest);
+    Ok(rendered)
+}
+
 fn combinations(strategy: Option<&Strategy>) -> Result<Vec<Map>> {
     let mut rows = vec![Map::new()];
     let Some(strategy) = strategy else {
         return Ok(rows);
     };
     for (axis, vs) in &strategy.matrix {
-        ensure!(
-            axis != "include" && axis != "exclude",
-            "unsupported matrix field {axis}"
-        );
+        if matches!(axis.as_str(), "include" | "exclude") {
+            continue;
+        }
         let vs = vs
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("matrix {axis} must be an array"))?;
@@ -321,6 +748,42 @@ fn combinations(strategy: Option<&Strategy>) -> Result<Vec<Map>> {
                 })
             })
             .collect();
+    }
+    let entries = |field| -> Result<Vec<&serde_json::Map<String, Value>>> {
+        let Some(list) = strategy.matrix.get(field) else {
+            return Ok(Vec::new());
+        };
+        list.as_array()
+            .ok_or_else(|| anyhow::anyhow!("matrix {field} must be an array"))?
+            .iter()
+            .map(|item| {
+                item.as_object()
+                    .ok_or_else(|| anyhow::anyhow!("matrix {field} entries must be mappings"))
+            })
+            .collect()
+    };
+    for exclusion in entries("exclude")? {
+        rows.retain(|row| !exclusion.iter().all(|(k, v)| row.get(k) == Some(v)));
+    }
+    if rows.first().is_some_and(Map::is_empty) {
+        rows.clear();
+    }
+    let original = rows.clone();
+    for inclusion in entries("include")? {
+        let mut matched = false;
+        for (index, base) in original.iter().enumerate() {
+            if inclusion
+                .iter()
+                .all(|(k, v)| base.get(k).is_none_or(|old| old == v))
+            {
+                rows[index].extend(inclusion.clone());
+                matched = true;
+            }
+        }
+        if !matched {
+            rows.push(inclusion.clone().into_iter().collect());
+            ensure!(rows.len() <= 256, "matrix exceeds 256 jobs");
+        }
     }
     Ok(rows)
 }

@@ -1,13 +1,12 @@
 #[cfg(test)]
 mod action_lookup_test;
+mod assignment;
 mod client;
-mod guest;
-mod openshell;
 mod progress;
+mod sandbox;
 mod search_result;
 use anyhow::{Context, Result, ensure};
 use client::{Listener, string};
-use guest::Guest;
 use progress::{Feed, JobLog};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -171,47 +170,28 @@ async fn report(listener: &Listener, job: &Value, result: &Value) -> Result<()> 
         .error_for_status()?;
     Ok(())
 }
-enum Executor {
-    Guest(Guest),
-    OpenShell(openshell::OpenShell),
-}
-impl Executor {
-    async fn run(&self, job: &Value, actions: Value, log: &JobLog) -> Result<Value> {
-        match self {
-            Self::Guest(guest) => {
-                ensure!(
-                    job.get("brokkrAdmission").is_none() && job.get("agentInvocation").is_none(),
-                    "governed assignment requires OpenShell"
-                );
-                guest.run(job, actions).await
-            }
-            Self::OpenShell(shell) => {
-                let admission = serde_json::from_value(
-                    job.get("brokkrAdmission")
-                        .context("missing broker admission")?
-                        .clone(),
-                )?;
-                let workload = match job.get("agentInvocation") {
-                    None => openshell::Workload::Workflow(guest::assignment(job, actions)?),
-                    Some(invocation) => match serde_json::from_value(invocation.clone())? {
-                        brokkr_agent::AgentInvocation::Ready(input) => {
-                            openshell::Workload::Agent(input)
-                        }
-                        brokkr_agent::AgentInvocation::MissingContext => {
-                            return Err(openshell::StageError(
+async fn execute(worker: &str, job: &Value, actions: Value, log: &JobLog) -> Result<Value> {
+    let profile = serde_json::from_value(
+        job.get("brokkrAdmission")
+            .context("missing worker policy")?
+            .clone(),
+    )?;
+    let workload = match job.get("agentInvocation") {
+        None => sandbox::Workload::Workflow(assignment::prepare(job, actions)?),
+        Some(invocation) => match serde_json::from_value(invocation.clone())? {
+            brokkr_agent::AgentInvocation::Ready(input) => sandbox::Workload::Agent(input),
+            brokkr_agent::AgentInvocation::MissingContext => {
+                return Err(sandbox::StageError(
                                 "The required upstream output is missing. Check the predecessor job and its output name before retrying.",
                             )
                             .into());
-                        }
-                    },
-                };
-                shell.run(job, workload, &admission, log).await
             }
-        }
-    }
+        },
+    };
+    sandbox::run(worker, job, workload, profile, log).await
 }
 
-async fn work(listener: &mut Listener, guest: &Executor, msg: Value) -> Result<()> {
+async fn work(listener: &mut Listener, msg: Value) -> Result<()> {
     let id = msg["messageId"].as_i64().context("message id")?;
     // A cancellation may arrive just after the broker fenced the active lease.
     if msg["messageType"] == "JobCancellation" {
@@ -237,14 +217,15 @@ async fn work(listener: &mut Listener, guest: &Executor, msg: Value) -> Result<(
     );
     let (log, mut progress) = Feed::open(http.clone(), plan.join(&feed)?, token);
     log.write("Runner accepted the job.");
+    let worker = listener.client_id().to_owned();
     let execution = async {
         let actions =
             resolve_actions(&http, plan, token, &job)
                 .await
-                .context(openshell::StageError(
+                .context(sandbox::StageError(
                     "The worker could not resolve the workflow actions. Check the action references and the worker’s access to their repositories.",
                 ))?;
-        guest.run(&job, actions, &log).await
+        execute(&worker, &job, actions, &log).await
     };
     let outcome = {
         let supervised = async {
@@ -265,7 +246,7 @@ async fn work(listener: &mut Listener, guest: &Executor, msg: Value) -> Result<(
             let reference = format!("HM-{}", string(&job, "jobId")?);
             eprintln!("job execution failed [{reference}]: {error:#}");
             let message = error
-                .downcast_ref::<openshell::StageError>()
+                .downcast_ref::<sandbox::StageError>()
                 .map(|e| e.0)
                 .unwrap_or("The worker stopped before returning a result. Give platform ops the reference below to find the underlying error in the worker log.");
             let message = format!("{message} Ops reference: {reference}");
@@ -304,51 +285,24 @@ async fn main() -> Result<()> {
         println!("{}", listener.identity()?);
         return Ok(());
     }
+    println!("Registered {}", listener.client_id());
     let backend: brokkr_agent::Backend = serde_json::from_value(
         listener
             .call(Method::GET, "backend")
             .await?
             .context("missing registered runner backend")?,
     )?;
-    let guest = match backend {
-        brokkr_agent::Backend::OpenShell => {
-            let image = env::var("BROKKR_OPENSHELL_IMAGE")
-                .context("OpenShell image is required for this runner identity")?;
-            ensure!(
-                image == "/usr/local/share/brokkr/agent-rootfs.tar.gz"
-                    || image.rsplit_once("@sha256:").is_some_and(
-                        |(_, d)| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())
-                    ),
-                "provide the packaged rootfs or pin the sandbox image by digest"
-            );
-            Executor::OpenShell(openshell::OpenShell { image })
-        }
-        brokkr_agent::Backend::Stock => anyhow::bail!("identity is registered for a stock runner"),
-        brokkr_agent::Backend::Libkrun => Executor::Guest(Guest {
-            launcher: env::var("BROKKR_VM")
-                .unwrap_or_else(|_| "brokkr-vm".into())
-                .into(),
-            image: std::fs::canonicalize(env::var("BROKKR_GUEST_IMAGE")?)?,
-            network: env::var("BROKKR_GUEST_NETWORK").is_ok_and(|s| s == "inet"),
-            resolver: std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
-            git_mirror: env::var("BROKKR_GUEST_GIT_MIRROR")
-                .ok()
-                .map(|s| serde_json::from_str(&s))
-                .transpose()?,
-        }),
-    };
-    let poll = if backend == brokkr_agent::Backend::OpenShell {
-        "messages?openshell=true"
-    } else {
-        "messages"
-    };
+    ensure!(
+        backend == brokkr_agent::Backend::Playlet,
+        "listener requires a Playlet runner identity"
+    );
     // Let an in-flight pickup and its job finish before closing the listener.
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let shutdown = tokio::spawn(async move { term.recv().await });
     println!("Listening for Jobs");
     while !shutdown.is_finished() {
-        match listener.call(Method::GET, poll).await {
-            Ok(Some(msg)) => match work(&mut listener, &guest, msg).await {
+        match listener.call(Method::GET, "messages?backend=playlet").await {
+            Ok(Some(msg)) => match work(&mut listener, msg).await {
                 // Completion or renewal can race cancellation or reassignment. The broker
                 // fenced this job, so the listener can safely accept the next assignment.
                 Err(e)
@@ -362,10 +316,9 @@ async fn main() -> Result<()> {
             },
             Ok(None) => {}
             Err(e)
-                if backend == brokkr_agent::Backend::OpenShell
-                    && e.downcast_ref::<reqwest::Error>()
-                        .and_then(reqwest::Error::status)
-                        == Some(reqwest::StatusCode::FORBIDDEN) =>
+                if e.downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::FORBIDDEN) =>
             {
                 eprintln!("Broker denied sandbox admission; waiting for policy update");
                 tokio::time::sleep(Duration::from_secs(5)).await;

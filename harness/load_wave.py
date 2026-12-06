@@ -17,12 +17,12 @@ PAUSE = 15
 COPIES = (10, 15, 20)
 CLIENTS = 8
 CONTROL_CASES = {"expect_registration_rejected", "cancel_after", "kill_runner_after",
-                 "restart_scheduler_after", "expect_unauthorized_wire", "cross_tenant"}
+                 "restart_scheduler_after", "expect_unauthorized_wire", "cross_tenant", "supersede_running"}
 ROOT = Path("/config")
 STATE = Path("/state/waves.json")
 SUITE = Path("/qualification/status.json")
 BACKEND = os.getenv("BROKKR_LOAD_BACKEND", "stock")
-ENDPOINT = "/conformance/load.json" if BACKEND == "stock" else "/conformance/libkrun-load.json"
+ENDPOINT = "/conformance/load.json" if BACKEND == "stock" else "/conformance/playlet-load.json"
 PUBLIC = {"phase": "Starting", "backend": BACKEND}
 ORIGIN = "http://brokkr/api/orgs/octo"
 HEADER = Path("/auth/authorization")
@@ -106,8 +106,8 @@ def submit(w, i, specs):
     if "variables" in spec or "secrets" in spec:
         event["repo"] = "octo/load-fixtures"
     pool = "load-docker" if spec.get("needs_docker") else "load-general"
-    if w.get("backend", BACKEND) == "libkrun":
-        pool = "libkrun-" + pool
+    if w.get("backend", BACKEND) == "playlet":
+        pool = "playlet-" + pool
     start = time.monotonic()
     run = call("/runs", data={"workflow": load_workflow(name), "event": event},
                headers={"Idempotency-Key": f"load/{w['key']}/{i}", "X-Brokkr-Runner-Pool": pool})
@@ -232,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
         snapshots = {ENDPOINT: PUBLIC}
         if os.getenv("BROKKR_PAIRED_LOAD") == "1":
             from paired_load import STATUS
-            snapshots = {"/conformance/load.json": STATUS["stock"], "/conformance/libkrun-load.json": STATUS["libkrun"]}
+            snapshots = {"/conformance/load.json": STATUS["stock"], "/conformance/playlet-load.json": STATUS["playlet"]}
         if self.path not in snapshots:
             self.send_error(404)
             return

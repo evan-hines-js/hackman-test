@@ -99,7 +99,7 @@ impl Listener {
         let public = key.public_key();
         let pool_api = base.join("_apis/distributedtask/pools/1")?.to_string();
         let agent: Value=http.post(format!("{pool_api}/agents")).bearer_auth(token)
-            .json(&json!({"name":"brokkr-libkrun","labels":["self-hosted","libkrun","linux"],"authorization":{"publicKey":{
+            .json(&json!({"name":"brokkr-playlet","labels":["self-hosted","playlet","linux"],"authorization":{"publicKey":{
                 "modulus":STANDARD.encode(public.modulus().big_endian_without_leading_zero()),
                 "exponent":STANDARD.encode(public.exponent().big_endian_without_leading_zero())}}}))
             .send().await?.error_for_status()?.json().await?;

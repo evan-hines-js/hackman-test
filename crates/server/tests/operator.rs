@@ -441,12 +441,56 @@ async fn keycloak_grants_follow_the_issuer_and_subject_and_require_same_origin_w
     );
 }
 
-#[tokio::test]
-async fn workspace_tracks_agent_leases_and_delivers_the_previous_stage_result() {
+async fn agent_command(host: &Host, operation: Operation) -> brokkr_engine::queue::Reply {
+    host::ask(
+        &host.asker,
+        &Command {
+            org: "octo".into(),
+            request: uuid::Uuid::new_v4().to_string(),
+            operation,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn agent_pickup() -> Operation {
+    Operation::Pickup {
+        runner: "local-worker".into(),
+        backend: brokkr_agent::Backend::Playlet,
+        pool_routes: Default::default(),
+        defaults: None,
+    }
+}
+
+async fn enroll_test_agent(host: &Host) {
     use brokkr_engine::{
-        queue::{Credential, Outcome, Reply},
+        queue::{Credential, Reply},
         workspace::Update as WorkspaceUpdate,
     };
+    agent_command(
+        host,
+        Operation::Register {
+            runner: "local-worker".into(),
+            credential: Credential {
+                pool: Some(brokkr_agent::POOL.into()),
+                modulus: "n".into(),
+                exponent: "e".into(),
+                labels: vec!["self-hosted".into()],
+            },
+        },
+    )
+    .await;
+    assert!(matches!(
+        agent_command(host, agent_pickup()).await,
+        Reply::PolicyDenied(_)
+    ));
+    agent_command(host, Operation::Workspace(WorkspaceUpdate::Governance{previous:None,document:json!({"revision":"test","governance":{"workers":{"local-worker":{"labels":{},"sandbox":{"policy":{"version":1}}}},"policies":{},"exceptions":[]}}).to_string(),author:"admin".into()})).await;
+}
+
+#[tokio::test]
+async fn workspace_tracks_agent_leases_and_delivers_the_previous_stage_result() {
+    use brokkr_engine::queue::{Outcome, Reply};
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();
     signed_in(&host, "octo", Role::Admin, SESSION).await;
@@ -488,61 +532,38 @@ async fn workspace_tracks_agent_leases_and_delivers_the_previous_stage_result() 
     assert_eq!(phase("queued").await[0]["name"], "Collect records");
     assert!(phase("running").await.is_empty());
 
-    let command = async |operation| {
-        host::ask(
-            &host.asker,
-            &Command {
-                org: "octo".into(),
-                request: uuid::Uuid::new_v4().to_string(),
-                operation,
-            },
-        )
-        .await
-        .unwrap()
-    };
-    command(Operation::Register {
-        runner: "local-worker".into(),
-        credential: Credential {
-            pool: Some(brokkr_agent::POOL.into()),
-            modulus: "n".into(),
-            exponent: "e".into(),
-            labels: vec!["self-hosted".into()],
-        },
-    })
-    .await;
-    let pickup = || Operation::Pickup {
-        runner: "local-worker".into(),
-        openshell: true,
-        pool_routes: Default::default(),
-        defaults: None,
-    };
-    assert!(matches!(command(pickup()).await, Reply::PolicyDenied(_)));
-    command(Operation::Workspace(WorkspaceUpdate::Governance{previous:None,document:json!({"revision":"test","governance":{"agents":{"local-worker":{"labels":{},"sandbox":{"policy":{"version":1}}}},"policies":{},"exceptions":[]}}).to_string(),author:"admin".into()})).await;
-    let Reply::Assignment(first) = command(pickup()).await else {
+    enroll_test_agent(&host).await;
+    let Reply::Assignment(first) = agent_command(&host, agent_pickup()).await else {
         panic!("expected the first stage")
     };
     assert_eq!(phase("running").await[0]["index"], 0);
     let detail = api("GET", &format!("/api/orgs/octo/runs/{id}"), Value::Null).await;
     assert_eq!(detail["jobs"][0]["runner"], "local-worker");
     assert_eq!(detail["jobs"][1]["needs"], json!([0]));
-    command(Operation::Finish {
-        job: first.id.clone(),
-        result: Outcome::Success,
-        outputs: [("result".into(), "Inspection 42".into())].into(),
-    })
+    agent_command(
+        &host,
+        Operation::Finish {
+            job: first.id.clone(),
+            result: Outcome::Success,
+            outputs: [("result".into(), "Inspection 42".into())].into(),
+        },
+    )
     .await;
-    let Reply::Assignment(second) = command(pickup()).await else {
+    let Reply::Assignment(second) = agent_command(&host, agent_pickup()).await else {
         panic!("expected the dependent stage")
     };
     assert_eq!(second.id.index, 1);
     assert_eq!(second.needs["stage_01"].outputs["result"], "Inspection 42");
     assert_eq!(phase("completed").await[0]["name"], "Collect records");
     assert_eq!(phase("running").await[0]["name"], "Summarize");
-    command(Operation::Finish {
-        job: second.id.clone(),
-        result: Outcome::Success,
-        outputs: [("result".into(), "Summary of inspection 42".into())].into(),
-    })
+    agent_command(
+        &host,
+        Operation::Finish {
+            job: second.id.clone(),
+            result: Outcome::Success,
+            outputs: [("result".into(), "Summary of inspection 42".into())].into(),
+        },
+    )
     .await;
     assert_eq!(phase("completed").await.len(), 2);
     assert!(phase("running").await.is_empty());

@@ -32,9 +32,9 @@ spec:
                   optional: true
                   items: [{key: status.json, path: conformance/chaos.json}]
               - configMap:
-                  name: conformance-libkrun
+                  name: conformance-playlet
                   optional: true
-                  items: [{key: status.json, path: conformance/libkrun.json}]
+                  items: [{key: status.json, path: conformance/playlet.json}]
               - configMap:
                   name: conformance-state
                   items: [{key: status.json, path: conformance/status.json}]

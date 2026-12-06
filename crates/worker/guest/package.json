@@ -1,5 +1,5 @@
 {
-  "name": "brokkr-libkrun-guest",
+  "name": "brokkr-playlet-guest",
   "private": true,
   "type": "module",
   "dependencies": {

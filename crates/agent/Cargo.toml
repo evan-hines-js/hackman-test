@@ -8,7 +8,7 @@ publish.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-openshell-policy-schema = { git = "https://github.com/NVIDIA/OpenShell.git", rev = "2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2" }
+playlet.workspace = true
 
 [lints]
 workspace = true

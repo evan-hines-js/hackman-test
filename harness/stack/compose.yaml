@@ -39,6 +39,7 @@ services:
       context: ../..
       dockerfile: harness/stack/Dockerfile
       additional_contexts:
+        playlet: ../../../playlet
         pledge: ../../../pledge
     networks: [workers, storage]
     ports: ["127.0.0.1:${BROKKR_PORT:-4080}:80"]

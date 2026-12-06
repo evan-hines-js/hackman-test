@@ -40,7 +40,7 @@ spec:
           projected:
             sources:
               - configMap: {name: conformance-state, items: [{key: status.json, path: status.json}]}
-              - configMap: {name: conformance-libkrun, optional: true, items: [{key: status.json, path: libkrun/status.json}]}
+              - configMap: {name: conformance-playlet, optional: true, items: [{key: status.json, path: playlet/status.json}]}
         - {name: state, persistentVolumeClaim: {claimName: load-waves}}
 ---
 apiVersion: v1

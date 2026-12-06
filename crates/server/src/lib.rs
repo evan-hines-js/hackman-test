@@ -18,6 +18,7 @@ pub mod message;
 pub mod oidc;
 mod policies;
 mod provenance;
+mod reusable;
 mod reviews;
 mod s3;
 mod search;

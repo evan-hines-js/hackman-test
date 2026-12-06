@@ -1,5 +1,5 @@
 //! Match published skill groups at delivery, once the assigned agent and policy are known.
-use crate::policy::{Admission, Labels};
+use crate::policy::{Admission, Disposition, Labels};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -47,12 +47,9 @@ impl<'a> Label<'a> {
     fn matches(&self, value: &str, platform: &Labels, admission: &Admission) -> bool {
         match *self {
             Self::Platform(k) => platform.get(k).is_some_and(|v| v == value),
-            Self::Agent(k) => admission.labels.get(k).is_some_and(|v| v == value),
-            Self::Enforced(k) => {
-                admission.required.iter().any(|p| p == k)
-                    && !admission.excepted.iter().any(|p| p == k)
-            }
-            Self::Excepted(k) => admission.excepted.iter().any(|p| p == k),
+            Self::Agent(k) => admission.labels().get(k).is_some_and(|v| v == value),
+            Self::Enforced(k) => admission.disposition(k) == Some(Disposition::Enforced),
+            Self::Excepted(k) => admission.disposition(k) == Some(Disposition::Excepted),
         }
     }
 }
@@ -109,17 +106,26 @@ mod tests {
                 "exception":{"selector":{"security.baseline":"excepted"},"files":{"except.md":"EXCEPTION"}}
             }
         })).unwrap();
-        let mut admission = Admission {
-            labels: Labels::from([("role".into(), "search".into())]),
-            sandbox: Default::default(),
-            required: vec!["baseline".into()],
-            excepted: vec![],
-        };
-        assert!(skills.instructions(&admission).contains("SELECTED"));
-        admission.labels.clear();
-        assert!(!skills.instructions(&admission).contains("SELECTED"));
-        admission.labels.insert("role".into(), "search".into());
-        admission.excepted.push("baseline".into());
+        let rule = serde_json::json!({"selector": {}, "requires": {"/providers": []}});
+        let registry: crate::policy::Governance = serde_json::from_value(serde_json::json!({
+            "workers": {
+                "search": {"labels":{"role":"search"}, "sandbox":{"policy":{"version":1}}},
+                "other": {"labels":{}, "sandbox":{"policy":{"version":1}}}
+            }, "policies":{"baseline": rule}, "exceptions":[{
+                "worker":"search", "policy":"baseline", "reason":"test", "expires_at":10, "approved_requirement":rule
+            }]
+        })).unwrap();
+        assert!(
+            skills
+                .instructions(&registry.admit_at("search", 10).unwrap())
+                .contains("SELECTED")
+        );
+        assert!(
+            !skills
+                .instructions(&registry.admit_at("other", 1).unwrap())
+                .contains("SELECTED")
+        );
+        let admission = registry.admit_at("search", 9).unwrap();
         let instructions = skills.instructions(&admission);
         assert!(instructions.contains("COMMON") && instructions.contains("EXCEPTION"));
         assert!(!instructions.contains("SELECTED"));

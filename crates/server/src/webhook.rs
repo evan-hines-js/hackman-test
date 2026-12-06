@@ -1,4 +1,4 @@
-//! A signed delivery selects a configured Gitea origin and immutable revision.
+//! A signed delivery selects a configured Git forge and immutable revision.
 use crate::{
     api::{Api, App, Error, Result, bad, unauthorized, unavailable},
     config::Connection,
@@ -144,7 +144,7 @@ async fn push(
     bound(conn, full)?;
     let repo = repository(&org, full)?;
     let event = json!({"repo":full,"name":"push","ref":field(&body,"ref")?,"sha":field(&body,"after")?,
-        "changed_files":files(&body["commits"]),"actor":body["pusher"]["username"].as_str().or_else(||body["sender"]["login"].as_str()),
+        "github_event":body,"repository":body["repository"],"changed_files":files(&body["commits"]),"actor":body["pusher"]["username"].as_str().or_else(||body["sender"]["login"].as_str()),
         "server_url":conn.origin.as_str().trim_end_matches('/')});
     trigger(&s, &org, repo, conn, &headers, event).await
 }
@@ -176,7 +176,7 @@ async fn dispatch(
         .await
         .map_err(unavailable)?;
     let event = json!({"name":"repository_dispatch","repo":full,"ref":reference,"sha":field(&head["commit"], if github(conn) {"sha"} else {"id"})?,
-        "actor":body["actor"],"action":action,"client_payload":body.get("client_payload").cloned().unwrap_or_else(||json!({})),
+        "github_event":body,"actor":body["actor"],"action":action,"client_payload":body.get("client_payload").cloned().unwrap_or_else(||json!({})),
         "server_url":conn.origin.as_str().trim_end_matches('/')});
     trigger(&s, &org, repo, conn, &headers, event).await
 }
@@ -208,7 +208,9 @@ async fn trigger(
             let key = format!("webhook/{repo}/{delivery}/{name}");
             let mut invocation = event.clone();
             invocation["workflow_path"] = json!(format!(".github/workflows/{name}"));
-            runs.push(crate::api::dispatch(s, org, &key, yaml, &invocation, None).await?);
+            runs.push(
+                crate::api::dispatch(s, org, &key, yaml, &invocation, None, Some(conn)).await?,
+            );
         }
     }
     Ok(Json(json!({"dispatched":runs.len(),"run_ids":runs})))
@@ -272,13 +274,19 @@ pub(crate) async fn workflow_file(
     if github(conn) {
         req = req.header("accept", "application/vnd.github.raw+json");
     }
-    req.query(&[("ref", sha)])
+    let mut response = req
+        .query(&[("ref", sha)])
         .send()
         .await
         .map_err(unavailable)?
         .error_for_status()
-        .map_err(|_| bad("workflow file unavailable at this revision"))?
-        .text()
-        .await
-        .map_err(unavailable)
+        .map_err(|_| bad("workflow file unavailable at this revision"))?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(unavailable)? {
+        if bytes.len() + chunk.len() > 1024 * 1024 {
+            return Err(bad("workflow exceeds 1 MiB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| bad("workflow file must be UTF-8"))
 }

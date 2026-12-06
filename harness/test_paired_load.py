@@ -10,7 +10,7 @@ class PairedLoadTest(unittest.TestCase):
         legacy = {"history": [], "wave": {"number": 2, "key": "submitted", "items": [{"id": "existing"}]}}
         state = paired_load.open_state(legacy)
         self.assertEqual(state["stock"]["wave"]["items"][0]["id"], "existing")
-        self.assertIsNone(state["libkrun"]["wave"])
+        self.assertIsNone(state["playlet"]["wave"])
         specs = json.loads(Path(__file__).with_name("expected.json").read_text())
         paired_load.begin(state, specs, {})
         stock, native = (state[k]["wave"] for k in paired_load.BACKENDS)

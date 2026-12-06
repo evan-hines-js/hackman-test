@@ -37,6 +37,12 @@ pub enum Operation {
         run: String,
         document: Json,
     },
+    Cache {
+        job: JobId,
+        key: String,
+        version: String,
+        write: crate::artifacts::Write,
+    },
     Artifact {
         job: JobId,
         name: String,
@@ -57,7 +63,7 @@ pub enum Operation {
     },
     Pickup {
         #[serde(default)]
-        openshell: bool,
+        backend: brokkr_agent::Backend,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         pool_routes: BTreeMap<String, String>,
         runner: String,
@@ -121,6 +127,8 @@ pub struct Lease {
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<crate::workflow::MatrixGroup>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
     pub spec: Json,
@@ -132,7 +140,23 @@ pub struct Job {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
+pub struct RunGroup {
+    pub repository: String,
+    pub name: String,
+    pub replace: bool,
+    pub order: u64,
+}
+
+impl RunGroup {
+    fn key(&self) -> (&str, &str) {
+        (&self.repository, &self.name)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<RunGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
     pub name: String,
@@ -185,7 +209,7 @@ impl Run {
         if self.cancelled {
             return Some(Outcome::Cancelled);
         }
-        for result in [Outcome::Cancelled, Outcome::TimedOut, Outcome::Failure] {
+        for result in [Outcome::TimedOut, Outcome::Failure, Outcome::Cancelled] {
             if self.jobs.iter().any(|job| job.result == Some(result)) {
                 return Some(result);
             }
@@ -222,6 +246,12 @@ pub enum Event {
     Attested {
         run: String,
         document: Json,
+    },
+    CacheChanged {
+        scope: String,
+        key: String,
+        owner: JobId,
+        change: crate::artifacts::Change,
     },
     ArtifactChanged {
         run: String,
@@ -299,6 +329,8 @@ pub enum State {
     Governance(String),
     #[keyed(u64, most = 1)]
     Knowledge(String),
+    #[keyed(String, most = 65536)]
+    Cache(crate::cache::Cache),
 }
 
 #[query(Queue, reply = View)]
@@ -326,6 +358,7 @@ pub enum Selection {
     },
     Evidence(String),
     Unsigned,
+    Cache(String),
     Artifacts(String),
     Run(String),
     Runner(String),
@@ -348,6 +381,7 @@ pub enum View {
         signed: Option<Json>,
     },
     Unsigned(Vec<String>),
+    Cache(crate::cache::Cache),
     Artifacts(crate::artifacts::Catalog),
     Run(Option<Box<Run>>),
     Runner(Option<Credential>),
@@ -395,6 +429,9 @@ impl Queried<Inspect> for Queue {
             },
             Selection::Unsigned => {
                 View::Unsigned(items.each(State::PENDING).map(|(k, _)| k).collect())
+            }
+            Selection::Cache(scope) => {
+                View::Cache(items.get(State::CACHE, scope).cloned().unwrap_or_default())
             }
             Selection::Artifacts(run) => View::Artifacts(
                 items
@@ -445,6 +482,13 @@ fn apply_changes(run: &mut Run, changes: &[Change]) {
     }
 }
 
+fn fold_run(items: &mut Folding<'_, State>, id: &String, apply: impl FnOnce(&mut Run)) {
+    if let Some(mut run) = items.get(State::RUN, id).cloned() {
+        apply(&mut run);
+        items.set(State::RUN, id, run);
+    }
+}
+
 fn clock_run(items: &mut Folding<'_, State>, id: &String, at: i64) {
     let Some(run) = items.get(State::RUN, id) else {
         return;
@@ -471,35 +515,38 @@ impl Actor for Queue {
         inputs.queried::<Inspect>().timed()
     }
     fn fold(items: &mut Folding<'_, State>, fact: &Event) {
-        if let Event::Registered { runner, credential } = fact {
-            items.set(State::RUNNER, runner, credential.clone());
-            return;
-        }
-        if let Event::Submitted { run, value } = fact {
-            items.set(State::RUN, run, value.clone());
-            return;
-        }
-        let key = match fact {
+        match fact {
+            Event::Registered { runner, credential } => {
+                items.set(State::RUNNER, runner, credential.clone());
+            }
+            Event::Submitted { run, value } => {
+                items.set(State::RUN, run, value.clone());
+            }
             Event::WorkspacePinned { job, workspace } => {
                 items.set(State::DELIVERY, job, workspace.clone());
-                return;
             }
             Event::AccountUpdated(update) => {
                 update.fold(items);
-                return;
             }
             Event::WorkspaceUpdated(update) => {
                 update.fold(items);
-                return;
             }
             Event::Clocked { run, at } => {
                 clock_run(items, run, *at);
-                return;
             }
             Event::Attested { run, document } => {
                 items.set(State::ATTESTATION, run, document.clone());
                 items.remove(State::PENDING, run);
-                return;
+            }
+            Event::CacheChanged {
+                scope,
+                key,
+                owner,
+                change,
+            } => {
+                let mut cache = items.get(State::CACHE, scope).cloned().unwrap_or_default();
+                cache.fold(key, owner, change);
+                items.set(State::CACHE, scope, cache);
             }
             Event::ArtifactChanged { run, name, change } => {
                 let mut catalog = items
@@ -508,59 +555,44 @@ impl Actor for Queue {
                     .unwrap_or_default();
                 catalog.fold(name, change);
                 items.set(State::ARTIFACTS, run, catalog);
-                return;
             }
-            Event::Advanced { run, .. }
-            | Event::ActionPinned { run, .. }
-            | Event::Cancelled(run) => run,
-            Event::Finished { job, .. } | Event::Leased { job, .. } => &job.run,
             Event::StopQueued { runner, job } => {
                 items.set(State::STOP, runner, job.clone());
-                return;
             }
             Event::StopCleared { runner } => {
                 items.remove(State::STOP, runner);
-                return;
             }
-            Event::Submitted { .. } | Event::Registered { .. } => return,
-        };
-        let Some(mut run) = items.get(State::RUN, key).cloned() else {
-            return;
-        };
-        match fact {
-            Event::Advanced { changes, .. } => apply_changes(&mut run, changes),
-            Event::ActionPinned { reference, sha, .. } => {
-                run.action_revisions.insert(reference.clone(), sha.clone());
-            }
-            Event::Leased { job, lease } => run.jobs[job.index].lease = Some(lease.clone()),
+            Event::Advanced { run, changes } => fold_run(items, run, |r| apply_changes(r, changes)),
+            Event::ActionPinned {
+                run,
+                reference,
+                sha,
+            } => fold_run(items, run, |r| {
+                r.action_revisions.insert(reference.clone(), sha.clone());
+            }),
+            Event::Leased { job, lease } => fold_run(items, &job.run, |r| {
+                r.jobs[job.index].lease = Some(lease.clone())
+            }),
             Event::Finished {
                 job,
                 result,
                 outputs,
             } => {
                 items.remove(State::DELIVERY, job);
-                let j = &mut run.jobs[job.index];
-                j.lease = None;
-                j.result = Some(*result);
-                j.outputs.clone_from(outputs);
+                fold_run(items, &job.run, |r| {
+                    let state = &mut r.jobs[job.index];
+                    state.lease = None;
+                    state.result = Some(*result);
+                    state.outputs.clone_from(outputs);
+                });
             }
-            Event::Cancelled(_) => {
-                run.cancelled = true;
-                for job in &mut run.jobs {
+            Event::Cancelled(run) => fold_run(items, run, |r| {
+                r.cancelled = true;
+                for job in &mut r.jobs {
                     job.result.get_or_insert(Outcome::Cancelled);
                 }
-            }
-            Event::Submitted { .. } | Event::Registered { .. } => return,
-            Event::StopQueued { .. }
-            | Event::StopCleared { .. }
-            | Event::ArtifactChanged { .. }
-            | Event::Clocked { .. }
-            | Event::Attested { .. }
-            | Event::WorkspacePinned { .. }
-            | Event::WorkspaceUpdated(_)
-            | Event::AccountUpdated(_) => return,
+            }),
         }
-        items.set(State::RUN, key, run);
     }
     fn decide(items: &Items<State>, cmd: &Request, ctx: &mut Ctx) -> Decision<Self> {
         match decision(items, &cmd.operation, ctx.now_ms()) {
@@ -645,7 +677,7 @@ fn advance(
     advance_definition(round, id, &definition, &run.tokens, input, now)
 }
 fn advance_definition(
-    mut round: Then<Queue>,
+    round: Then<Queue>,
     id: &str,
     definition: &niro::Definition,
     tokens: &Tokens,
@@ -655,12 +687,16 @@ fn advance_definition(
     let at = Instant::from_unix_millis(now).context("invalid instant")?;
     let changes = decide(definition, tokens, input, at, Rounds::default())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(record_changes(round, id, changes, now))
+}
+
+fn record_changes(mut round: Then<Queue>, id: &str, changes: Vec<Change>, now: i64) -> Then<Queue> {
     for change in &changes {
         if let Change::Fact(ProcessFact::Paused { resume, .. }) = change {
             round = round.timer(Alarm::Continue(id.into()), resume.unix_millis());
         }
     }
-    Ok(round
+    round
         .fact(Event::Advanced {
             run: id.into(),
             changes,
@@ -668,7 +704,7 @@ fn advance_definition(
         .fact(Event::Clocked {
             run: id.into(),
             at: now,
-        }))
+        })
 }
 fn finished(
     run: &Run,
@@ -687,18 +723,65 @@ fn finished(
     if run.cancelled {
         return Ok(round);
     }
-    advance(
-        round,
-        &id.run,
-        run,
-        &runtime::complete(id.index, result == Outcome::Success)?,
-        now,
-    )
+    let input = runtime::complete(id.index, result == Outcome::Success)?;
+    let Some(group) = run.jobs[id.index]
+        .strategy
+        .as_ref()
+        .filter(|g| g.fail_fast && matches!(result, Outcome::Failure | Outcome::TimedOut))
+    else {
+        return advance(round, &id.run, run, &input, now);
+    };
+    let definition =
+        niro::compile(niro::Xml::new(&run.xml)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let mut tokens = run.tokens.clone();
+    let mut advance_job = |round: Then<Queue>, input: Input| -> Result<Then<Queue>> {
+        let changes = decide(
+            &definition,
+            &tokens,
+            &input,
+            Instant::from_unix_millis(now).context("invalid instant")?,
+            Rounds::default(),
+        )
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        for change in &changes {
+            tokens.fold(change);
+        }
+        Ok(record_changes(round, &id.run, changes, now))
+    };
+    let mut round = advance_job(round, input)?;
+    for (index, other) in run.jobs.iter().enumerate() {
+        if index == id.index
+            || other.result.is_some()
+            || !other.strategy.as_ref().is_some_and(|g| g.key == group.key)
+            || !run.tokens.task_open(&runtime::activity(index)?)
+        {
+            continue;
+        }
+        let job = JobId {
+            run: id.run.clone(),
+            index,
+        };
+        if let Some(lease) = &other.lease {
+            round = round.fact(Event::StopQueued {
+                runner: lease.runner.clone(),
+                job: job.clone(),
+            });
+        }
+        round = round
+            .cancel(Alarm::Lease(job.clone()))
+            .fact(Event::Finished {
+                job,
+                result: Outcome::Cancelled,
+                outputs: BTreeMap::new(),
+            });
+        round = advance_job(round, runtime::complete(index, false)?)?;
+    }
+    Ok(round)
 }
 fn start_run(
     items: &Items<State>,
     run: &String,
-    value: &Run,
+    mut value: Run,
     definition: &niro::Definition,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
@@ -707,7 +790,30 @@ fn start_run(
         items.count(State::RUN) < 65536,
         "organization run capacity reached"
     );
-    let round = Then::new().fact(Event::Submitted {
+    let mut round = Then::new();
+    if let Some(group) = &mut value.group {
+        let mut active: Vec<_> = items
+            .each(State::RUN)
+            .filter_map(|(id, run)| {
+                let other = run.group.as_ref()?;
+                (other.key() == group.key() && run.outcome().is_none()).then_some((
+                    other.order,
+                    id,
+                    run,
+                ))
+            })
+            .collect();
+        active.sort_unstable_by_key(|entry| entry.0);
+        if let Some((last, _, _)) = active.last() {
+            group.order = last.checked_add(1).context("concurrency order exhausted")?;
+        }
+        // Keep the oldest active member unless the caller requested replacement.
+        // Any previous pending member is superseded in the same durable decision.
+        for (_, id, run) in active.into_iter().skip(usize::from(!group.replace)) {
+            round = cancel_run(round, &id, run, now)?;
+        }
+    }
+    let round = round.fact(Event::Submitted {
         run: run.clone(),
         value: Box::new(value.clone()),
     });
@@ -744,6 +850,12 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
                 Reply::Done,
             ))
         }
+        Operation::Cache {
+            job,
+            key,
+            version,
+            write,
+        } => write_cache(items, job, key, version, write, now),
         Operation::Artifact { job, name, write } => write_artifact(items, job, name, write, now),
         Operation::Register { runner, credential } => {
             ensure!(items.get(State::RUNNER, runner).is_none(), "runner exists");
@@ -758,7 +870,7 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
         Operation::Start { run, plan } => {
             let definition =
                 niro::compile(niro::Xml::new(&plan.xml)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            start_run(items, run, &plan.instantiate()?, &definition, now)
+            start_run(items, run, plan.instantiate()?, &definition, now)
         }
         Operation::PinAction {
             run,
@@ -766,41 +878,17 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
             sha,
         } => pin_action(get(run)?, run, reference, sha),
         Operation::Pickup {
-            openshell,
+            backend,
             runner,
             defaults,
             pool_routes,
-        } => pickup(
-            items,
-            runner,
-            defaults.as_ref(),
-            pool_routes,
-            *openshell,
-            now,
-        ),
+        } => pickup(items, runner, defaults.as_ref(), pool_routes, *backend, now),
         Operation::Cancel { run: id } => cancel(id, get(id)?, now),
         Operation::Finish {
             job,
             result,
             outputs,
-        } => {
-            let run = get(&job.run)?;
-            let state = run.jobs.get(job.index).context("unknown job")?;
-            if state.lease.is_none() && state.result.is_some() {
-                return Ok((Then::new(), Reply::Done));
-            }
-            let lease = state.lease.as_ref().context("no active lease")?;
-            let result = if run.cancelled {
-                Outcome::Cancelled
-            } else if now >= lease.deadline {
-                Outcome::TimedOut
-            } else if now >= lease.expires {
-                Outcome::Failure
-            } else {
-                *result
-            };
-            Ok((finished(run, job, result, outputs, now)?, Reply::Done))
-        }
+        } => finish_lease(get(&job.run)?, job, *result, outputs, now),
         Operation::AckStop { runner, job } => {
             let round = if items.get(State::STOP, runner) == Some(job) {
                 Then::new().fact(Event::StopCleared {
@@ -840,11 +928,38 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
         }
     }
 }
-fn cancel(id: &str, run: &Run, now: i64) -> Result<(Then<Queue>, Reply)> {
-    if run.outcome().is_some() {
+fn finish_lease(
+    run: &Run,
+    job: &JobId,
+    result: Outcome,
+    outputs: &BTreeMap<String, String>,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    let state = run.jobs.get(job.index).context("unknown job")?;
+    if state.lease.is_none() && state.result.is_some() {
         return Ok((Then::new(), Reply::Done));
     }
-    let mut round = Then::new().fact(Event::Cancelled(id.into()));
+    let lease = state.lease.as_ref().context("no active lease")?;
+    let result = if run.cancelled {
+        Outcome::Cancelled
+    } else if now >= lease.deadline {
+        Outcome::TimedOut
+    } else if now >= lease.expires {
+        Outcome::Failure
+    } else {
+        result
+    };
+    Ok((finished(run, job, result, outputs, now)?, Reply::Done))
+}
+fn cancel(id: &str, run: &Run, now: i64) -> Result<(Then<Queue>, Reply)> {
+    Ok((cancel_run(Then::new(), id, run, now)?, Reply::Done))
+}
+
+fn cancel_run(round: Then<Queue>, id: &str, run: &Run, now: i64) -> Result<Then<Queue>> {
+    if run.outcome().is_some() {
+        return Ok(round);
+    }
+    let mut round = round.fact(Event::Cancelled(id.into()));
     for (index, job) in run.jobs.iter().enumerate() {
         if let Some(lease) = &job.lease {
             round = round.fact(Event::StopQueued {
@@ -856,7 +971,40 @@ fn cancel(id: &str, run: &Run, now: i64) -> Result<(Then<Queue>, Reply)> {
             });
         }
     }
-    Ok((advance(round, id, run, &Input::Cancel, now)?, Reply::Done))
+    advance(round, id, run, &Input::Cancel, now)
+}
+fn write_cache(
+    items: &Items<State>,
+    job: &JobId,
+    key: &str,
+    version: &str,
+    write: &crate::artifacts::Write,
+    now: i64,
+) -> Result<(Then<Queue>, Reply)> {
+    let run = items.get(State::RUN, &job.run).context("unknown run")?;
+    ensure!(run.job_active(job.index, now), "inactive cache job");
+    let scope = crate::cache::scope(run, version, false)?;
+    let empty = crate::cache::Cache::default();
+    let cache = items.get(State::CACHE, &scope).unwrap_or(&empty);
+    let active = cache.entries.get(key).is_some_and(|entry| {
+        items
+            .get(State::RUN, &entry.owner.run)
+            .is_some_and(|r| r.job_active(entry.owner.index, now))
+    });
+    let store = items
+        .get(State::STORES, &0)
+        .and_then(|r| r.active.as_deref());
+    let (id, change) = cache.write(key, job, write, now, store, active)?;
+    let round = match change {
+        Some(change) => Then::new().fact(Event::CacheChanged {
+            scope,
+            key: key.to_owned(),
+            owner: job.clone(),
+            change,
+        }),
+        None => Then::new(),
+    };
+    Ok((round, Reply::ArtifactId(id)))
 }
 fn write_artifact(
     items: &Items<State>,
@@ -914,6 +1062,15 @@ fn claim(
     if let Some(id) = items.get(State::STOP, &runner_key) {
         return Ok((Then::new(), Reply::Stop { id: id.clone() }));
     }
+    let mut first = BTreeMap::new();
+    for (_, run) in items.each(State::RUN) {
+        if let Some(g) = &run.group
+            && run.outcome().is_none()
+        {
+            let order = first.entry(g.key()).or_insert(g.order);
+            *order = (*order).min(g.order);
+        }
+    }
     let mut candidate = None;
     for (id, run) in items.each(State::RUN) {
         let destination = run
@@ -931,8 +1088,23 @@ fn claim(
                 return Ok((Then::new(), redeliver(key, lease, run.cancelled, now)));
             }
             if pool == destination
+                && run
+                    .group
+                    .as_ref()
+                    .is_none_or(|g| first.get(&g.key()) == Some(&g.order))
                 && (!job.agent
-                    || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::OpenShell)
+                    || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::Playlet)
+                && job.strategy.as_ref().is_none_or(|group| {
+                    run.jobs
+                        .iter()
+                        .filter(|other| {
+                            other.lease.is_some()
+                                && other.strategy.as_ref().is_some_and(|g| g.key == group.key)
+                        })
+                        .take(group.parallel)
+                        .count()
+                        < group.parallel
+                })
                 && job.lease.is_none()
                 && candidate.is_none()
                 && job.result.is_none()
@@ -985,7 +1157,7 @@ fn redeliver(id: JobId, lease: &Lease, cancelled: bool, now: i64) -> Reply {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assignment {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub admission: Option<brokkr_agent::policy::Admission>,
+    pub admission: Option<brokkr_agent::policy::WorkerProfile>,
     pub id: JobId,
     pub started: i64,
     pub workflow: String,
@@ -1008,17 +1180,15 @@ fn pickup(
     runner: &String,
     defaults: Option<&crate::artifacts::Chunk>,
     pool_routes: &BTreeMap<String, String>,
-    openshell: bool,
+    backend: brokkr_agent::Backend,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
     use crate::workspace::DeliveryWorkspace;
     let Some(credential) = items.get(State::RUNNER, runner) else {
         return Ok((Then::new(), Reply::Unregistered));
     };
-    if openshell
-        != (brokkr_agent::Backend::for_pool(credential.pool.as_deref())
-            == brokkr_agent::Backend::OpenShell)
-    {
+    let registered_backend = brokkr_agent::Backend::for_pool(credential.pool.as_deref());
+    if backend != registered_backend {
         return Ok((Then::new(), Reply::Unregistered));
     }
     let (mut round, reply) = claim(
@@ -1032,13 +1202,17 @@ fn pickup(
     let Reply::Job { id, started } = reply else {
         return Ok((round, reply));
     };
-    let admission = if openshell {
+    let admission = if registered_backend == brokkr_agent::Backend::Playlet {
         let registry: brokkr_agent::policy::Revision = items
             .get(State::GOVERNANCE, &0)
             .map(|raw| serde_json::from_str(raw))
             .transpose()?
             .unwrap_or_default();
-        match registry.governance.admit(runner, now.div_euclid(1000)) {
+        match brokkr_agent::policy::WorkerProfile::select(
+            &registry.governance,
+            runner,
+            now.div_euclid(1000),
+        ) {
             Ok(admission) => Some(admission),
             Err(error) => return Ok((Then::new(), Reply::PolicyDenied(error.to_string()))),
         }
@@ -1127,6 +1301,8 @@ pub struct StoredPayload {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedWorkflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<RunGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
     pub name: String,
     pub xml: String,
@@ -1138,6 +1314,8 @@ pub struct PreparedWorkflow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedJob {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<crate::workflow::MatrixGroup>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
     pub header: JobHeader,
@@ -1152,6 +1330,7 @@ impl PreparedWorkflow {
             .iter()
             .map(|input| {
                 Ok(Job {
+                    strategy: input.strategy.clone(),
                     agent: input.agent,
                     spec: Json::of(&input.header)?,
                     labels: input.labels.clone(),
@@ -1163,6 +1342,7 @@ impl PreparedWorkflow {
             })
             .collect::<Result<_>>()?;
         Ok(Run {
+            group: self.group.clone(),
             pool: self.pool.clone(),
             name: self.name.clone(),
             xml: self.xml.clone(),

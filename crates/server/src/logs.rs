@@ -134,6 +134,21 @@ impl Logs {
         }
         Ok(())
     }
+    /// Stock runners allocate fresh record IDs for job setup and action cleanup.
+    pub async fn tasks(&self, plan: &str) -> Result<Vec<Value>> {
+        match self {
+            Self::Postgres(db) => Ok(sqlx::query_scalar(
+                "SELECT record FROM brokkr_timeline WHERE plan=$1 AND lower(record->>'type')='task'",
+            ).bind(plan).fetch_all(db).await?),
+            Self::Memory(buf) => {
+                let buf = buf.lock().map_err(|_| anyhow::anyhow!("log store unavailable"))?;
+                Ok(buf.records.iter().filter(|((p, _), v)| p == plan &&
+                    v["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("task")))
+                    .map(|(_, v)| v.clone()).collect())
+            }
+        }
+    }
+
     pub async fn read(&self, plan: &str, record: &str) -> Result<(Value, String)> {
         match self {
             Self::Postgres(db) => {

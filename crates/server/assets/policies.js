@@ -79,8 +79,8 @@ async function policiesPage(areaName="security") {
       save(form,id ? "Save agent" : "Register profile",async()=>{
         const key=id || idBox.value.trim();
         const g=structuredClone(snapshot.governance);
-        if(!id && Object.hasOwn(g.agents,key)) throw Error("This agent already has a profile.");
-        g.agents={...g.agents,[key]:read()};
+        if(!id && Object.hasOwn(g.workers,key)) throw Error("This agent already has a profile.");
+        g.workers={...g.workers,[key]:read()};
         await write(g);
       },true);
     } else {
@@ -99,8 +99,8 @@ async function policiesPage(areaName="security") {
         try {
           const data=await (await request(path+"/agents/"+encodeURIComponent(id))).json();
           result.replaceChildren(el("h3","Effective policy"),
-            el("p","Required policies · "+(data.required.join(", ")||"None")),
-            el("p","Approved exceptions · "+(data.excepted.join(", ")||"None")));
+            el("p","Required policies · "+(Object.keys(data.decisions).filter(k=>data.decisions[k]==="enforced").join(", ")||"None")),
+            el("p","Approved exceptions · "+(Object.keys(data.decisions).filter(k=>data.decisions[k]==="excepted").join(", ")||"None")));
           detail(result,"Resolved OpenShell configuration").append(el("pre",asYaml(data.sandbox)));
         } catch(err) {result.textContent=err.message;}
       });
@@ -128,24 +128,24 @@ async function policiesPage(areaName="security") {
   function exceptions(parent,g) {
     for(const [i,x] of g.exceptions.entries()) {
       const row=el("div",undefined,"item");
-      row.append(el("span",x.agent+" · "+x.policy+" · "+x.reason),el("time",new Date(x.expires_at*1000).toLocaleString()));
+      row.append(el("span",x.worker+" · "+x.policy+" · "+x.reason),el("time",new Date(x.expires_at*1000).toLocaleString()));
       if(admin) row.append(button("Revoke",async()=>{try{const next=structuredClone(g);next.exceptions.splice(i,1);await write(next);render();}catch(e){message.textContent=e.message;}}));
       parent.append(row);
     }
     if(!g.exceptions.length) parent.append(el("p","No exceptions."));
-    if(!admin || !Object.keys(g.agents).length || !Object.keys(g.policies).length) return;
+    if(!admin || !Object.keys(g.workers).length || !Object.keys(g.policies).length) return;
     const f=editor();detail(parent,"Approve an exception").append(f);
     const agents=field(f,"Agent",el("select")),rules=field(f,"Required policy",el("select"));
-    for(const id of Object.keys(g.agents)) agents.add(new Option(id,id));
+    for(const id of Object.keys(g.workers)) agents.add(new Option(id,id));
     function matchRules(){rules.replaceChildren();
-      for(const [name,rule] of Object.entries(g.policies)) if(Object.entries(rule.selector).every(([k,v])=>g.agents[agents.value].labels[k]===v)) rules.add(new Option(name,name));}
+      for(const [name,rule] of Object.entries(g.policies)) if(Object.entries(rule.selector).every(([k,v])=>g.workers[agents.value].labels[k]===v)) rules.add(new Option(name,name));}
     agents.onchange=matchRules;matchRules();rules.required=true;
     const reason=field(f,"Reason",input("reason")),expiry=field(f,"Expires at (local time)",input("expiry","datetime-local"));reason.required=expiry.required=true;
     save(f,"Approve exception",async()=>{
       const expires=Math.floor(new Date(expiry.value).getTime()/1000);
       if(!(expires>Date.now()/1000))throw Error("Choose an expiry in the future.");
       const next=structuredClone(g);
-      next.exceptions.push({agent:agents.value,policy:rules.value,approved_requirement:g.policies[rules.value],reason:reason.value.trim(),expires_at:expires});
+      next.exceptions.push({worker:agents.value,policy:rules.value,approved_requirement:g.policies[rules.value],reason:reason.value.trim(),expires_at:expires});
       await write(next);
     },true);
   }
@@ -159,8 +159,8 @@ async function policiesPage(areaName="security") {
     const g=snapshot.governance;
     if (areaName==="platform") {
       const agents=panel("OpenShell agents");
-      if(!Object.keys(g.agents).length) agents.append(el("p","Register an enrolled OpenShell agent to configure its sandbox."));
-      const profiles=Object.entries(g.agents).sort(([id,a],[other,b])=>
+      if(!Object.keys(g.workers).length) agents.append(el("p","Register an enrolled OpenShell agent to configure its sandbox."));
+      const profiles=Object.entries(g.workers).sort(([id,a],[other,b])=>
         (a.labels?.name || a.labels?.role || id).localeCompare(b.labels?.name || b.labels?.role || other,undefined,{numeric:true}));
       for(const [id,profile] of profiles) {
         const labels=profile.labels || {};

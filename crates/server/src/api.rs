@@ -261,7 +261,16 @@ async fn submit(
         .transpose()
         .map_err(|_| bad("invalid idempotency key"))?
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let id = dispatch(&s, &org, &key, req.workflow, &req.event, runner_pool(&h)?).await?;
+    let id = dispatch(
+        &s,
+        &org,
+        &key,
+        req.workflow,
+        &req.event,
+        runner_pool(&h)?,
+        None,
+    )
+    .await?;
     Ok(Json(json!({"run_id":id,"org":org})))
 }
 pub(crate) fn agent_request_id(headers: &HeaderMap) -> Result<Uuid> {
@@ -296,6 +305,7 @@ pub(crate) async fn dispatch_agent(
                 .and_then(|cfg| cfg.search_runner_pool.clone().filter(|_| job == "search"))
                 .unwrap_or_else(|| brokkr_agent::POOL.into()),
         ),
+        None,
     )
     .await
 }
@@ -314,9 +324,10 @@ pub async fn dispatch(
     workflow: String,
     event: &Value,
     pool: Option<String>,
+    connection: Option<&crate::config::Connection>,
 ) -> Result<String> {
     let id = dispatch_id(org, key)?;
-    let mut plan = prepare(s, org, &workflow, event).await?;
+    let mut plan = prepare(s, org, &workflow, event, connection).await?;
     let has_agent = plan.jobs.iter().any(|job| job.agent);
     plan.pool = pool
         .or_else(|| {
@@ -327,7 +338,7 @@ pub async fn dispatch(
         })
         .or_else(|| has_agent.then(|| brokkr_agent::POOL.to_owned()));
     if has_agent
-        && brokkr_agent::Backend::for_pool(plan.pool.as_deref()) != brokkr_agent::Backend::OpenShell
+        && brokkr_agent::Backend::for_pool(plan.pool.as_deref()) != brokkr_agent::Backend::Playlet
     {
         return Err(bad("agent tasks require an OpenShell pool"));
     }
@@ -345,9 +356,22 @@ pub async fn dispatch(
     s.events.changed(org);
     Ok(id)
 }
-async fn prepare(s: &Api, org: &str, yaml: &str, event: &Value) -> Result<PreparedWorkflow> {
-    let workflow =
-        brokkr_engine::process::CompiledWorkflow::parse(yaml).map_err(|e| bad(&e.to_string()))?;
+async fn prepare(
+    s: &Api,
+    org: &str,
+    yaml: &str,
+    event: &Value,
+    connection: Option<&crate::config::Connection>,
+) -> Result<PreparedWorkflow> {
+    let forge = crate::reusable::Forge {
+        api: s,
+        org,
+        caller: event["repo"].as_str().unwrap_or_default(),
+        connection,
+    };
+    let workflow = brokkr_engine::calls::compile(yaml, event, &forge)
+        .await
+        .map_err(|e| bad(&e.to_string()))?;
     workflow
         .prepare(event, |bytes| s.chunks.put(org, bytes.into()))
         .await
@@ -391,7 +415,7 @@ async fn registration_token(
 ) -> Result<Json<Value>> {
     let pool = runner_pool(&h)?;
     let permission = match brokkr_agent::Backend::for_pool(pool.as_deref()) {
-        brokkr_agent::Backend::OpenShell => crate::access::Action::Policies,
+        brokkr_agent::Backend::Playlet => crate::access::Action::Policies,
         _ => crate::access::Action::Runners,
     };
     s.authorize(&org, &h, permission, true).await?;
@@ -435,12 +459,29 @@ async fn show(
             .await
             .map_err(unavailable)?;
         let mut steps = vec![];
+        let mut declared = std::collections::BTreeSet::new();
         for (i, step) in spec.steps.iter().enumerate() {
             let rec = guid(&job, &format!("step{}", i + 1)).to_string();
             let (r, text) = s.logs.read(&plan, &rec).await.map_err(unavailable)?;
             let result = r["result"].as_str().map(crate::wire::conclusion);
-            steps.push(json!({"name":step.name.as_ref().or(step.uses.as_ref()).or(step.run.as_ref()),"status":r["state"],"conclusion":result,"log":text}));
+            declared.insert(rec.clone());
+            steps.push(json!({"id":rec,"order":r["order"],"name":step.name.as_ref().or(step.uses.as_ref()).or(step.run.as_ref()),"status":r["state"],"conclusion":result,"log":text}));
         }
+        let mut runner_steps = vec![];
+        for r in s.logs.tasks(&plan).await.map_err(unavailable)? {
+            let Some(rec) = r["id"].as_str() else {
+                continue;
+            };
+            if declared.contains(rec) {
+                continue;
+            }
+            let (_, text) = s.logs.read(&plan, rec).await.map_err(unavailable)?;
+            runner_steps.push(
+                json!({"id":rec,"order":r["order"],"name":r["name"],"status":r["state"],
+                "conclusion":r["result"].as_str().map(crate::wire::conclusion),"log":text}),
+            );
+        }
+        runner_steps.sort_by_key(|r| r["order"].as_i64());
         let status = if j.result.is_some() {
             "completed"
         } else if j.lease.is_some() {
@@ -448,7 +489,7 @@ async fn show(
         } else {
             "queued"
         };
-        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps}));
+        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps,"runner_steps":runner_steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

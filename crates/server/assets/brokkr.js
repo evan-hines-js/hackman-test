@@ -158,9 +158,11 @@ function runView(run, bpmn = endpoint + "/bpmn") {
       card.append(el("h3", "Agent response"), el("pre", job.outputs.result));
     }
     if (job.agent) searchArtifacts(job.outputs, card);
-    job.steps.forEach((step, i) => {
+    const timeline = [...job.steps, ...(job.runner_steps || [])];
+    timeline.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+    timeline.forEach((step, i) => {
       const detail = el("details");
-      detail.id = "log-" + j + "-" + i;
+      detail.id = "log-" + j + "-" + (step.id || i);
       detail.open = open.has(detail.id);
       const summary = el("summary", step.name || "Step " + (i + 1));
       summary.append(badge(step.conclusion || step.status || (job.conclusion === "skipped" ? "skipped" : undefined)));

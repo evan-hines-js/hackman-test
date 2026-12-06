@@ -70,7 +70,7 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 struct ListenerQuery {
     status: Option<String>,
     #[serde(default)]
-    openshell: bool,
+    backend: brokkr_agent::Backend,
 }
 async fn dispatch(
     State(s): State<App>,
@@ -88,7 +88,7 @@ async fn dispatch(
             .status
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("busy"));
-        return deliver(&s, &org, string(&token, "rid")?, busy, query.openshell).await;
+        return deliver(&s, &org, string(&token, "rid")?, busy, query.backend).await;
     }
     if !s.known_org(&org).await? {
         return Err(missing());
@@ -260,7 +260,13 @@ async fn listener(
         _ => Err(missing()),
     }
 }
-async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> Result<Response> {
+async fn deliver(
+    s: &Api,
+    org: &str,
+    rid: &str,
+    busy: bool,
+    backend: brokkr_agent::Backend,
+) -> Result<Response> {
     let mut wake = s.wake.subscribe();
     let reply = if busy {
         // The listener can receive cancellation while its previous worker exits.
@@ -275,7 +281,7 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> 
             org,
             format!("poll/{}", Uuid::new_v4()),
             Operation::Pickup {
-                openshell,
+                backend,
                 runner: rid.into(),
                 defaults: s.defaults.get(org).cloned(),
                 pool_routes: s
@@ -331,6 +337,9 @@ async fn deliver(s: &Api, org: &str, rid: &str, busy: bool, openshell: bool) -> 
             }
             msg["resources"]["endpoints"][0]["data"]["ResultsServiceUrl"] =
                 json!(s.config.public_url.as_str());
+            msg["resources"]["endpoints"][0]["data"]["CacheServerUrl"] =
+                json!(s.config.public_url.as_str());
+            msg["variables"]["actions_uses_cache_service_v2"] = json!({"value":"true"});
             if s.oidc.is_some() && spec.id_token {
                 msg["resources"]["endpoints"][0]["data"]["GenerateIdTokenUrl"] =
                     json!(format!("{}/oidc/token?api-version=2.0", s.config.origin()));
@@ -493,23 +502,19 @@ async fn download(
     {
         let name = string(action, "nameWithOwner")?;
         let rev = string(action, "ref")?;
-        let mut parts = name.split('/');
-        let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(bad("invalid action repository"));
-        };
-        if [owner, repo].iter().any(|p| {
-            p.is_empty()
-                || *p == "."
-                || *p == ".."
-                || !p
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        }) {
-            return Err(bad("invalid action repository"));
-        }
+        let (owner, repo) = brokkr_engine::workflow::repository_parts(name)
+            .ok_or_else(|| bad("invalid action repository"))?;
         let reference = format!("{name}@{rev}");
+        let mirror = s
+            .config
+            .organizations
+            .get(org)
+            .and_then(|o| o.gitea_actions.get(&name.to_ascii_lowercase()));
         let pinned = state.action_revisions.get(&reference);
         let mut bundle = crate::action_bundles::candidate(name, rev);
+        if mirror.is_some() {
+            bundle = None;
+        }
         if bundle.is_some()
             && rev == "v4"
             && pinned.is_none()
@@ -524,10 +529,18 @@ async fn download(
         } else if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
             rev.to_owned()
         } else {
-            let mut url = url::Url::parse("https://api.github.com").map_err(unavailable)?;
+            let mut url = match mirror {
+                Some(origin) => origin.join("api/v1/").map_err(unavailable)?,
+                None => url::Url::parse("https://api.github.com").map_err(unavailable)?,
+            };
             url.path_segments_mut()
                 .map_err(|_| bad("invalid URL"))?
-                .extend(["repos", owner, repo, "commits", rev]);
+                .pop_if_empty()
+                .extend(if mirror.is_some() {
+                    vec!["repos", owner, repo, "git", "commits", rev]
+                } else {
+                    vec!["repos", owner, repo, "commits", rev]
+                });
             let v: Value = s
                 .http
                 .get(url)
@@ -539,7 +552,11 @@ async fn download(
                 .json()
                 .await
                 .map_err(unavailable)?;
-            string(&v, "sha")?.to_owned()
+            let sha = string(&v, "sha")?;
+            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(unavailable("forge returned an invalid commit SHA"));
+            }
+            sha.to_owned()
         };
         let op = Operation::PinAction {
             run: run.into(),
@@ -559,7 +576,17 @@ async fn download(
             infos[reference] = b.info(s.config.origin(), name, rev);
             continue;
         }
-        infos[reference] = json!({"nameWithOwner":name,"resolvedNameWithOwner":name,"ref":rev,"resolvedSha":sha,"tarballUrl":format!("https://codeload.github.com/{name}/tar.gz/{sha}"),"zipballUrl":format!("https://codeload.github.com/{name}/zip/{sha}")});
+        let (tar, zip) = match mirror {
+            Some(origin) => {
+                let archive = format!("{origin}api/v1/repos/{name}/archive/{sha}");
+                (format!("{archive}.tar.gz"), format!("{archive}.zip"))
+            }
+            None => (
+                format!("https://codeload.github.com/{name}/tar.gz/{sha}"),
+                format!("https://codeload.github.com/{name}/zip/{sha}"),
+            ),
+        };
+        infos[reference] = json!({"nameWithOwner":name,"resolvedNameWithOwner":name,"ref":rev,"resolvedSha":sha,"tarballUrl":tar,"zipballUrl":zip});
     }
     Ok(json_response(json!({"actions":infos})))
 }

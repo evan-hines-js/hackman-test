@@ -128,6 +128,6 @@ async fn start(
     let workflow = plan.workflow()?.to_string();
     let key = format!("agent-assignment/{id}");
     let event = json!({"name":"workflow_dispatch","repo":format!("{org}/agent-workspace")});
-    let id = crate::api::dispatch(&s, &org, &key, workflow, &event, None).await?;
+    let id = crate::api::dispatch(&s, &org, &key, workflow, &event, None, None).await?;
     Ok(Json(json!({"run_id":id})))
 }

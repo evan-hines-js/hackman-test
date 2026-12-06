@@ -59,9 +59,9 @@ class WorkflowFuzzTest(unittest.TestCase):
             with patch.object(fuzz, "GATES", gates):
                 write("stock", "Passed")
                 self.assertFalse(fuzz.ready({"echo"}))
-                write("libkrun", "Failed")
+                write("playlet", "Failed")
                 self.assertFalse(fuzz.ready({"echo"}))
-                write("libkrun", "Passed")
+                write("playlet", "Passed")
                 self.assertTrue(fuzz.ready({"echo"}))
 
     def test_shrink_replays_discrepancy_and_removes_unrelated_jobs(self):
@@ -71,7 +71,7 @@ class WorkflowFuzzTest(unittest.TestCase):
             def view(value):
                 return {"conclusion": "success", "jobs": [{"name": "job0", "conclusion": "success",
                         "steps": [{**step, "output": [value]}]}]}
-            return {"results": {"stock": view("one"), "libkrun": view("two")}}
+            return {"results": {"stock": view("one"), "playlet": view("two")}}
         reduced = fuzz.minimize(doc, compare(doc), compare)
         self.assertTrue(reduced["reproduced"])
         self.assertEqual(list(reduced["workflow"]["jobs"]), ["job0"])

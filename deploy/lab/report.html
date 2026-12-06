@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conformance · Hackman</title><style>
 :root{font:16px/1.5 "Inter",system-ui,sans-serif;color:#182a2c;background:#f5f7f6}*{box-sizing:border-box}body{margin:0}header{background:#14383a;color:#fff}header div,main{max-width:1000px;margin:auto;padding:16px 24px}header div{font-size:21px;font-weight:700}main{padding-top:36px}h1{font-size:clamp(29px,5vw,45px);letter-spacing:-.045em;margin:0}p{color:#4a6264}progress{width:100%;height:8px;accent-color:#217167}table{width:100%;margin:22px 0;border-collapse:collapse;background:white;font-size:15px}td,th{padding:11px 15px;border-bottom:1px solid #dbe3e1;text-align:left}th{background:#eaf0ed;color:#365250}td:first-child{font:13px ui-monospace,monospace;color:#5b6f70}td:last-child{font-variant-numeric:tabular-nums}strong{font-weight:650}i{font-style:normal;color:#667878}i[data-state="Passed"]{color:#11624b}i[data-state="Failed"]{color:#a02728}i[data-state="Running"]{color:#245aaf}small{color:#5d6b6c}details{padding:4px 0}summary{cursor:pointer}pre{white-space:pre-wrap;font:12px ui-monospace,monospace}a{color:#1c5e57}@media(max-width:580px){main{padding:20px 10px}td,th{padding:9px 5px}}
-header div{display:flex;align-items:center;justify-content:space-between}header a{font-size:15px;color:white}#load{margin:24px 0 30px;padding:18px 20px;background:white;border:1px solid #dbe3e1;border-radius:6px}#load h2{font-size:22px;margin:0}#load p{margin:6px 0}#load dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:16px 0}#load dt{font-size:13px;color:#506566}#load dd{margin:2px 0;font-weight:650;font-variant-numeric:tabular-nums}#load table{margin:8px 0}#load-history{overflow-x:auto}</style></head><body><header><div>Hackman<a href="/repositories">Open workspace</a></div></header><main><h1>Conformance</h1><p id="stats" role="status">Loading suite…</p><progress id="progress" value="0" max="35" aria-label="Completed tests"></progress><section id="load" aria-labelledby="load-title"><h2 id="load-title">Continuous load test</h2><p>10, 15, then 20 shuffled copies per wave. Both pools start together. The next wave starts 15 seconds after both drain.</p><table><thead><tr><th>Measurement</th><th>Stock runner</th><th>Hackman + libkrun</th></tr></thead><tbody id="load-metrics"></tbody></table><details><summary>Completed waves</summary><div id="load-history"></div></details></section><section aria-labelledby="chaos-title"><h2 id="chaos-title">Worker recovery</h2><p id="chaos-status">Loading trials…</p><table><thead><tr><th>Seed and fault</th><th>Stock runner</th><th>Hackman + libkrun</th></tr></thead><tbody id="chaos-history"></tbody></table></section><section aria-labelledby="fuzz-title"><h2 id="fuzz-title" tabindex="-1">Differential workflow fuzzing</h2><p id="fuzz-state" role="status">Loading comparison…</p><div id="fuzz-current"></div><details id="fuzz-previous"><summary>Previously compared workflows</summary><div id="fuzz-history"></div></details><details id="fuzz-finding" hidden><summary>Replay mismatch</summary><pre id="fuzz-replay"></pre><a href="/conformance/fuzz.json" download="brokkr-fuzz-regression.json">Download regression</a></details></section><table><thead><tr><th>Case</th><th>Workflow</th><th>Stock runner</th><th>Hackman + libkrun</th></tr></thead><tbody id="cases"></tbody></table><small id="updated"></small></main><script>
+header div{display:flex;align-items:center;justify-content:space-between}header a{font-size:15px;color:white}#load{margin:24px 0 30px;padding:18px 20px;background:white;border:1px solid #dbe3e1;border-radius:6px}#load h2{font-size:22px;margin:0}#load p{margin:6px 0}#load dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:16px 0}#load dt{font-size:13px;color:#506566}#load dd{margin:2px 0;font-weight:650;font-variant-numeric:tabular-nums}#load table{margin:8px 0}#load-history{overflow-x:auto}</style></head><body><header><div>Hackman<a href="/repositories">Open workspace</a></div></header><main><h1>Conformance</h1><p id="stats" role="status">Loading suite…</p><progress id="progress" value="0" max="35" aria-label="Completed tests"></progress><section id="load" aria-labelledby="load-title"><h2 id="load-title">Continuous load test</h2><p>10, 15, then 20 shuffled copies per wave. Both pools start together. The next wave starts 15 seconds after both drain.</p><table><thead><tr><th>Measurement</th><th>Stock runner</th><th>Hackman + playlet</th></tr></thead><tbody id="load-metrics"></tbody></table><details><summary>Completed waves</summary><div id="load-history"></div></details></section><section aria-labelledby="chaos-title"><h2 id="chaos-title">Worker recovery</h2><p id="chaos-status">Loading trials…</p><table><thead><tr><th>Seed and fault</th><th>Stock runner</th><th>Hackman + playlet</th></tr></thead><tbody id="chaos-history"></tbody></table></section><section aria-labelledby="fuzz-title"><h2 id="fuzz-title" tabindex="-1">Differential workflow fuzzing</h2><p id="fuzz-state" role="status">Loading comparison…</p><div id="fuzz-current"></div><details id="fuzz-previous"><summary>Previously compared workflows</summary><div id="fuzz-history"></div></details><details id="fuzz-finding" hidden><summary>Replay mismatch</summary><pre id="fuzz-replay"></pre><a href="/conformance/fuzz.json" download="brokkr-fuzz-regression.json">Download regression</a></details></section><table><thead><tr><th>Case</th><th>Workflow</th><th>Stock runner</th><th>Hackman + playlet</th></tr></thead><tbody id="cases"></tbody></table><small id="updated"></small></main><script>
 const byId=id=>document.getElementById(id);
 const cell=(row,value)=>{const c=row.insertCell();c.textContent=value;return c};
 let previous;
@@ -9,10 +9,10 @@ async function refresh(){
   const response=await fetch("/conformance/status.json",{cache:"no-store"});
   if(!response.ok)throw Error("Status unavailable");
   const data=await response.json();
-  const native=await fetch("/conformance/libkrun.json",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);
+  const native=await fetch("/conformance/playlet.json",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);
   const nativeCases=new Map((native?.cases||[]).map(c=>[c.name,c]));
   const elapsed=Date.now()/1000;
-  const summaries=[["Stock runner",data],["Hackman + libkrun",native]];
+  const summaries=[["Stock runner",data],["Hackman + playlet",native]];
   byId("stats").textContent=summaries.map(([label,report])=>label+" · "+(report?["Passed","Failed","Running","Queued"].map(k=>report.cases.filter(c=>c.state===k).length+" "+k.toLowerCase()).join(" · "):"Awaiting run")).join("   |   ");
   const cases=summaries.flatMap(([,report])=>report?.cases||[]);
   byId("progress").value=cases.filter(c=>["Passed","Failed"].includes(c.state)).length;byId("progress").max=data.cases.length*2;
@@ -21,7 +21,7 @@ async function refresh(){
    const body=document.createElement("tbody");body.id="cases";
    for(const c of data.cases){
     const row=body.insertRow();cell(row,c.name.slice(0,5));cell(row,c.name.slice(6).replaceAll("_"," "));
-    for(const [key,result] of [["stock",c],["libkrun",nativeCases.get(c.name)]]){
+    for(const [key,result] of [["stock",c],["playlet",nativeCases.get(c.name)]]){
      const side=cell(row,"");if(!result){side.textContent="Awaiting run";continue;}
      const label=document.createElement("i");label.dataset.state=result.state;label.textContent=result.state;
      const detail=document.createElement("details"),summary=document.createElement("summary");
@@ -65,7 +65,7 @@ function displayLoad(stock,native){
  const numbers=[...new Set(all.map(historyKey))];
  if(numbers.length){
   const t=document.createElement("table"),h=t.createTHead().insertRow();
-  for(const name of ["Wave","Stock runner","Hackman + libkrun"]){const th=document.createElement("th");th.textContent=name;h.append(th);}
+  for(const name of ["Wave","Stock runner","Hackman + playlet"]){const th=document.createElement("th");th.textContent=name;h.append(th);}
   const rows=t.createTBody();
   for(const number of numbers){const row=rows.insertRow();cell(row,number.replace("paired/","").replace("stock/","Earlier stock wave "));
    for(const backend of [stock,native]){const w=backend?.history?.find(x=>historyKey(x)===number);
@@ -74,14 +74,14 @@ function displayLoad(stock,native){
  }else history.textContent="No completed waves.";
 }
 async function loadStatus(){
- const results=await Promise.all(["load","libkrun-load"].map(name=>fetch("/conformance/"+name+".json",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null)));
+ const results=await Promise.all(["load","playlet-load"].map(name=>fetch("/conformance/"+name+".json",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null)));
  displayLoad(...results);setTimeout(loadStatus,3000);
 }
 let fuzzFingerprint="";
 function fuzzCase(entry){
  const panel=document.createElement("div");
  const runners=document.createElement("p");
- for(const [key,label] of [["stock","Stock runner"],["libkrun","Hackman + libkrun"]]){
+ for(const [key,label] of [["stock","Stock runner"],["playlet","Hackman + playlet"]]){
   if(runners.childNodes.length)runners.append(" · ");
   const r=entry.runners[key];
   if(r){const link=document.createElement("a");link.href="/runs/"+encodeURIComponent(r.id)+"?org=octo";link.textContent=label+" · "+r.status;runners.append(link);}
@@ -125,7 +125,7 @@ async function chaosStatus(){
  byId("chaos-status").textContent=d.phase;const table=byId("chaos-history");table.replaceChildren();
  const rows=[...(d.history||[])];if(d.current&&rows.at(-1)?.started!==d.current.started)rows.push(d.current);
  for(const w of rows.reverse()){const row=table.insertRow();cell(row,w.seed+" · "+w.mode);
- for(const k of ["stock","libkrun"]){const v=w.results[k];
+ for(const k of ["stock","playlet"]){const v=w.results[k];
  const label=!v?"Running":v.error?"Inconclusive · "+v.error:v.passed?"Passed · "+v.recovery_s+"s to recover":"Failed after "+v.recovery_s+"s";
  const td=cell(row,label);if(v?.probe){const a=document.createElement("a");a.href="/runs/"+encodeURIComponent(v.probe)+"?org=octo";a.textContent=label;td.replaceChildren(a);}}}
  }catch{byId("chaos-status").textContent="Recovery status unavailable";}setTimeout(chaosStatus,5000);

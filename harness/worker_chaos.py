@@ -1,4 +1,4 @@
-"""Paired, seeded worker-loss trials after stock and libkrun qualification."""
+"""Paired, seeded worker-loss trials after stock and playlet qualification."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -57,7 +57,7 @@ def observe(run_id, predicate, seconds=360):
 
 
 def trial(backend, campaign, delay, mode, result):
-    pool = "libkrun-chaos" if backend == "libkrun" else "stock-chaos"
+    pool = "playlet-chaos" if backend == "playlet" else "stock-chaos"
     pod = "pods/chaos-" + backend + "-0"
     uid = kube(pod)["metadata"]["uid"]
     def submit(label, command):

@@ -13,7 +13,7 @@ from lab_load import apply
 from lab_openshell import initialize_profile, install_runner
 from lab_run import NAMESPACE, kubectl
 
-POOL = "openshell-northline"
+POOL = "playlet-northline"
 WORKER = "northline-search"
 WORKERS = [WORKER, *(f"{WORKER}-{index}" for index in range(2, 5))]
 FIXTURE = MANIFESTS / "construction"
@@ -76,7 +76,7 @@ def worker(tenant, name):
         # Newly enrolled peers inherit the primary worker's actual operator settings.
         client = json.loads(stored(identity, "identity.json"))["client"]
         doc = tenant.call("/sandbox-policies")
-        agents = doc["governance"]["agents"]
+        agents = doc["governance"]["workers"]
         if client not in agents:
             primary = json.loads(stored(POOL + "-identity", "identity.json"))["client"]
             agents[client] = copy.deepcopy(agents[primary])
@@ -86,7 +86,7 @@ def worker(tenant, name):
         initialize_profile(tenant, identity, policy, model, name)
     doc = tenant.call("/sandbox-policies")
     client = json.loads(stored(identity, "identity.json"))["client"]
-    profile = doc["governance"]["agents"][client]
+    profile = doc["governance"]["workers"][client]
     if profile["labels"].get("dataset") != "northline":
         profile["labels"]["dataset"] = "northline"
         tenant.call("/sandbox-policies", "PUT", doc)

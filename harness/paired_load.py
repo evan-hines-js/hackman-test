@@ -5,14 +5,14 @@ import time
 
 import load_wave as load
 
-BACKENDS = ("stock", "libkrun")
+BACKENDS = ("stock", "playlet")
 STATUS = {key: {"phase": "Starting", "backend": key} for key in BACKENDS}
 
 
 def open_state(saved):
     if saved.get("version") == 2:
         return saved
-    return {"version": 2, "number": 0, "stock": saved, "libkrun": {"wave": None, "history": []}}
+    return {"version": 2, "number": 0, "stock": saved, "playlet": {"wave": None, "history": []}}
 
 
 def begin(state, specs, git):
@@ -67,7 +67,7 @@ def drive():
                         status(state, k, "Between waves", next_at=ended + load.PAUSE)
                     time.sleep(1)
                     continue
-                gates = [load.SUITE, load.SUITE.parent/"libkrun"/"status.json"]
+                gates = [load.SUITE, load.SUITE.parent/"playlet"/"status.json"]
                 if not all(p.is_file() and load.qualified(json.loads(p.read_text())["cases"], specs) for p in gates):
                     for k in BACKENDS:
                         status(state, k, "Waiting for both conformance suites")

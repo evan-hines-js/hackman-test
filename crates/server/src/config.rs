@@ -31,6 +31,9 @@ pub struct Organization {
     pub admin_token: String,
     #[serde(default)]
     pub repositories: BTreeMap<String, Workspace>,
+    /// Explicit Gitea origins for public action repositories mirrored by this organization.
+    #[serde(default)]
+    pub gitea_actions: BTreeMap<String, url::Url>,
     #[serde(default)]
     pub git_connections: BTreeMap<String, Connection>,
 }
@@ -115,66 +118,88 @@ impl Config {
             );
         }
         for (org, cfg) in &self.organizations {
-            ensure!(
-                !org.is_empty()
-                    && org
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-                "invalid organization slug"
-            );
-            ensure!(
-                cfg.admin_token.len() >= 32,
-                "use a random admin token of at least 32 characters"
-            );
-            for (source, target) in &cfg.runner_pool_routes {
-                ensure!(
-                    brokkr_agent::Backend::for_pool(Some(source))
-                        == brokkr_agent::Backend::for_pool(Some(target))
-                        && !cfg.runner_pool_routes.contains_key(target),
-                    "pool routes must point directly to a pool with the same execution backend"
-                );
-            }
-            if let Some(pool) = &cfg.search_runner_pool {
-                ensure!(
-                    pool.starts_with("openshell-") && brokkr_engine::knowledge::valid_id(pool),
-                    "search needs an OpenShell worker pool"
-                );
-            }
-            for (id, endpoint) in &cfg.knowledge_endpoints {
-                ensure!(
-                    brokkr_engine::knowledge::valid_id(id),
-                    "invalid knowledge endpoint name"
-                );
-                match endpoint {
-                    KnowledgeEndpoint::File(path) => ensure!(
-                        path.is_absolute(),
-                        "use an absolute knowledge snapshot path"
-                    ),
-                    KnowledgeEndpoint::Https(url) => ensure!(
-                        url.scheme() == "https"
-                            && url.host_str().is_some()
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && url.fragment().is_none()
-                            && url.query().is_none(),
-                        "configure a credential-free HTTPS knowledge endpoint"
-                    ),
-                }
-            }
-            for conn in cfg.git_connections.values() {
-                conn.validate()?;
-            }
-            ensure!(
-                cfg.repositories
-                    .keys()
-                    .all(|repo| repo.split_once('/').is_some_and(|(owner, _)| owner == org)),
-                "repository owner must match organization"
-            );
+            cfg.validate(org)?;
         }
         Ok(key)
     }
     pub fn origin(&self) -> &str {
         self.public_url.as_str().trim_end_matches('/')
+    }
+}
+
+impl Organization {
+    fn validate(&self, org: &str) -> Result<()> {
+        ensure!(
+            !org.is_empty()
+                && org
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "invalid organization slug"
+        );
+        ensure!(
+            self.admin_token.len() >= 32,
+            "use a random admin token of at least 32 characters"
+        );
+        for (repo, origin) in &self.gitea_actions {
+            ensure!(
+                brokkr_engine::workflow::repository_parts(repo).is_some()
+                    && repo == &repo.to_ascii_lowercase()
+                    && matches!(origin.scheme(), "http" | "https")
+                    && origin.host().is_some()
+                    && origin.path() == "/"
+                    && origin.query().is_none()
+                    && origin.fragment().is_none()
+                    && origin.username().is_empty()
+                    && origin.password().is_none(),
+                "invalid Gitea action repository or origin"
+            );
+        }
+        for (source, target) in &self.runner_pool_routes {
+            ensure!(
+                brokkr_agent::Backend::for_pool(Some(source))
+                    == brokkr_agent::Backend::for_pool(Some(target))
+                    && !self.runner_pool_routes.contains_key(target),
+                "pool routes must point directly to a pool with the same execution backend"
+            );
+        }
+        if let Some(pool) = &self.search_runner_pool {
+            ensure!(
+                brokkr_agent::Backend::for_pool(Some(pool)) == brokkr_agent::Backend::Playlet
+                    && brokkr_engine::knowledge::valid_id(pool),
+                "search needs a Playlet worker pool"
+            );
+        }
+        for (id, endpoint) in &self.knowledge_endpoints {
+            ensure!(
+                brokkr_engine::knowledge::valid_id(id),
+                "invalid knowledge endpoint name"
+            );
+            match endpoint {
+                KnowledgeEndpoint::File(path) => ensure!(
+                    path.is_absolute(),
+                    "use an absolute knowledge snapshot path"
+                ),
+                KnowledgeEndpoint::Https(url) => ensure!(
+                    url.scheme() == "https"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                        && url.query().is_none(),
+                    "configure a credential-free HTTPS knowledge endpoint"
+                ),
+            }
+        }
+        for conn in self.git_connections.values() {
+            conn.validate()?;
+        }
+        ensure!(
+            self.repositories
+                .keys()
+                .all(|repo| repo.split_once('/').is_some_and(|(owner, _)| owner == org)),
+            "repository owner must match organization"
+        );
+        Ok(())
     }
 }
 

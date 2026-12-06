@@ -8,7 +8,7 @@ metadata: {name: worker-chaos, namespace: brokkr-lab}
 rules:
   - apiGroups: [""]
     resources: [pods]
-    resourceNames: [chaos-stock-0, chaos-libkrun-0]
+    resourceNames: [chaos-stock-0, chaos-playlet-0]
     verbs: [get, delete]
   - apiGroups: [""]
     resources: [configmaps]
@@ -55,4 +55,4 @@ spec:
               projected:
                 sources:
                   - configMap: {name: conformance-state, optional: true, items: [{key: status.json, path: stock/status.json}]}
-                  - configMap: {name: conformance-libkrun, optional: true, items: [{key: status.json, path: libkrun/status.json}]}
+                  - configMap: {name: conformance-playlet, optional: true, items: [{key: status.json, path: playlet/status.json}]}

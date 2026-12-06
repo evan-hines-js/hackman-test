@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use url::Url;
 
+#[derive(Clone)]
 pub struct JobLog(watch::Sender<Vec<String>>);
 
 impl JobLog {

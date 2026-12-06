@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from load_wave import call, qualified
 
-POOLS = {"stock": "load-general", "libkrun": "libkrun-load-general"}
+POOLS = {"stock": "load-general", "playlet": "playlet-load-general"}
 STATE = Path("/state/fuzz.json")
 ROOT = Path("/config")
 GATES = {key: Path("/qualification", key, "status.json") for key in POOLS}
@@ -111,7 +111,7 @@ def compare(document, attempt, progress=None):
             if time.monotonic() >= end:
                 raise TimeoutError("waiting for paired workflow completion")
             time.sleep(2)
-    return {"ids": ids, "results": out, "match": out["stock"] == out["libkrun"]}
+    return {"ids": ids, "results": out, "match": out["stock"] == out["playlet"]}
 
 
 def difference(results):

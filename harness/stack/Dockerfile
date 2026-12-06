@@ -5,6 +5,7 @@ WORKDIR /src/brokk-rs
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 RUN --mount=type=bind,from=pledge,target=/src/pledge,readonly \
+    --mount=type=bind,from=playlet,target=/src/playlet,readonly \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/brokk-rs/target \
     cargo build --locked -p brokkr && cp target/debug/brokkr /tmp/brokkr

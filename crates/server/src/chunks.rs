@@ -76,16 +76,28 @@ impl Chunks {
         }
         Ok(hex::encode(digest.finish().as_ref()))
     }
-    pub fn body(&self, org: String, parts: Vec<Chunk>) -> Body {
+    pub fn body_range(&self, org: String, parts: Vec<Chunk>, range: std::ops::Range<u64>) -> Body {
+        let mut offset = 0;
+        let slices = parts.into_iter().filter_map(move |part| {
+            let start = offset;
+            offset += part.bytes;
+            let from = start.max(range.start);
+            let to = offset.min(range.end);
+            (from < to).then(|| (part, (from - start) as usize..(to - start) as usize))
+        });
         let store = self.clone();
         Body::from_stream(futures_util::stream::try_unfold(
-            (parts.into_iter(), store, org),
-            |(mut parts, store, org)| async move {
-                let Some(part) = parts.next() else {
+            (slices, store, org),
+            |(mut slices, store, org)| async move {
+                let Some((part, range)) = slices.next() else {
                     return Ok::<_, anyhow::Error>(None);
                 };
                 let bytes = store.get(&org, &part).await?;
-                Ok(Some((bytes, (parts, store, org))))
+                anyhow::ensure!(
+                    bytes.len() as u64 == part.bytes,
+                    "stored chunk length mismatch"
+                );
+                Ok(Some((bytes.slice(range), (slices, store, org))))
             },
         ))
     }

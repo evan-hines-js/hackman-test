@@ -6,7 +6,7 @@ revision=$(cat "$root/pledge.rev")
 source_dir=$(mktemp -d)
 trap 'rm -rf "$source_dir"' EXIT
 git -C "$root/../pledge" archive "$revision" Cargo.toml Cargo.lock crates .dockerignore | tar -x -C "$source_dir"
-docker buildx build --platform linux/amd64 --label "com.pledgeclaims.brokkr.pledge-revision=$revision" --build-context "pledge=$source_dir" --output type=oci,dest=- -f "$root/harness/stack/Dockerfile" "$root" |
+docker buildx build --platform linux/amd64 --label "com.pledgeclaims.brokkr.pledge-revision=$revision" --build-context "pledge=$source_dir" --build-context "playlet=$root/../playlet" --output type=oci,dest=- -f "$root/harness/stack/Dockerfile" "$root" |
   ssh -o BatchMode=yes root@10.0.0.97 'set -eu
     dir=$(mktemp -d /tmp/brokkr-publish.XXXXXXXX)
     trap '\''rm -rf "$dir"'\'' EXIT

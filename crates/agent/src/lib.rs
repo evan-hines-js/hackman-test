@@ -3,21 +3,20 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const JOB_TYPE: &str = "brokkr.agent";
-pub const POOL: &str = "openshell-ci";
+pub const POOL: &str = "playlet-ci";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
+    #[default]
     Stock,
-    Libkrun,
-    OpenShell,
+    Playlet,
 }
 
 impl Backend {
     pub fn for_pool(pool: Option<&str>) -> Self {
         match pool {
-            Some(name) if name.starts_with("openshell-") => Self::OpenShell,
-            Some(name) if name.starts_with("libkrun-") => Self::Libkrun,
+            Some(name) if name.starts_with("playlet-") => Self::Playlet,
             _ => Self::Stock,
         }
     }

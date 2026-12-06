@@ -321,7 +321,15 @@ async fn run_workflow(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| bad("expected a UUID idempotency key"))?;
-    let run =
-        crate::api::dispatch(&s, &org, &format!("manual/{id}/{key}"), yaml, &event, None).await?;
+    let run = crate::api::dispatch(
+        &s,
+        &org,
+        &format!("manual/{id}/{key}"),
+        yaml,
+        &event,
+        None,
+        Some(&c),
+    )
+    .await?;
     Ok(Json(json!({"run_id":run})))
 }

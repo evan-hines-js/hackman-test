@@ -70,7 +70,7 @@ pub async fn resolve(s: &Api, org: &str, agent: &str) -> Result<Admission> {
         .await?
         .1
         .governance
-        .admit(agent, s.now())
+        .admit_at(agent, s.now())
         .map_err(|e| bad(&e.to_string()))
 }
 async fn update(
@@ -80,7 +80,6 @@ async fn update(
     previous: Option<String>,
     mut doc: Revision,
 ) -> Result<Json<Revision>> {
-    doc.governance.validate().map_err(|e| bad(&e.to_string()))?;
     doc.revision = Some(Uuid::new_v4().to_string());
     let document = serde_json::to_string(&doc).map_err(unavailable)?;
     if document.len() > 256 * 1024 {
@@ -135,10 +134,9 @@ async fn put_additional(
     s.authorize(&org, &h, Action::Runners, true).await?;
     let (raw, mut doc) = load(&s, &org).await?;
     revision_matches(local.revision.as_deref(), doc.revision.as_deref())?;
-    doc.governance
-        .agents
-        .get_mut(&agent)
-        .ok_or_else(crate::api::missing)?
-        .additional = local.additional;
+    doc.governance = doc
+        .governance
+        .with_additional(&agent, local.additional)
+        .map_err(|e| bad(&e.to_string()))?;
     update(&s, &org, &h, raw, doc).await
 }

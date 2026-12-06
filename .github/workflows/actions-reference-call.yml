@@ -1,0 +1,29 @@
+name: Check reusable workflow inputs and secrets
+on:
+  workflow_call:
+    inputs:
+      expect_canary:
+        required: true
+        type: boolean
+    secrets:
+      ACTIONS_CONFORMANCE_CANARY:
+        required: false
+    outputs:
+      observed:
+        description: Whether the caller supplied the fixture canary
+        value: ${{ jobs.inspect.outputs.observed }}
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    outputs:
+      observed: ${{ steps.check.outputs.observed }}
+    steps:
+      - id: check
+        env:
+          CANARY: ${{ secrets.ACTIONS_CONFORMANCE_CANARY }}
+          EXPECTED: ${{ inputs.expect_canary }}
+        run: |
+          if test -n "$CANARY"; then actual=true; marker=present; else actual=false; marker=absent; fi
+          test "$actual" = "$EXPECTED"
+          echo "observed=$marker" >> "$GITHUB_OUTPUT"
