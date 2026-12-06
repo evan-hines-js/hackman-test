@@ -15,6 +15,13 @@ GENERAL_RUNNERS = 9  # Each pool also has one Docker-capable runner.
 
 
 
+def configure_forges(cfg):
+    origins = cfg.setdefault("git_origins", [])
+    for origin in [checkout_origin(), "https://github.com/"]:
+        if origin.rstrip("/") not in {value.rstrip("/") for value in origins}:
+            origins.append(origin)
+
+
 def ensure_secret(name, files):
     if kubectl("get","secret",name,"--ignore-not-found","-o","name",capture_output=True).stdout.strip():
         return
@@ -36,6 +43,7 @@ def main():
             "load-general": "load-docker", "playlet-load-general": "playlet-load-docker"
         }
     cfg.update(public_url=ORIGIN,listen="0.0.0.0:8080")
+    configure_forges(cfg)
     cfg["organizations"]["octo"]["repositories"]={"octo/checkout-demo":{"checkout_token":"public-conformance-fixture"}}
     cfg["organizations"]["octo"]["gitea_actions"]={"octo/checkout-demo":checkout_origin()}
     password=(LAB_STATE/"postgres.env").read_text().strip().split("=",1)[1]
@@ -44,11 +52,13 @@ def main():
     # Existing deployments keep their signing keys, grants and checkout credentials.
     if args.image:
         stored = json.loads(kubectl("get", "secret", "brokkr-config", "-o", "json", capture_output=True).stdout)
-        current = json.loads(base64.b64decode(stored["data"]["config.json"]))
+        before = base64.b64decode(stored["data"]["config.json"])
+        current = json.loads(before)
+        configure_forges(current)
         mirrors = current["organizations"]["octo"].setdefault("gitea_actions", {})
         repo = "octo/checkout-demo"
-        if repo not in mirrors:
-            mirrors[repo] = cfg["organizations"]["octo"]["gitea_actions"][repo]
+        mirrors.setdefault(repo, cfg["organizations"]["octo"]["gitea_actions"][repo])
+        if current != json.loads(before):
             patch = {"metadata": {"resourceVersion": stored["metadata"]["resourceVersion"]},
                      "stringData": {"config.json": json.dumps(current)}}
             kubectl("patch", "secret", "brokkr-config", "--type=merge", "--patch-file=/dev/stdin",

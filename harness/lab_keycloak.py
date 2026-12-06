@@ -6,7 +6,7 @@ import uuid
 from urllib import request
 
 from lab_deploy import MANIFESTS, ORIGIN, ensure_secret
-from lab_run import checkout_origin, kubectl
+from lab_run import kubectl
 
 ISSUER = ORIGIN + "/identity/realms/brokkr"
 CLIENT = "brokkr-workspace"
@@ -45,9 +45,6 @@ def reconcile():
     cfg = dict(current, public_url=ORIGIN)
     cfg["keycloak"] = {"issuer": ISSUER, "client_id": CLIENT, "client_secret": realm["clients"][0]["secret"],
                        "subjects": {realm["users"][0]["id"]: {"octo":"admin"}}}
-    origins = cfg.setdefault("git_origins", [])
-    if checkout_origin() not in origins:
-        cfg["git_origins"] = [*origins, checkout_origin()]
     if cfg != current:
         patch = [{"op":"test","path":"/metadata/resourceVersion","value":obj["metadata"]["resourceVersion"]},
                  {"op":"replace","path":"/data/config.json","value":base64.b64encode(json.dumps(cfg).encode()).decode()}]
