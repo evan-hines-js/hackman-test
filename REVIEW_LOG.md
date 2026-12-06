@@ -99,6 +99,8 @@ The Playlet workflow process runs as UID 1000. The packaged Docker wrapper tried
 
 A Linux control run used the same job executor as the Playlet guest, UID/GID 1000, and a private Docker 27 daemon on a non-default Unix socket. The daemon had its own image store and network. The four Docker fixtures passed their container-step log assertions, including the workspace README in the locally built action, a registry action's write seen by the next shell step, and DNS from the job container to its nginx service. The control preloaded the checkout fixture. It exercised the guest executor outside OpenShell and does not qualify the Playlet pool.
 
+The clean Linux guest build was also exercised in the staging cluster. Its image digest was `sha256:33f547eb75c26e00e71ede5aa15279ba4e0880749f3932b954d50dca9e2c015e`. The real `playlet.mjs workflow` entry point ran with a read-only root filesystem and all capabilities dropped. A disposable Docker service mounted the same job workspace and temporary directory and listened on a Unix socket. All four container fixtures met their expected log assertions. The test removed the pod and its volumes. Broker dispatch, OpenShell VM provisioning and checkout were outside this control.
+
 | Scope | State | Follow-up verification |
 | --- | --- | --- |
 | Engine lifecycle | Pending in Playlet | Two independent jobs receive private engines. Collect their job IDs and show the first job's containers, volumes, and networks disappear on completion and cancellation. |
