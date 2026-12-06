@@ -4,4 +4,4 @@ namespace: playlet-lab
 resources: [kvm.yaml, model.yaml, worker.yaml, edge.yaml, schedule.yaml]
 configMapGenerator:
   - name: hackman-config
-    files: [nginx.conf, gateway.toml, governance.json]
+    files: [nginx.conf, gateway.toml, governance.json, code-governance.yaml]

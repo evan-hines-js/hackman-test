@@ -1,5 +1,5 @@
 //! The local host persists drafts, immutable publications and the preview session’s run references.
-use crate::{model::Model, run::Run};
+use crate::{code::Version, model::Model, run::Run};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -13,6 +13,11 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, edit INTEGER NOT NULL, body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS releases(id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(id,version));
+          CREATE TABLE IF NOT EXISTS code_versions(
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL,
+            runtime TEXT NOT NULL, source TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0,
+            handle TEXT GENERATED ALWAYS AS (name || '@' || version) STORED UNIQUE, UNIQUE(name,version));
+          CREATE TEMP TABLE code_pins(instance TEXT NOT NULL,node TEXT NOT NULL,code INTEGER NOT NULL,PRIMARY KEY(instance,node));
           CREATE TEMP TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);")?;
         Ok(Self(Mutex::new(db)))
     }
@@ -71,6 +76,9 @@ impl Store {
         Ok(json!({"id":id,"edit":edit+1,"version":version,"model":model}))
     }
     pub fn release(&self, id: &str, version: i64) -> Result<Model> {
+        if id == crate::code::TEST_MODEL {
+            return crate::code::test_model(&self.code_version(version)?);
+        }
         let body: String = self
             .0
             .lock()
@@ -120,5 +128,92 @@ impl Store {
             Ok((id, v, serde_json::from_str(&body)?))
         })
         .collect()
+    }
+}
+
+impl Store {
+    pub fn register_code(&self, spec: &crate::code::Registration) -> Result<Version> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        // Retrying a registration of the current source returns the same immutable revision.
+        let latest = tx.query_row("SELECT id,runtime=?2 AND source=?3 FROM code_versions WHERE name=?1 ORDER BY version DESC LIMIT 1",
+            params![spec.name,spec.runtime,spec.source], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?))).optional()?;
+        let id = if let Some((id, true)) = latest {
+            id
+        } else {
+            tx.query_row("INSERT INTO code_versions(name,version,runtime,source) SELECT ?1,coalesce(max(version),0)+1,?2,?3 FROM code_versions WHERE name=?1 RETURNING id",
+              params![spec.name,spec.runtime,spec.source],|r|r.get(0))?
+        };
+        tx.commit()?;
+        drop(db);
+        self.code_version(id)
+    }
+    pub fn code_versions(&self, name: Option<&str>) -> Result<Vec<Value>> {
+        let db = self.0.lock().unwrap();
+        let mut q = db.prepare("SELECT id,handle,runtime,published FROM code_versions WHERE ?1 IS NULL OR name=?1 ORDER BY name,version DESC")?;
+        Ok(q.query_map([name],|r| Ok(json!({"id":r.get::<_,i64>(0)?,"handle":r.get::<_,String>(1)?,"runtime":r.get::<_,String>(2)?,"published":r.get::<_,bool>(3)?})))?.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn code_version(&self, id: i64) -> Result<Version> {
+        Ok(self.0.lock().unwrap().query_row(
+            "SELECT handle,name,version,runtime,source,published FROM code_versions WHERE id=?",
+            [id],
+            |row| {
+                Ok(Version {
+                    id,
+                    handle: row.get(0)?,
+                    name: row.get(1)?,
+                    version: row.get(2)?,
+                    runtime: row.get(3)?,
+                    source: row.get(4)?,
+                    published: row.get(5)?,
+                })
+            },
+        )?)
+    }
+    pub fn publish_code(&self, id: i64) -> Result<Version> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute("UPDATE code_versions SET published=1 WHERE id=?", [id])?;
+        self.code_version(id)
+    }
+    pub fn code_binding(&self, handle: &str) -> Result<Option<(i64, String, bool)>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id,runtime,published FROM code_versions WHERE handle=?",
+                [handle],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+    pub fn pin_code(
+        &self,
+        instance: Uuid,
+        pins: &std::collections::BTreeMap<String, i64>,
+    ) -> Result<()> {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        for (node, id) in pins {
+            tx.execute(
+                "INSERT INTO code_pins VALUES(?1,?2,?3)",
+                params![instance.to_string(), node, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn pinned_code(
+        &self,
+        instance: &str,
+        node: &str,
+        runtime: &str,
+    ) -> Result<(String, String)> {
+        Ok(self.0.lock().unwrap().query_row("SELECT v.source,v.handle FROM code_pins p JOIN code_versions v ON p.code=v.id WHERE p.instance=? AND p.node=? AND v.runtime=?",params![instance,node,runtime],|r|Ok((r.get(0)?,r.get(1)?)))?)
     }
 }

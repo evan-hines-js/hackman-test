@@ -1,0 +1,64 @@
+workers:
+  code:
+    labels: {workload: registered-code}
+    sandbox:
+      source: {rootfs_archive: agent-rootfs.tar.gz}
+      approval_mode: manual
+      policy:
+        version: 1
+        filesystem_policy:
+          include_workdir: true
+          read_only: [/bin, /usr, /lib, /etc, /proc/self, /dev/urandom]
+          read_write: [/sandbox, /tmp, /dev/null]
+        landlock: {compatibility: hard_requirement}
+        network_policies: {}
+      tasks:
+        python-script:
+          program: /usr/bin/python3
+          output: report
+          args:
+            - -I
+            - -c
+            - |
+              import json, os, resource, subprocess, sys, tempfile
+
+              payload = json.load(sys.stdin)["input"]
+              def limit_files():
+                  resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
+
+              def capture(stream):
+                  stream.seek(0)
+                  data = stream.read(16385)
+                  return data[:16384].decode("utf-8", "replace") + ("… [truncated]" if len(data) > 16384 else "")
+
+              with tempfile.TemporaryDirectory(dir="/tmp") as work:
+                  script = os.path.join(work, "task.py")
+                  with open(script, "w", encoding="utf-8") as f:
+                      f.write(payload["source"])
+                  with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                      child = subprocess.Popen([sys.executable, "-I", script], cwd=work,
+                          stdin=subprocess.PIPE, stdout=out, stderr=err, preexec_fn=limit_files,
+                          env={"HOME": work, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+                      failure = None
+                      try:
+                          child.communicate(json.dumps(payload["variables"]).encode(), timeout=30)
+                      except subprocess.TimeoutExpired:
+                          child.kill()
+                          child.wait()
+                          failure = "Script exceeded 30 seconds"
+                      result = {"handle": payload["handle"], "stdout": capture(out),
+                                "stderr": capture(err), "exit_code": str(child.returncode)}
+                      if child.returncode:
+                          failure = failure or f"Script exited with status {child.returncode}"
+                      report = {"status": "success", "outputs": result}
+                      if failure:
+                          report.update(status="failure", message=failure)
+                      print(json.dumps(report))
+policies:
+  isolated-code:
+    selector: {workload: registered-code}
+    requires:
+      /policy/network_policies: {}
+      /providers: []
+      /approval_mode: manual
+exceptions: []

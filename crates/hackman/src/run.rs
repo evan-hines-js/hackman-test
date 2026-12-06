@@ -95,6 +95,7 @@ pub async fn start(
     release: &Release,
     variables: serde_json::Map<String, Json>,
     sandbox: &crate::SandboxPrograms,
+    code: &std::collections::BTreeMap<String, i64>,
 ) -> Result<()> {
     match release {
         Release::Case(deployment) => {
@@ -121,6 +122,9 @@ pub async fn start(
                 let Some(job) = node.attribute(("urn:niro:bpmn:1", "jobType")) else {
                     continue;
                 };
+                if node.attribute("id").is_some_and(|id| code.contains_key(id)) {
+                    continue;
+                }
                 if !sandbox.contains_key(job) && job != gha::process::JOB_TYPE {
                     continue;
                 }

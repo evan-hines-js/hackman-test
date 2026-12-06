@@ -397,7 +397,7 @@ async function execution(id, library) {
   $("properties-title").textContent = "Execution";
   $("revision").textContent = "Published v" + run.version + " · " + id;
   $("commands").append(
-    el("a", "Open model", { href: "/models/" + run.model_id }),
+    run.model_id === "_code-test" ? el("a", "View code version", {href:"/api/code/" + run.version}) : el("a", "Open model", { href: "/models/" + run.model_id }),
   );
   async function act(action, task) {
     modal(
@@ -475,7 +475,8 @@ async function execution(id, library) {
   }
 }
 async function main() {
-  const data = await json("/api/library");
+  const [data, code] = await Promise.all([json("/api/library"), json("/api/code")]);
+  data.code = code;
   data.sandbox = Object.keys(data.sandbox_programs);
   const [, page, id] = location.pathname.split("/");
   const current = page === "models" ? id : page ? "" : "months-end";

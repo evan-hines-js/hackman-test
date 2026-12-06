@@ -1,5 +1,6 @@
 // Integration test against the full HTTP process. Only the external sandbox CLI is substituted.
 import assert from "node:assert/strict";
+import { codeRegistryFlows } from "./code-registry.mjs";
 import { browserFlows } from "./browser-flows.mjs";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -81,6 +82,7 @@ function startStudio(environment) {
 }
 const configured = startStudio({
   HACKMAN_DATA: dir,
+  HACKMAN_CODE_GOVERNANCE: path.join(crate, "../../deploy/lab/code-governance.yaml"),
   HACKMAN_GOVERNANCE: path.join(dir, "policy"),
   HACKMAN_OPENSHELL: gateway,
 });
@@ -305,6 +307,7 @@ try {
     .waitFor();
   try {
     await browserFlows({ page, base, api });
+    await codeRegistryFlows({ page, base, api, until, dir });
   } catch (e) {
     console.error(
       "Browser state:",

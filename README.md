@@ -22,6 +22,36 @@ In **Executions**, open a run to read **Task output** or download it as JSON. Ea
 
 The local host runs Niro's Brando actors over in-memory ports. Runs, open reviews and timers last for the lifetime of that host. SQLite keeps drafts and published diagrams across restarts in `.hackman/`. Execution views use the diagram revision that was launched. Set `HACKMAN_DATA` to choose the directory and `HACKMAN_PORT` to choose the loopback port.
 
+### Register and run code
+
+The code API accepts source for runtimes configured by the operator. The demo exposes `python-script` in a dedicated Playlet profile. Its Python process reads workflow variables as JSON on stdin. Each invocation gets a fresh OpenShell sandbox with a 30-second script deadline and no configured outbound endpoints.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/code` | Admitted runtimes and version metadata. Use `?name=payroll/check` to list one program’s revisions. |
+| `POST /api/code` | Register `{name,runtime,source}`. Returns an immutable version with an integer `id`, a handle such as `payroll/check@1`, and publication state. Repeating the current registration returns its existing version. |
+| `GET /api/code/{id}` | Read that exact revision, including its source. |
+| `POST /api/code/{id}/tests` | Test the revision with `{"variables":{...}}`. The returned `id` identifies a normal Niro execution. |
+| `POST /api/code/{id}/publish` | Make that exact version available in the modeler. Repeating publication is safe. |
+
+For example, run the following against a local studio with a code profile configured. For the authenticated lab, set `STUDIO_URL=https://hacksman.demo.faultdomain.io` and use your operator credentials with curl.
+
+```sh
+studio_url=${STUDIO_URL:-http://127.0.0.1:4178}
+revision=$(curl --fail-with-body -sS "$studio_url/api/code" \
+  --json '{"name":"payroll/check","runtime":"python-script","source":"import json, sys\ngiven = json.load(sys.stdin)\nprint(given[\"hours\"] * 2)"}' | jq -er .id)
+run=$(curl --fail-with-body -sS "$studio_url/api/code/$revision/tests" \
+  --json '{"variables":{"hours":20}}' | jq -er .id)
+curl --fail-with-body -sS "$studio_url/api/runs/$run" | jq '.run | {status,events}'
+curl --fail-with-body -sS -X POST "$studio_url/api/code/$revision/publish"
+```
+
+Open `/executions/{run-id}` for results, or download `GET /api/runs/{run-id}/log`. Python task outputs include the handle, stdout, stderr and exit code. A script failure includes a failure message. Each stream retains its first 16 KiB. Niro can branch on the task’s success variable as for other Playlet reports.
+
+In a BPMN model select a service task, choose **Worker to run → python-script**, choose **Code version**, and publish the model. API clients can write the same binding as BPMN documentation with `textFormat="application/vnd.playlet.code-ref"` and the full handle as its text. The studio validates the runtime and published revision and pins them for each run it launches. Changing the selection affects later model publications. Engine-initiated child processes and timer starts do not yet establish these bindings. Code registration uses the same workspace authentication as model publication.
+
+Configure a code worker with `HACKMAN_CODE_GOVERNANCE` and optionally `HACKMAN_CODE_PROFILE` (default `code`). The [lab code profile](deploy/lab/code-governance.yaml) defines the interpreter, guest entry point, filesystem and network policy. A new script on an admitted runtime requires no host or worker restart.
+
 ### Declare process requirements
 
 Open a BPMN model and choose **Model properties → Process inputs (YAML)**. Define a JSON Schema (Draft 2020-12) describing the object a caller submits. For example
@@ -36,7 +66,7 @@ properties:
 
 Validate and publish. **Run** builds controls for scalar fields. **Edit as JSON** supports additional variables and nested values. The studio API validates the inputs against the selected publication before submitting the top-level process to Niro. Form defaults are launch suggestions. The schema travels in BPMN process documentation on export and import. A string choice can use `x-worker` to display worker availability.
 
-**Worker requirements** lists job types referenced by service tasks. Select a task to set its **Worker job type** and **Task instructions**. The Playlet worker profile configures the sandbox image, executable and providers.
+**Worker requirements** lists job types referenced by service tasks. Select a task to set **Worker to run** and **Task instructions**. For a code worker, select the published **Code version**. The Playlet worker profile configures the sandbox image, executable and providers.
 
 ### Sandboxed agent
 
@@ -69,6 +99,8 @@ curl -sS http://127.0.0.1:4178/api/runs \
 `make check` runs formatting, Clippy, Rust tests, workflow simulations and the Playwright suite. `make check-ui` runs the browser suite alone. It starts an isolated host with a temporary workspace and a scripted OpenShell gateway. Supply an installed Chrome via `CHROME=/path/to/chrome` or install Chromium with `cd crates/hackman && npx playwright-core install chromium`. The suite exercises both diagram editors, file import/export, validation and conflict recovery, as well as native, sandboxed, case, human and parked execution paths.
 
 ## Playlet
+
+Any BPMN service task can select an admitted OpenShell worker under **Worker to run**. The lab offers ordinary Python code through `python-script` and an OpenCode agent through `agent-review`. A native Rust handler runs in the host. To run its logic in OpenShell, package it as a guest executable and register the corresponding Playlet job type. Human reviews and parked waits are Niro state transitions.
 
 Playlet is a Rust library for executing Niro service tasks in OpenShell sandboxes. Niro owns scheduling, workflow state, incidents and replay. Playlet admits each task against an operator-owned worker profile, runs its executable, collects the guest report and requests sandbox deletion.
 

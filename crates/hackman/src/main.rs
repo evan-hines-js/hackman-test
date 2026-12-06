@@ -1,4 +1,5 @@
 mod audit;
+mod code;
 mod local;
 mod model;
 mod run;
@@ -27,7 +28,8 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type SandboxPrograms = std::collections::BTreeMap<String, String>;
 type Pins = HashMap<(String, i64), Release>;
 struct Host {
-    store: Store,
+    store: Arc<Store>,
+    code_runtimes: SandboxPrograms,
     audit: Arc<audit::Audit>,
     engine: Arc<dyn Engine>,
     history: local::History,
@@ -67,7 +69,8 @@ const CMMN: &str = include_str!("../models/case.cmmn");
 fn workers(
     data: &std::path::Path,
     audit: &Arc<audit::Audit>,
-) -> Result<(Workers, SandboxPrograms)> {
+    store: &Arc<Store>,
+) -> Result<(Workers, SandboxPrograms, SandboxPrograms)> {
     let mut workers = Workers::new()
         .with(JobType::new(NATIVE)?, audit.worker(Native))
         .expect("first worker");
@@ -83,15 +86,23 @@ fn workers(
             .expect("unique timesheet service");
     }
     let mut programs = SandboxPrograms::new();
-    if let Some(file) = std::env::var_os("HACKMAN_GOVERNANCE") {
-        let profile = std::env::var("HACKMAN_PROFILE").unwrap_or_else(|_| "agent".into());
+    let mut code_runtimes = SandboxPrograms::new();
+    for (file_var, profile_var, default_profile, is_code) in [
+        ("HACKMAN_GOVERNANCE", "HACKMAN_PROFILE", "agent", false),
+        (
+            "HACKMAN_CODE_GOVERNANCE",
+            "HACKMAN_CODE_PROFILE",
+            "code",
+            true,
+        ),
+    ] {
+        let Some(file) = std::env::var_os(file_var) else {
+            continue;
+        };
+        let profile = std::env::var(profile_var).unwrap_or_else(|_| default_profile.to_owned());
         let policy: playlet::policy::Governance =
-            serde_json::from_reader(std::fs::File::open(file)?)?;
-        programs = policy
-            .admit(&profile)?
-            .programs()
-            .map(|(name, program)| (name.to_owned(), program.to_owned()))
-            .collect();
+            serde_json::from_value(serde_yaml::from_reader(std::fs::File::open(file)?)?)?;
+        let admitted = policy.admit(&profile)?;
         let worker = playlet::Playlet::new(
             policy,
             profile,
@@ -100,13 +111,25 @@ fn workers(
                 .unwrap_or_else(|| "openshell".into())
                 .into(),
         )?;
-        for n in programs.keys() {
-            workers = workers
-                .with(JobType::new(n.clone())?, audit.worker(worker.clone()))
-                .map_err(|_| anyhow::anyhow!("Duplicate job type {n}"))?;
+        for (name, program) in admitted.programs() {
+            let job = JobType::new(name)?;
+            let result = if is_code {
+                code_runtimes.insert(name.to_owned(), program.to_owned());
+                workers.with(
+                    job,
+                    audit.worker(code::CodeWorker {
+                        store: store.clone(),
+                        playlet: worker.clone(),
+                    }),
+                )
+            } else {
+                workers.with(job, audit.worker(worker.clone()))
+            };
+            workers = result.map_err(|_| anyhow::anyhow!("Duplicate job type {name}"))?;
+            programs.insert(name.to_owned(), program.to_owned());
         }
     }
-    Ok((workers, programs))
+    Ok((workers, programs, code_runtimes))
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -117,12 +140,13 @@ async fn main() -> Result<()> {
     let lock = std::fs::File::create(dir.join("host.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)
         .context("Another Hackman host already owns this workspace.")?;
-    let store = Store::open(&dir.join("studio.sqlite"))?;
+    let store = Arc::new(Store::open(&dir.join("studio.sqlite"))?);
     let audit = audit::Audit::open(&dir.join("execution-audit.sqlite"))?;
-    let (workers, sandbox) = workers(&dir, &audit)?;
+    let (workers, sandbox, code_runtimes) = workers(&dir, &audit, &store)?;
     let (engine, history) = local::open(workers)?;
     let app = Arc::new(Host {
         store,
+        code_runtimes,
         audit,
         engine: Arc::new(engine),
         history,
@@ -185,6 +209,10 @@ fn routes(app: App) -> Router {
         .route("/", get(shell))
         .route("/models/{id}", get(shell))
         .route("/executions/{id}", get(shell))
+        .route("/api/code", get(code::list).post(code::register))
+        .route("/api/code/{id}", get(code::version))
+        .route("/api/code/{id}/publish", post(code::publish))
+        .route("/api/code/{id}/tests", post(code::test))
         .route("/api/library", get(library))
         .route("/api/models", post(create))
         .route("/api/import/gha", post(import_gha))
@@ -346,13 +374,15 @@ async fn publish(State(a): State<App>, Path(id): Path<String>, Json(p): Json<Edi
             "Draft changed. Reload before publishing."
         )));
     }
+    code::bindings(&a.store, &p.model, &a.code_runtimes, None)?;
     let release = deploy(&a, &pins, &p.model).await?;
     let d = a.store.save(&id, p.edit, &p.model, true)?;
     pins.insert((id, d["version"].as_i64().unwrap()), release);
     Ok(Json(d))
 }
-async fn validate(Json(m): Json<Model>) -> Reply {
+async fn validate(State(a): State<App>, Json(m): Json<Model>) -> Reply {
     m.compile()?;
+    code::bindings(&a.store, &m, &a.code_runtimes, None)?;
     Ok(Json(json!({"valid":true})))
 }
 #[derive(Deserialize)]
@@ -370,7 +400,6 @@ async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
             .context("Publish the model before running.")?,
     };
     let m = a.store.release(&p.model_id, version)?;
-    let id = Uuid::new_v4();
     let release = a
         .pins
         .lock()
@@ -378,9 +407,23 @@ async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
         .get(&(p.model_id.clone(), version))
         .cloned()
         .context("Publish the model before running.")?;
+    launch_run(&a, p.model_id, version, m, release, p.variables).await
+}
+async fn launch_run(
+    a: &App,
+    model_id: String,
+    version: i64,
+    m: Model,
+    release: Release,
+    variables: serde_json::Map<String, Value>,
+) -> Reply {
+    let id = Uuid::new_v4();
+    let preview = (model_id == code::TEST_MODEL).then_some(version);
+    let bindings = code::bindings(&a.store, &m, &a.code_runtimes, preview)?;
+    a.store.pin_code(id, &bindings)?;
     let r = Run {
         id,
-        model_id: p.model_id,
+        model_id,
         version,
         name: m.name.clone(),
         started: std::time::SystemTime::now()
@@ -388,7 +431,16 @@ async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
             .unwrap_or_default()
             .as_millis() as i64,
     };
-    run::start(a.engine.as_ref(), id, &m, &release, p.variables, &a.sandbox).await?;
+    run::start(
+        a.engine.as_ref(),
+        id,
+        &m,
+        &release,
+        variables,
+        &a.sandbox,
+        &bindings,
+    )
+    .await?;
     a.store.insert_run(&r)?;
     Ok(Json(json!({"id":id})))
 }

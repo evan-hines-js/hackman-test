@@ -334,6 +334,8 @@ export async function diagram({ model, library, readonly, changed, error, inspec
   btn(tools, "Redo", () => get("commandStack").redo());
   btn(tools, "Connect", (e) => get("globalConnect").toggle(e));
   const panel = document.querySelector("#properties");
+  const codeRef = bo => bo.documentation?.find(d => d.textFormat === library.code.binding_format)?.text || "";
+  const withoutCodeRef = bo => (bo.documentation || []).filter(d => d.textFormat !== library.code.binding_format);
   function properties(element) {
     panel.replaceChildren();
     document.querySelector("#inspector").classList.toggle("editing-step", Boolean(element?.parent));
@@ -454,6 +456,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
     if (process && bo.$type === "bpmn:ServiceTask") {
       const current = bo.get("niro:jobType") || "";
       panel.dataset.binding = current;
+      panel.dataset.codeRef = codeRef(bo);
       const binding = field(panel, "Worker to run", el("select"));
       binding.append(el("option", "Choose a worker", { value: "" }));
       const registered = [...library.native, ...library.sandbox];
@@ -471,7 +474,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       binding.append(custom);
       binding.value = current;
       const setJob = (job) => {
-        modeling.updateProperties(s, { "niro:jobType": job });
+        modeling.updateProperties(s, { "niro:jobType": job, documentation: withoutCodeRef(bo) });
       };
       binding.onchange = () => {
         if (binding.selectedOptions[0] !== custom) return setJob(binding.value);
@@ -485,6 +488,22 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         library.native.includes(current) ? "Runs the registered native handler." :
         library.sandbox.includes(current) ? "Sandbox executable · " + library.sandbox_programs[current] :
         "This job type has no registered worker in this workspace."));
+      const isCode = Object.hasOwn(library.code.runtimes, current);
+      if (isCode) {
+        const versions = field(panel,"Code version",el("select"));
+        versions.append(new Option("Choose a published version",""));
+        const pinned = codeRef(bo);
+        for (const version of library.code.versions.filter(v => v.published && v.runtime === current))
+          versions.add(new Option(version.handle,version.handle));
+        if (pinned && !Array.from(versions.options).some(o => o.value === pinned))
+          versions.add(new Option(pinned + " · unavailable",pinned));
+        versions.value = pinned;
+        versions.onchange = () => {
+          const documentation = withoutCodeRef(bo);
+          if (versions.value) documentation.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:versions.value}));
+          modeling.updateProperties(s,{documentation});
+        };
+      }
       const isActions = bo.get("niro:jobType") === library.gha_type;
       const instructions = bo.documentation?.[0]?.text || "";
       let docParent = panel;
@@ -503,7 +522,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         docParent.append(el("summary", "Job configuration"));
         panel.append(docParent);
       }
-      if (!library.native.includes(current)) {
+      if (!isCode && !library.native.includes(current)) {
         const docs = field(
           docParent,
           isActions ? "Job plan (JSON)" : "Task instructions",
@@ -565,7 +584,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
   });
   editor.on("commandStack.changed", () => {
     const selected = get("selection").get()[0];
-    if (selected?.type === "bpmn:ServiceTask" && panel.dataset.binding !== (selected.businessObject.get("niro:jobType") || "")) properties(selected);
+    if (selected?.type === "bpmn:ServiceTask" && (panel.dataset.binding !== (selected.businessObject.get("niro:jobType") || "") || panel.dataset.codeRef !== codeRef(selected.businessObject))) properties(selected);
   });
   editor.on("commandStack.changed", changed);
   return api;

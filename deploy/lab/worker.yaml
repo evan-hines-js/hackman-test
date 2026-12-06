@@ -61,13 +61,14 @@ spec:
             - {name: gateway-tmp, mountPath: /tmp}
       containers:
         - name: studio
-          image: 10.0.0.206:5443/hackman/studio@sha256:572142a0f03de29afe5047c1eb5ca5a9a9246777dc74c830cdafbda13cd832c9
+          image: 10.0.0.206:5443/hackman/studio@sha256:3f51a48d6f07c20b28886177b7b2a657e48deaca2ed6fa04e99e14af1cca0071
           securityContext: *restricted
           command: [/opt/hackman/lib/ld-linux-x86-64.so.2, --library-path, /opt/hackman/lib, /opt/hackman/hackman]
           env:
             - *endpoint
             - {name: HOME, value: /tmp}
             - {name: HACKMAN_DATA, value: /data}
+            - {name: HACKMAN_CODE_GOVERNANCE, value: /config/code-governance.yaml}
             - {name: HACKMAN_GOVERNANCE, value: /config/governance.json}
           volumeMounts:
             - *stage
