@@ -104,7 +104,9 @@ export async function browserFlows({ page, base, api }) {
     await drag(name, 230, 110);
     assert.ok((await page.locator(".djs-shape").count()) > before, name);
     if (name === "Sandbox task") {
-      await field("Worker job type").fill("custom");
+      await field("Worker to run").selectOption({ label: "Enter a job type…" });
+      await field("Custom job type").fill("custom");
+      await field("Custom job type").press("Tab");
       await field("Task instructions").fill("Read the inputs");
       await field("Task instructions").press("Tab");
     }
@@ -219,8 +221,7 @@ export async function browserFlows({ page, base, api }) {
   await shape("agent").locator(".sandbox-badge").waitFor();
   assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
   await clickShape(shape("native"));
-  await field("Worker job type").fill("agent-review");
-  await field("Worker job type").press("Tab");
+  await field("Worker to run").selectOption("agent-review");
   await shape("native").locator(".sandbox-badge").waitFor();
   await button("Undo").click();
   assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
@@ -330,12 +331,10 @@ export async function browserFlows({ page, base, api }) {
   console.log("Browser · validation refusal and correction");
   await open(routeId);
   await clickShape(shape("native"));
-  await field("Worker job type").fill("");
-  await field("Worker job type").press("Tab");
+  await field("Worker to run").selectOption("");
   await button("Validate").click();
   await page.locator("#feedback.error").waitFor();
-  await field("Worker job type").fill("summarize-text");
-  await field("Worker job type").press("Tab");
+  await field("Worker to run").selectOption("summarize-text");
   await button("Validate").click();
   await status("Niro validated");
   await save();
@@ -344,7 +343,7 @@ export async function browserFlows({ page, base, api }) {
   );
   await launch("triage", { text: "hello modeler", route: "native" });
   await state("Completed");
-  assert.match(await page.locator("#properties").innerText(), /2 words/);
+  assert.match(await page.locator("#result-content").innerText(), /2 words/);
   await open("triage");
   await button("Run").click();
   await field("Execution path").selectOption("agent");
@@ -379,7 +378,7 @@ export async function browserFlows({ page, base, api }) {
   await field("Message payload").fill("Received");
   await button("Deliver").click();
   await state("Completed");
-  assert.match(await page.locator("#properties").innerText(), /Received/);
+  assert.match(await page.locator("#result-content").innerText(), /Received/);
   await page.getByRole("link", { name: "Executions", exact: true }).click();
   await page.locator('a[href="/executions/' + parallel + '"]').click();
   await state("Completed");
@@ -417,7 +416,22 @@ export async function browserFlows({ page, base, api }) {
     assert.equal(await page.locator(".djs-connection").count(), 15);
     if (date==="2027-01-01") assert.equal(run.variables.reconciled_clean,false);
     if (date==="2027-01-03") assert.equal(run.variables.accountant_messages[0].delivery,"Already recorded");
-    if (date==="2026-12-28") await page.locator(".timeline").getByText(/Avery Chen.*filed.*skipped/).waitFor();
+    if (date === "2026-12-28") {
+      await clickShape(shape("remind"));
+      assert.equal(await field("Task output").inputValue(), "remind");
+      assert.equal(await page.locator(".task-output").count(), 1);
+      await page.locator(".task-output").getByText("Morgan Lee", {exact: true}).waitFor();
+      await clickShape(shape("payroll"));
+      await page.getByText("This step has not run.").waitFor();
+      await field("Task output").selectOption("");
+      assert.equal(await page.locator(".task-output").count(), 2);
+      await button("Activity").click();
+      await page.locator(".timeline").getByText(/Avery Chen.*filed.*skipped/).waitFor();
+      await button("Worker calls").click();
+      await page.locator(".timeline").getByText("timesheets-remind").first().waitFor();
+      await button("Variables").click();
+      await page.locator("#result-content").getByText("Payroll month", {exact:true}).waitFor();
+    }
     if (key) {
       assert.deepEqual(run.variables[key].map(m => m.recipient), names);
       if (key === "hr_messages") {
@@ -427,7 +441,7 @@ export async function browserFlows({ page, base, api }) {
     } else {
       assert.ok(!run.variables.hr_messages && !run.variables.member_messages);
     }
-    const [log] = await Promise.all([page.waitForEvent("download"), button("Download execution log").click()]);
+    const [log] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", {name:"Download execution log"}).click()]);
     const lines = (await (await import("node:fs/promises")).readFile(await log.path(), "utf8")).trim().split("\n").map(JSON.parse);
     assert.ok(lines.every(e => e.run_id === id && Number.isInteger(e.timestamp_ms)));
     assert.ok(lines.some(e => e.event === "Completed" && e.node === "timesheets"));

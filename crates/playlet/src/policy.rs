@@ -116,9 +116,12 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// Service names this admitted profile can execute.
-    pub fn services(&self) -> impl Iterator<Item = &str> {
-        self.sandbox.tasks.keys().map(String::as_str)
+    /// Service and executable names visible to workflow authors after admission.
+    pub fn programs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.sandbox
+            .tasks
+            .iter()
+            .map(|(name, entry)| (name.as_str(), entry.program.as_str()))
     }
 
     pub fn labels(&self) -> &Labels {

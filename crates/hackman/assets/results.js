@@ -1,0 +1,121 @@
+import { el, btn } from "./diagram.js";
+
+const title = (key) => key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+const time = (ms) => ms == null ? "" : new Date(ms).toLocaleTimeString();
+
+function valueView(value) {
+  if (value === null) return el("span", "null");
+  if (Array.isArray(value)) {
+    if (!value.length) return el("span", "None");
+    const list = el("ul", null, { className: "value-list" });
+    for (const entry of value) {
+      const item = el("li");
+      item.append(valueView(entry));
+      list.append(item);
+    }
+    return list;
+  }
+  if (typeof value !== "object") return el("span", String(value));
+  if (typeof value.recipient === "string" && typeof value.message === "string") {
+    const {recipient, message, channel, address, delivery, ...extra} = value;
+    const receipt = el("div", null, {className: "delivery-result"});
+    receipt.append(el("strong", recipient), el("small", [channel, address, delivery].filter(Boolean).join(" · ")),
+      el("p", message));
+    if (Object.keys(extra).length) receipt.append(valueView(extra));
+    return receipt;
+  }
+  const fields = el("dl", null, { className: "result-fields" });
+  for (const [key, val] of Object.entries(value)) {
+    const dd = el("dd");
+    dd.append(valueView(val));
+    fields.append(el("dt", title(key)), dd);
+  }
+  return fields;
+}
+
+function outputCard(event, name) {
+  const card = el("article", null, {className: "task-output"});
+  card.append(el("h3", name(event.node)));
+  if (event.failure) card.append(el("p", event.failure, { className: "worker-note" }));
+  const {log, ...fields} = event.outputs || {};
+  if (Object.keys(fields).length) card.append(valueView(fields));
+  if (log !== undefined) {
+    const logs = el("details");
+    logs.append(el("summary", "Task log"), valueView(log));
+    card.append(logs);
+  }
+  return card;
+}
+
+export function resultsPane(board, run, download) {
+  const byId = id => document.getElementById(id);
+  const content = byId("result-content"), step = byId("result-step");
+  let current = run, view = "Output", outcomes = [];
+  const buttons = new Map();
+  function render() {
+    for (const [key, button] of buttons)
+      button.setAttribute("aria-pressed", String(key === view));
+    step.parentElement.hidden = view !== "Output";
+    const items = [];
+    if (view === "Output") {
+      for (const e of outcomes.filter(e => !step.value || e.node === step.value).slice().reverse())
+        items.push(outputCard(e, board.name));
+      if (!items.length) {
+        const entered = current.events.some(e => e.node === step.value);
+        items.push(el("p", step.value && !entered ? "This step has not run." :
+          "No output recorded" + (step.value ? " for this step." : " for this execution.")));
+      }
+    } else if (view === "Variables") {
+      items.push(Object.keys(current.variables).length ? valueView(current.variables) : el("p", "No process variables."));
+    } else {
+      const list = el("ol", null, {className: "timeline"});
+      if (view === "Activity") {
+        for (const e of current.events) {
+          const row = el("li");
+          row.append(el("time", time(e.timestamp_ms)), el("strong", board.name(e.node)), el("span", e.event));
+          if (e.outputs?.log) row.append(valueView(e.outputs.log));
+          list.append(row);
+        }
+      } else {
+        for (const c of current.worker_calls || []) {
+          const row = el("li");
+          row.append(el("time", time(c.timestamp_ms)), el("strong", c.service),
+            el("span", [c.outcome || c.event, c.elapsed_ms == null ? "" : c.elapsed_ms + " ms"].filter(Boolean).join(" · ")));
+          list.append(row);
+        }
+      }
+      items.push(list.children.length ? list : el("p", "No " + view.toLowerCase() + " recorded."));
+    }
+    content.replaceChildren(...items);
+  }
+  function show(key) {
+    view = key;
+    render();
+    byId("result-body").scrollTop = 0;
+  }
+  for (const key of ["Output", "Activity", "Worker calls", "Variables"])
+    buttons.set(key, btn(byId("result-views"), key, () => show(key)));
+  function addStep(id) {
+    if (!Array.from(step.options).some(o => o.value === id))
+      step.add(new Option(board.name(id), id));
+  }
+  step.onchange = () => show("Output");
+  byId("export-log").href = "/api/runs/" + run.id + "/log";
+  byId("export-output").onclick = () => download(run.id + "-outputs.json",
+    JSON.stringify(outcomes.map(({node, outputs, failure}) => ({node, outputs, ...(failure ? {failure} : {})})), null, 2),
+    "application/json");
+  return {
+    update(next) {
+      current = next;
+      outcomes = current.events.filter(e => e.failure || Object.keys(e.outputs || {}).length);
+      for (const e of outcomes) addStep(e.node);
+      byId("export-output").disabled = !outcomes.length;
+      render();
+    },
+    inspect(id) {
+      addStep(id);
+      step.value = id;
+      show("Output");
+    }
+  };
+}

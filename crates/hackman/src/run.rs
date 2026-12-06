@@ -94,7 +94,7 @@ pub async fn start(
     model: &Model,
     release: &Release,
     variables: serde_json::Map<String, Json>,
-    sandbox: &[String],
+    sandbox: &crate::SandboxPrograms,
 ) -> Result<()> {
     match release {
         Release::Case(deployment) => {
@@ -121,7 +121,7 @@ pub async fn start(
                 let Some(job) = node.attribute(("urn:niro:bpmn:1", "jobType")) else {
                     continue;
                 };
-                if !sandbox.iter().any(|j| j == job) && job != gha::process::JOB_TYPE {
+                if !sandbox.contains_key(job) && job != gha::process::JOB_TYPE {
                     continue;
                 }
                 let at = niro::model::text::ElementId::new(

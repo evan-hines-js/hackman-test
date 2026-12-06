@@ -24,6 +24,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use store::Store;
 use uuid::Uuid;
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+type SandboxPrograms = std::collections::BTreeMap<String, String>;
 type Pins = HashMap<(String, i64), Release>;
 struct Host {
     store: Store,
@@ -31,7 +32,7 @@ struct Host {
     engine: Arc<dyn Engine>,
     history: local::History,
     pins: tokio::sync::Mutex<Pins>,
-    sandbox: Vec<String>,
+    sandbox: SandboxPrograms,
 }
 type App = Arc<Host>;
 struct Error(anyhow::Error);
@@ -63,7 +64,10 @@ impl IntoResponse for Error {
 type Reply = std::result::Result<Json<Value>, Error>;
 const BPMN: &str = include_str!("../models/triage.bpmn");
 const CMMN: &str = include_str!("../models/case.cmmn");
-fn workers(data: &std::path::Path, audit: &Arc<audit::Audit>) -> Result<(Workers, Vec<String>)> {
+fn workers(
+    data: &std::path::Path,
+    audit: &Arc<audit::Audit>,
+) -> Result<(Workers, SandboxPrograms)> {
     let mut workers = Workers::new()
         .with(JobType::new(NATIVE)?, audit.worker(Native))
         .expect("first worker");
@@ -78,15 +82,15 @@ fn workers(data: &std::path::Path, audit: &Arc<audit::Audit>) -> Result<(Workers
             )
             .expect("unique timesheet service");
     }
-    let mut names = vec![];
+    let mut programs = SandboxPrograms::new();
     if let Some(file) = std::env::var_os("HACKMAN_GOVERNANCE") {
         let profile = std::env::var("HACKMAN_PROFILE").unwrap_or_else(|_| "agent".into());
         let policy: playlet::policy::Governance =
             serde_json::from_reader(std::fs::File::open(file)?)?;
-        names = policy
+        programs = policy
             .admit(&profile)?
-            .services()
-            .map(str::to_owned)
+            .programs()
+            .map(|(name, program)| (name.to_owned(), program.to_owned()))
             .collect();
         let worker = playlet::Playlet::new(
             policy,
@@ -96,13 +100,13 @@ fn workers(data: &std::path::Path, audit: &Arc<audit::Audit>) -> Result<(Workers
                 .unwrap_or_else(|| "openshell".into())
                 .into(),
         )?;
-        for n in &names {
+        for n in programs.keys() {
             workers = workers
                 .with(JobType::new(n.clone())?, audit.worker(worker.clone()))
                 .map_err(|_| anyhow::anyhow!("Duplicate job type {n}"))?;
         }
     }
-    Ok((workers, names))
+    Ok((workers, programs))
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -257,12 +261,12 @@ async fn library(State(a): State<App>) -> Reply {
         .collect();
     let sandbox_types: std::collections::BTreeSet<_> = a
         .sandbox
-        .iter()
+        .keys()
         .map(String::as_str)
         .chain([AGENT, gha::process::JOB_TYPE])
         .collect();
     Ok(Json(
-        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":std::iter::once(NATIVE).chain(timesheets::Action::ALL.map(|a|a.service())).collect::<Vec<_>>(),"sandbox":a.sandbox,"agent_type":AGENT}),
+        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":std::iter::once(NATIVE).chain(timesheets::Action::ALL.map(|a|a.service())).collect::<Vec<_>>(),"sandbox_programs":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]

@@ -124,7 +124,7 @@ function renderSandboxTasks(editor, jobTypes) {
     return body;
   });
 }
-export async function diagram({ model, library, readonly, changed, error }) {
+export async function diagram({ model, library, readonly, changed, error, inspect }) {
   const kind = model.kind,
     process = kind === "bpmn";
   const Modeler = readonly
@@ -213,7 +213,16 @@ export async function diagram({ model, library, readonly, changed, error }) {
       );
     },
   };
-  if (readonly) return api;
+  if (readonly) {
+    document.querySelector("#canvas").addEventListener("click", (event) => {
+      const id = event.target.closest("[data-element-id]")?.dataset.elementId;
+      const shape = registry.get(id);
+      const node = shape?.labelTarget || shape;
+      if (node?.parent && !node.waypoints)
+        inspect?.(node.businessObject?.cmmnElementRef?.id || node.id);
+    });
+    return api;
+  }
   const modeling = get("modeling"),
     factory = get("elementFactory");
   function shape([name, , type, worker]) {
@@ -327,6 +336,7 @@ export async function diagram({ model, library, readonly, changed, error }) {
   const panel = document.querySelector("#properties");
   function properties(element) {
     panel.replaceChildren();
+    document.querySelector("#inspector").classList.toggle("editing-step", Boolean(element?.parent));
     if (!element || !element.parent) {
       const input = field(
         panel,
@@ -442,13 +452,39 @@ export async function diagram({ model, library, readonly, changed, error }) {
       };
     }
     if (process && bo.$type === "bpmn:ServiceTask") {
-      const binding = field(
-        panel,
-        "Worker job type",
-        el("input", null, { value: bo.get("niro:jobType") || "" }),
-      );
-      binding.onchange = () =>
-        modeling.updateProperties(s, { "niro:jobType": binding.value });
+      const current = bo.get("niro:jobType") || "";
+      panel.dataset.binding = current;
+      const binding = field(panel, "Worker to run", el("select"));
+      binding.append(el("option", "Choose a worker", { value: "" }));
+      const registered = [...library.native, ...library.sandbox];
+      for (const [label, jobs] of [
+        ["Native workers", library.native],
+        ["Sandbox workers", library.sandbox],
+        ["Unavailable workers", [...new Set([...library.sandbox_types, current])].filter(job => job && !registered.includes(job))],
+      ]) {
+        if (!jobs.length) continue;
+        const group = el("optgroup", null, { label });
+        for (const job of jobs) group.append(el("option", job, { value: job }));
+        binding.append(group);
+      }
+      const custom = el("option", "Enter a job type…");
+      binding.append(custom);
+      binding.value = current;
+      const setJob = (job) => {
+        modeling.updateProperties(s, { "niro:jobType": job });
+      };
+      binding.onchange = () => {
+        if (binding.selectedOptions[0] !== custom) return setJob(binding.value);
+        const input = field(panel, "Custom job type", el("input", null, { value: current }));
+        binding.after(input.labels[0], input);
+        input.focus();
+        input.select();
+        input.onchange = () => setJob(input.value.trim());
+      };
+      if (current) panel.append(el("p",
+        library.native.includes(current) ? "Runs the registered native handler." :
+        library.sandbox.includes(current) ? "Sandbox executable · " + library.sandbox_programs[current] :
+        "This job type has no registered worker in this workspace."));
       const isActions = bo.get("niro:jobType") === library.gha_type;
       const instructions = bo.documentation?.[0]?.text || "";
       let docParent = panel;
@@ -467,17 +503,19 @@ export async function diagram({ model, library, readonly, changed, error }) {
         docParent.append(el("summary", "Job configuration"));
         panel.append(docParent);
       }
-      const docs = field(
-        docParent,
-        isActions ? "Job plan (JSON)" : "Task instructions",
-        el("textarea", null, { value: instructions }),
-      );
-      docs.onchange = () =>
-        modeling.updateProperties(s, {
-          documentation: [
-            get("moddle").create("bpmn:Documentation", { text: docs.value }),
-          ],
-        });
+      if (!library.native.includes(current)) {
+        const docs = field(
+          docParent,
+          isActions ? "Job plan (JSON)" : "Task instructions",
+          el("textarea", null, { value: instructions }),
+        );
+        docs.onchange = () =>
+          modeling.updateProperties(s, {
+            documentation: [
+              get("moddle").create("bpmn:Documentation", { text: docs.value }),
+            ],
+          });
+      }
     }
     if (process && bo.$type === "bpmn:ReceiveTask" && bo.messageRef) {
       const message = field(
@@ -521,7 +559,14 @@ export async function diagram({ model, library, readonly, changed, error }) {
     properties(null);
   });
   properties(null);
-  editor.on("selection.changed", (e) => properties(e.newSelection[0]));
+  editor.on("selection.changed", (e) => {
+    properties(e.newSelection[0]);
+    if (e.newSelection.length) document.querySelector("#inspector").scrollTop = 0;
+  });
+  editor.on("commandStack.changed", () => {
+    const selected = get("selection").get()[0];
+    if (selected?.type === "bpmn:ServiceTask" && panel.dataset.binding !== (selected.businessObject.get("niro:jobType") || "")) properties(selected);
+  });
   editor.on("commandStack.changed", changed);
   return api;
 }

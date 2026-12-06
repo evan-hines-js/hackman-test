@@ -1,4 +1,5 @@
 import { diagram, el, field, btn } from "./diagram.js";
+import { resultsPane } from "./results.js";
 const $ = (id) => document.getElementById(id);
 const json = async (url, method = "GET", body) => {
   const r = await fetch(url, {
@@ -375,7 +376,11 @@ function download(name, content, type) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 async function execution(id, library) {
-  $("elements").hidden = true;
+  $("studio").classList.add("execution-studio");
+  $("inspector").hidden = true;
+  $("tools").append($("properties"));
+  $("results").hidden = false;
+  let results;
   $("runs-tab").classList.add("active");
   $("crumb").textContent = "Workspace / Executions";
   const { model, run } = await json("/api/runs/" + id);
@@ -383,8 +388,10 @@ async function execution(id, library) {
     model,
     library,
     readonly: true,
+    inspect: id => results?.inspect(id),
     error: failed,
   });
+  results = resultsPane(board, run, download);
   $("heading").textContent = model.name;
   $("diagram-label").textContent = "Execution diagram";
   $("properties-title").textContent = "Execution";
@@ -436,49 +443,7 @@ async function execution(id, library) {
       }
     }
     if (r.detail) p.append(el("p", r.detail));
-    const outcomes = r.events.filter(
-      (e) => e.outputs && (Object.keys(e.outputs).length || e.failure),
-    );
-    if (outcomes.length) {
-      p.append(el("h3", "Task output"));
-      for (const e of outcomes) {
-        const block = el("section", null, { className: "task-output" });
-        block.append(el("strong", board.name(e.node)));
-        if (e.failure) block.append(el("p", e.failure));
-        for (const [key, val] of Object.entries(e.outputs)) {
-          block.append(
-            el("small", key),
-            el(
-              "pre",
-              typeof val === "string" ? val : JSON.stringify(val, null, 2),
-            ),
-          );
-        }
-        p.append(block);
-      }
-      btn(p, "Download outputs", () =>
-        download(
-          r.id + "-outputs.json",
-          JSON.stringify(
-            outcomes.map(({ node, outputs, failure }) => ({
-              node,
-              outputs,
-              ...(failure ? { failure } : {}),
-            })),
-            null,
-            2,
-          ),
-          "application/json",
-        ),
-      );
-    } else if (
-      ["Completed", "Incident", "Failed", "Ended"].includes(r.status)
-    ) {
-      p.append(
-        el("h3", "Task output"),
-        el("p", "No task returned output for this execution."),
-      );
-    }
+    results.update(r);
     for (const [action, group] of [
       ["review", r.reviews],
       ["signal", r.signals],
@@ -491,39 +456,6 @@ async function execution(id, library) {
           () => act(action, t.task),
         ),
       );
-    }
-    if (Object.keys(r.variables).length) {
-      const vars = el("details");
-      vars.append(
-        el("summary", "Process variables"),
-        el("pre", JSON.stringify(r.variables, null, 2)),
-      );
-      p.append(vars);
-    }
-    if (r.events.length) {
-      const list = el("ol", null, { className: "timeline" });
-      for (const e of r.events) {
-        const time = e.timestamp_ms ? new Date(e.timestamp_ms).toLocaleTimeString() + " · " : "";
-        const item = el("li", time + e.event + " · " + board.name(e.node));
-        if (Array.isArray(e.outputs?.log)) {
-          const log = el("ul");
-          for (const message of e.outputs.log) {
-            if (typeof message === "string") log.append(el("li", message));
-          }
-          item.append(log);
-        }
-        list.append(item);
-      }
-      p.append(el("h3", "Activity"), list);
-      if (r.worker_calls?.length) {
-        const calls = el("ul", null, {className:"timeline"});
-        for (const c of r.worker_calls) {
-          const duration = c.elapsed_ms == null ? "" : " · " + c.elapsed_ms + " ms";
-          calls.append(el("li", new Date(c.timestamp_ms).toLocaleTimeString() + " · " + c.service + " · " + c.task + " · " + (c.outcome || "started") + duration));
-        }
-        p.append(el("h3", "Worker calls"), calls);
-      }
-      btn(p, "Download execution log", () => { location.href = "/api/runs/" + id + "/log"; });
     }
     return !["Completed", "Failed", "Ended", "Incident"].includes(r.status);
   }
@@ -544,6 +476,7 @@ async function execution(id, library) {
 }
 async function main() {
   const data = await json("/api/library");
+  data.sandbox = Object.keys(data.sandbox_programs);
   const [, page, id] = location.pathname.split("/");
   const current = page === "models" ? id : page ? "" : "months-end";
   for (const m of data.models) {
