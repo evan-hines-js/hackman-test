@@ -1,10 +1,29 @@
 """The lab listener runs every managed workload through Playlet and its local OpenShell gateway."""
 import json
+import os
+from pathlib import Path
+import re
+import ssl
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
 LISTENER = "10.0.0.206:5443/brokkr/playlet-worker@sha256:e9c47546d2781f37a25b8a2a6c734464e3fe84803b37f1d1ae332af13f26de71"
 ENDPOINT = "http://127.0.0.1:17670"
+
+
+def gateway_config(directory):
+    """The operator supplies public CA certificates for private HTTPS services."""
+    toml = (directory / "gateway.toml").read_text()
+    source = os.environ.get("BROKKR_SUPERVISOR_CA_FILE")
+    if not source:
+        return {"gateway.toml": toml}
+    pem = Path(source).read_text()
+    certificate = r"-----BEGIN CERTIFICATE-----[\sA-Za-z0-9+/=]+-----END CERTIFICATE-----"
+    if not re.fullmatch(r"(?:\s*" + certificate + r")+\s*", pem):
+        raise ValueError("BROKKR_SUPERVISOR_CA_FILE must contain only public PEM certificates")
+    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    return {"gateway.toml": toml + '\n[openshell.supervisor.network]\nadditional_ca_bundle = "/state/network-ca.pem"\n',
+            "network-ca.pem": pem}
 
 
 def environment(values):
@@ -32,6 +51,9 @@ def pod_spec(identity, state, grace_seconds):
     gateway = {"name": "gateway", "image": IMAGE, "securityContext": security,
                "command": ["/bin/sh", "-ec", """mkdir -p /state/vm /staging/archives
 chmod 700 /staging/archives
+if [ -f /config/network-ca.pem ]; then
+  cp /config/network-ca.pem /state/network-ca.pem
+fi
 cp /config/gateway.toml /state/gateway.toml && chmod 600 /state/gateway.toml
 if [ ! -f /state/tls/jwt/signing.pem ]; then
   openshell-gateway generate-certs --output-dir /state/tls --server-san localhost --server-san host.openshell.internal >/dev/null

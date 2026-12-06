@@ -4,7 +4,7 @@ import json
 import yaml
 from urllib.parse import urlsplit
 
-from playlet_pool import NAME
+from playlet_pool import NAME, gateway_config
 
 from lab_run import checkout_origin, ROOT, kubectl
 from lab_deploy import LAB_STATE, ORIGIN
@@ -36,7 +36,8 @@ def qualification_policy(origin, checkout):
 
 def main():
     files = ["qualification.py", "conformance.py", "expected.json", "kube_runner.py", "playlet_runner.py", "playlet_pool.py", "lab_report.py", "lab_run.py", "watch_run.py"]
-    gateway = config(NAME, ["--from-file=" + str(ROOT / "deploy/lab/openshell/gateway.toml")])
+    gateway = config(NAME, ["--from-literal=" + key + "=" + value
+                            for key, value in gateway_config(ROOT / "deploy/lab/openshell").items()])
     policy = qualification_policy(ORIGIN, checkout_origin())
     code = config("qualification-code", ["--from-file=" + str(ROOT / "harness" / f) for f in files] +
                   ["--from-literal=qualification-policy.json=" + json.dumps(policy)])

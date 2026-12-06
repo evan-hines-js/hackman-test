@@ -43,6 +43,8 @@ The controller runs up to eight submissions at once. It measures admission throu
 
 The managed listener submits an admitted workflow or agent task to Playlet. The OpenShell gateway owns KVM and enforces the operator's policy. The same pod specification provisions disposable conformance runners and persistent listeners. The GitHub stock runner provides the reference implementation.
 
+If a job calls an HTTPS service signed by a private CA, set `BROKKR_SUPERVISOR_CA_FILE` to its public PEM CA bundle when installing the OpenShell workers or qualification controller. This installs the CA on the VM network supervisor. The sandbox network policy must also allow the service. The broker client and stock runners need their own normal TLS trust for a privately signed broker.
+
 Build the listener and its guest on the amd64 lab builder with `harness/playlet_image.sh BUILD_DIRECTORY REGISTRY_TAG`. Pin the resulting digest in `harness/playlet_pool.py`. Install qualification with `python3 harness/install_qualification.py`. Run `python3 harness/lab_playlet_load.py` to install the load and recovery pools.
 
 The two qualifications share a batch ID, rendezvous at each fixture and restart the broker once for the recovery case. After both suites pass, the load controller submits identical shuffled waves to separate pools and waits for both to drain before the 15-second pause. The controller preserves any previously submitted stock wave across the upgrade.

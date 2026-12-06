@@ -12,7 +12,7 @@ from lab_playlet_load import identity_secret
 from lab_load import apply
 from lab_run import NAMESPACE, kubectl
 
-from playlet_pool import NAME, pod_spec, worker_profile
+from playlet_pool import NAME, gateway_config, pod_spec, worker_profile
 
 
 def initialize_profile(tenant, secret, policy, model, name):
@@ -55,7 +55,7 @@ def install():
     config = MANIFESTS/"openshell"
     kubectl("apply", "-f", str(config/"model.yaml"))
     apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":NAME,"namespace":NAMESPACE},
-           "data":{"gateway.toml":(config/"gateway.toml").read_text()}})
+           "data":gateway_config(config)})
     names = [NAME, NAME+"-2", NAME+"-3"]
     for index, name in enumerate(names, 1):
         suffix = "" if index == 1 else f"-{index}"
@@ -76,7 +76,7 @@ def install_runner(name, secret, cache_name, config, *, grace_seconds=660):
     spec = pod_spec({"secret": {"secretName": secret, "defaultMode": 0o440}},
                     {"persistentVolumeClaim": {"claimName": cache_name}}, grace_seconds)
     apply({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta, "spec": {"replicas": 1,
-           "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels, "annotations": {"brokkr.io/gateway-config": hashlib.sha256((config/"gateway.toml").read_bytes()).hexdigest()}}, "spec": spec}}})
+           "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels, "annotations": {"brokkr.io/gateway-config": hashlib.sha256(json.dumps(gateway_config(config), sort_keys=True).encode()).hexdigest()}}, "spec": spec}}})
 
 
 if __name__ == "__main__":
