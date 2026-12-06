@@ -749,8 +749,9 @@ fn patterns(filter: Option<&Value>) -> Result<Vec<(bool, regex::Regex)>> {
 }
 
 fn compile_pattern(pattern: &str) -> Result<regex::Regex> {
-    let mut re = String::from(r"\A");
+    let mut re = String::from(r"(?s)\A");
     let mut chars = pattern.chars().peekable();
+    let mut repeatable = false;
     while let Some(c) = chars.next() {
         match c {
             '*' if chars.next_if_eq(&'*').is_some() => {
@@ -761,14 +762,37 @@ fn compile_pattern(pattern: &str) -> Result<regex::Regex> {
                 }
             }
             '*' => re.push_str("[^/]*"),
-            '?' => re.push_str("[^/]"),
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    re.push_str(&regex::escape(&next.to_string()));
+            '?' | '+' => {
+                ensure!(repeatable, "filter quantifier needs a preceding character");
+                re.push(c);
+            }
+            '[' => {
+                static CLASS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"\A(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[a-zA-Z0-9])+\z")
+                        .unwrap()
+                });
+                let mut class = String::new();
+                loop {
+                    match chars.next() {
+                        Some(']') => break,
+                        Some(ch) => class.push(ch),
+                        None => anyhow::bail!("unterminated Actions filter class"),
+                    }
                 }
+                ensure!(CLASS.is_match(&class), "invalid Actions filter class");
+                re.push('[');
+                re.push_str(&class);
+                re.push(']');
+            }
+            '\\' => {
+                let literal = chars
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("incomplete filter escape"))?;
+                re.push_str(&regex::escape(&literal.to_string()));
             }
             _ => re.push_str(&regex::escape(&c.to_string())),
         }
+        repeatable = !matches!(c, '*' | '+' | '?');
     }
     Ok(regex::Regex::new(&(re + r"\z"))?)
 }

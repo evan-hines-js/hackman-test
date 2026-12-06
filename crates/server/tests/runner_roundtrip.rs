@@ -580,7 +580,7 @@ async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_del
                 assert_eq!(params["ref"], SHA);
                 assert_eq!(headers["authorization"], "token fixture-read-token");
                 match file.as_str() {
-                    "ci.yml" => "on: push\njobs:\n  call:\n    uses: ./.github/workflows/build.yml",
+                    "ci.yml" => "on:\n  push:\n    branches: ['release/v[0-9]+']\n    paths: ['src/**/*.jsx?']\njobs:\n  call:\n    uses: ./.github/workflows/build.yml",
                     "build.yml" => "on: workflow_call\njobs:\n  verify:\n    runs-on: self-hosted\n    steps: [{run: echo connected}]",
                     _ => panic!("unexpected workflow"),
                 }
@@ -595,25 +595,32 @@ async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_del
         "/webhooks/git_repo/octo/{}",
         connection["id"].as_str().unwrap()
     );
-    let body = json!({"repository":{"full_name":"octo/demo"},"ref":"refs/heads/main","after":SHA})
-        .to_string();
-    let signature = hex::encode(brando_crypto::hmac_sha256(
-        ADMIN.as_bytes(),
-        body.as_bytes(),
-    ));
     let mut first = None;
-    for _ in 0..2 {
+    for (delivery, branch, changed, expected_runs) in [
+        ("main", "main", "src/index.js", 0),
+        ("docs", "release/v10", "docs/index.js", 0),
+        ("test-delivery", "release/v10", "src/index.js", 1),
+        ("test-delivery", "release/v10", "src/index.js", 1),
+    ] {
+        let body = json!({"repository":{"full_name":"octo/demo"},"ref":format!("refs/heads/{branch}"),"after":SHA,"commits":[{"modified":[changed]}]}).to_string();
+        let signature = hex::encode(brando_crypto::hmac_sha256(
+            ADMIN.as_bytes(),
+            body.as_bytes(),
+        ));
         let req = Request::post(&path)
             .header("x-gitea-event", "push")
             .header("x-gitea-signature", &signature)
-            .header("x-gitea-delivery", "test-delivery")
+            .header("x-gitea-delivery", delivery)
             .body(Body::from(body.clone()))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), 200);
         let result: Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(result["dispatched"], 1);
+        assert_eq!(result["dispatched"], expected_runs);
+        if expected_runs == 0 {
+            continue;
+        }
         let id = result["run_ids"][0].as_str().unwrap().to_owned();
         if let Some(expected) = &first {
             assert_eq!(&id, expected);

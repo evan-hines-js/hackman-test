@@ -192,6 +192,46 @@ fn activity_and_ref_filters() {
         json!({"name":"pull_request","ref":"refs/pull/42/merge","pull_request":{"base":{"ref":"dev"}}}),
         false,
     );
+    for (path, expected) in [
+        ("site.js", true),
+        ("ui/site.jsx", true),
+        ("site.jst", false),
+        ("site.jsxx", false),
+        ("docs/site.jsx", false),
+        ("docs/keep/site.js", true),
+    ] {
+        check(
+            path,
+            json!({"push":{"paths":["**/*.jsx?", "!docs/**", "docs/keep/**"]}}),
+            json!({"name":"push","ref":"refs/heads/main","changed_files":[path]}),
+            expected,
+        );
+    }
+    for (tag, expected) in [
+        ("v1.10.1", true),
+        ("v2.0.0", true),
+        ("v1.x.2", false),
+        ("v3.0.1", false),
+    ] {
+        check(
+            tag,
+            json!({"push":{"tags":["v[12].[0-9]+.[0-9]+"]}}),
+            json!({"name":"push","ref":format!("refs/tags/{tag}")}),
+            expected,
+        );
+    }
+    for (pattern, file, expected) in [
+        (r"file\[a\]\?\+.js", "file[a]?+.js", true),
+        ("[a-zA-Z0-9]+.js", "bC42.js", true),
+        ("[a-zA-Z0-9]+.js", "b/C42.js", false),
+    ] {
+        check(
+            file,
+            json!({"push":{"paths":[pattern]}}),
+            json!({"name":"push","ref":"refs/heads/main","changed_files":[file]}),
+            expected,
+        );
+    }
     check_gaps(
         &differences,
         include_str!("../../../harness/reference/filter-gaps.txt"),
