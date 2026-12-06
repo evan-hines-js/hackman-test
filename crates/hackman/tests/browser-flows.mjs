@@ -44,8 +44,10 @@ export async function browserFlows({ page, base, api }) {
   async function launch(id, variables) {
     await open(id);
     await button("Run").click();
+    await page.getByRole("dialog").waitFor();
     if (variables !== undefined) {
-      if (id === "triage") await field("Execution path").selectOption("custom");
+      if (await button("Edit as JSON").count())
+        await button("Edit as JSON").click();
       await field("Input variables (JSON)").fill(JSON.stringify(variables));
     }
     await button("Start execution").click();
@@ -142,6 +144,34 @@ export async function browserFlows({ page, base, api }) {
   await button("Validate").click();
   await status("Niro validated");
   await publish();
+  await button("Model properties").click();
+  const schema = field("Process inputs (YAML)");
+  await schema.fill("type: [");
+  await schema.press("Tab");
+  await button("Validate").click();
+  await page.locator("#feedback.error").waitFor();
+  await schema.fill(
+    "type: object\nrequired: [count]\nproperties:\n  count: {type: integer, minimum: 2, title: Item count}",
+  );
+  await schema.press("Tab");
+  await publish();
+  await button("Run").click();
+  await field("Item count").fill("1");
+  await button("Start execution").click();
+  await page
+    .locator("#dialog-error")
+    .getByText(/less than|minimum/)
+    .waitFor();
+  await field("Item count").fill("3");
+  await button("Edit as JSON").click();
+  assert.deepEqual(
+    JSON.parse(await field("Input variables (JSON)").inputValue()),
+    { count: 3 },
+  );
+  await button("Use form").click();
+  await button("Start execution").click();
+  await state("Completed");
+  await open(id);
   const known = (await api("models/" + id)).model.xml.match(
     /<bpmn:process id="([^"]+)"/,
   )[1];
@@ -155,6 +185,7 @@ export async function browserFlows({ page, base, api }) {
   assert.match(download.suggestedFilename(), /\.bpmn$/);
   const xml = await readFile(await download.path(), "utf8");
   assert.match(xml, /sourceRef="start"/);
+  assert.match(xml, /application\/schema\+yaml/);
   await dropFile("junk.yaml", "jobs: [bad]");
   await status("GitHub Actions");
   await dropFile("junk.xml", "<other/>");
@@ -241,7 +272,7 @@ export async function browserFlows({ page, base, api }) {
   assert.equal(model(), routeId);
   await save();
   await publish();
-  await launch(routeId, { route: "other" });
+  await launch(routeId, { route: "human" });
   await state("Awaiting review");
   console.log(
     "Browser · CMMN stages, milestones, process task, human task, case export/import and review",
@@ -291,7 +322,7 @@ export async function browserFlows({ page, base, api }) {
   await state("Completed");
   await open("triage");
   await button("Run").click();
-  await field("Execution path").selectOption("custom");
+  await button("Edit as JSON").click();
   await field("Input variables (JSON)").fill("{");
   await button("Start execution").click();
   await page.locator("#dialog-error").waitFor();
@@ -329,9 +360,15 @@ export async function browserFlows({ page, base, api }) {
   ]);
   const records = JSON.parse(await readFile(await output.path(), "utf8"));
   assert.deepEqual(records[0].outputs, { answer: "Test reply" });
-  await launch("triage", { route: "native" });
-  await state("Incident");
-  assert.match(await page.locator("#properties").innerText(), /inputs/);
+  await open("triage");
+  await button("Run").click();
+  await field("Request text").fill("");
+  await button("Start execution").click();
+  await page
+    .locator("#dialog-error")
+    .getByText(/text.*required|required.*text/)
+    .waitFor();
+  await button("Cancel").click();
   const parallel = await launch("parallel-review", {});
   await state("Awaiting review");
   await page.getByRole("button", { name: /Review ·/ }).click();

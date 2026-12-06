@@ -1,6 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:niro="urn:niro:bpmn:1" id="Definitions" targetNamespace="urn:hackman:studio">
   <bpmn:process id="intake" name="Request triage" isExecutable="true">
+    <bpmn:documentation textFormat="application/schema+yaml">type: object
+required: [route]
+properties:
+  route:
+    title: Execution path
+    type: string
+    default: native
+    oneOf:
+      - {const: native, title: Run native task · Summarize text}
+      - {const: human, title: Send to human review}
+      - {const: agent, title: Run sandboxed agent, x-worker: agent-review}
+  text:
+    type: string
+    title: Request text
+    default: Review the submitted request.
+if: {properties: {route: {const: native}}}
+then: {required: [text]}
+</bpmn:documentation>
     <bpmn:startEvent id="received" name="Request received"></bpmn:startEvent>
     <bpmn:exclusiveGateway id="route" name="Choose path" default="straight"></bpmn:exclusiveGateway>
     <bpmn:serviceTask id="native" name="Summarize text" niro:jobType="summarize-text"></bpmn:serviceTask>

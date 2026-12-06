@@ -330,6 +330,10 @@ textarea {
   color: var(--teal);
   font-weight: 650;
 }
+.status[data-status="Incident"],
+.status[data-status="Failed"] {
+  color: #a43b25;
+}
 .timeline {
   padding-left: 18px;
   font-size: 12px;
@@ -473,3 +477,5 @@ dialog label textarea {
   border-left: 3px solid #bb7f19;
   padding-left: 10px;
 }
+
+.required-field::after { content: " · Required"; font-weight: normal; }

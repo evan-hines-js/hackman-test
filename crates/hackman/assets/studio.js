@@ -6,6 +6,8 @@ const json = async (url, method = "GET", body) => {
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (!r.ok && !r.headers.get("content-type")?.includes("json"))
+    throw Error((await r.text()) || r.statusText);
   const data = await r.json();
   if (!r.ok) throw Error(data.error || r.statusText);
   return data;
@@ -89,6 +91,11 @@ function create() {
   );
 }
 $("new").onclick = create;
+function statusLabel(value) {
+  const node = el("strong", value, { className: "status" });
+  node.dataset.status = value;
+  return node;
+}
 const linkRow = (entry) => {
   const a = el("a", null, {
     href: "/executions/" + entry.id,
@@ -101,7 +108,7 @@ const linkRow = (entry) => {
       "v" + entry.version + " · " + new Date(entry.started).toLocaleString(),
     ),
   );
-  a.append(left, el("span", entry.status, { className: "status" }));
+  a.append(left, statusLabel(entry.status));
   return a;
 };
 async function historyPage() {
@@ -135,111 +142,167 @@ function publishedTasks(model) {
 }
 const unavailable = (job) =>
   `No worker is registered for “${job}” in this workspace.`;
+// The published JSON Schema drives both this form and the server's launch validation.
+function launchFields(parent, schema, registered) {
+  const form = el("div"),
+    raw = el("div");
+  const props = Object.entries(schema?.properties || {});
+  const controls = [];
+  const defaults = Object.fromEntries(
+    props
+      .filter(([, spec]) => spec && Object.hasOwn(spec, "default"))
+      .map(([key, spec]) => [key, spec.default]),
+  );
+  const custom = field(
+    raw,
+    "Input variables (JSON)",
+    el("textarea", null, { value: JSON.stringify(defaults, null, 2) }),
+  );
+  const canRender =
+    props.length > 0 &&
+    props.every(
+      ([, s]) =>
+        s && ["string", "number", "integer", "boolean"].includes(s.type),
+    );
+  raw.hidden = canRender;
+  parent.append(form, raw);
+  if (canRender) {
+    for (const [key, spec] of props) {
+      const options = spec.oneOf?.every((o) => typeof o.const === "string")
+        ? spec.oneOf
+        : spec.enum?.every((v) => typeof v === "string")
+          ? spec.enum.map((v) => ({ const: v }))
+          : null;
+      const required = schema.required?.includes(key);
+      const choices = options?.map((o) => [
+        o.const,
+        (o.title || o.const) +
+          (o["x-worker"] && !registered.includes(o["x-worker"])
+            ? " · Worker unavailable"
+            : ""),
+      ]);
+      let input;
+      if (choices || spec.type === "boolean") {
+        input = select([
+          ["", "Choose a value"],
+          ...(choices || [
+            ["true", "True"],
+            ["false", "False"],
+          ]),
+        ]);
+        for (const o of options || [])
+          if (o["x-worker"] && !registered.includes(o["x-worker"])) {
+            [...input.options].find((item) => item.value === o.const).disabled =
+              true;
+          }
+      } else {
+        input = el("input", null, {
+          type: spec.type === "string" ? "text" : "number",
+        });
+        if (input.type === "number")
+          input.step = spec.type === "integer" ? "1" : "any";
+      }
+      const label = spec.title || key;
+      field(form, label, input);
+      if (required) {
+        input.setAttribute("aria-required", "true");
+        input.labels[0].classList.add("required-field");
+      }
+      if (spec.description) form.append(el("small", spec.description));
+      controls.push({ key, spec, input, options });
+      input.value = spec.default == null ? "" : String(spec.default);
+      if (input.selectedOptions?.[0]?.disabled) input.value = "";
+    }
+    const toggle = btn(parent, "Edit as JSON", () => {
+      if (raw.hidden) {
+        custom.value = JSON.stringify(formValues(), null, 2);
+        for (const { input } of controls) input.disabled = true;
+        form.hidden = true;
+        raw.hidden = false;
+        toggle.textContent = "Use form";
+        custom.focus();
+      } else {
+        try {
+          const values = parseJson();
+          for (const { key, input } of controls) {
+            input.disabled = false;
+            input.value = values[key] == null ? "" : String(values[key]);
+          }
+          extras = { ...values };
+          for (const { key } of controls) delete extras[key];
+          form.hidden = false;
+          raw.hidden = true;
+          toggle.textContent = "Edit as JSON";
+        } catch (error) {
+          $("dialog-error").hidden = false;
+          $("dialog-error").textContent = error.message;
+        }
+      }
+    });
+  }
+  let extras = {};
+  function formValues() {
+    const result = Object.assign(Object.create(null), extras);
+    for (const { key, spec, input } of controls) {
+      if (input.value === "") continue;
+      result[key] =
+        spec.type === "boolean"
+          ? input.value === "true"
+          : ["integer", "number"].includes(spec.type)
+            ? Number(input.value)
+            : input.value;
+    }
+    return result;
+  }
+  function parseJson() {
+    const vars = JSON.parse(custom.value);
+    if (!vars || Array.isArray(vars) || typeof vars !== "object")
+      throw Error("Enter a JSON object for the input variables.");
+    return vars;
+  }
+  return () => {
+    const vars = raw.hidden ? formValues() : parseJson();
+    for (const { key, options } of controls) {
+      const choice = options?.find((o) => o.const === vars[key]);
+      const worker = choice?.["x-worker"];
+      if (worker && !registered.includes(worker))
+        throw Error(
+          unavailable(worker) +
+            " Choose an available path or configure its worker.",
+        );
+    }
+    return vars;
+  };
+}
 async function launch(draft, library) {
-  const { model, triage_example } = await json(
+  const { model, input_schema } = await json(
     `/api/models/${draft.id}/versions/${draft.version}`,
   );
-  const jobs = publishedTasks(model);
-  const missing = jobs.filter(
-    (t) => t.job && ![...library.native, ...library.sandbox].includes(t.job),
-  );
-  const agentAvailable = library.sandbox.includes(library.agent_type);
+  const registered = [...library.native, ...library.sandbox];
+  const missing = publishedTasks(model)
+    .map((t) => t.job)
+    .filter((job) => job && !registered.includes(job));
   modal(
     "Run " + model.name,
     (p) => {
       p.append(el("small", "Published version " + draft.version));
-      if (model.kind === "cmmn") return {};
-      let path;
-      if (triage_example) {
-        path = field(
-          p,
-          "Execution path",
-          select([
-            ["native", "Run native task · Summarize text"],
-            ["human", "Send to human review"],
-            [
-              "agent",
-              agentAvailable
-                ? "Run sandboxed agent"
-                : "Run sandboxed agent · Worker unavailable",
-            ],
-            ["custom", "Custom variables"],
-          ]),
-        );
-      }
-      const request = path
-        ? field(
-            p,
-            "Request text",
-            el("textarea", null, { value: "Review the submitted request." }),
-          )
-        : null;
-      const advanced = el("div");
-      p.append(advanced);
-      const vars = field(
-        advanced,
-        "Input variables (JSON)",
-        el("textarea", null, { value: "{}" }),
-      );
-      if (path) {
-        let previous = path.value;
-        advanced.hidden = true;
-        path.onchange = () => {
-          if (previous !== "custom")
-            vars.value = JSON.stringify(
-              { route: previous, text: request.value },
-              null,
-              2,
-            );
-          if (previous === "custom" && path.value !== "custom") {
-            try {
-              const data = JSON.parse(vars.value);
-              if (typeof data?.text === "string") request.value = data.text;
-            } catch {}
-          }
-          previous = path.value;
-          advanced.hidden = path.value !== "custom";
-          request.hidden = !advanced.hidden;
-          request.labels[0].hidden = request.hidden;
-        };
-        path.querySelector('option[value="agent"]').disabled = !agentAvailable;
-      }
-      for (const job of new Set(missing.map((t) => t.job))) {
+      if (model.kind === "cmmn") return () => ({});
+      const values = launchFields(p, input_schema, registered);
+      for (const job of new Set(missing))
         p.append(
           el(
             "p",
-            unavailable(job) +
-              (triage_example
-                ? " Native execution and human review are available."
-                : " A path reaching this task needs that worker."),
+            unavailable(job) + " A path reaching this task needs that worker.",
             { className: "worker-note" },
           ),
         );
-      }
-      return { vars, path, request };
+      return values;
     },
-    async (f) => {
-      const variables =
-        f.path && f.path.value !== "custom"
-          ? { route: f.path.value, text: f.request.value }
-          : f.vars
-            ? JSON.parse(f.vars.value)
-            : {};
-      if (
-        !variables ||
-        Array.isArray(variables) ||
-        typeof variables !== "object"
-      )
-        throw Error("Enter a JSON object for the input variables.");
-      if (triage_example && variables.route === "agent" && !agentAvailable)
-        throw Error(
-          unavailable(library.agent_type) +
-            " Choose native execution or human review.",
-        );
+    async (values) => {
       const r = await json("/api/runs", "POST", {
         model_id: draft.id,
         version: draft.version,
-        variables,
+        variables: values(),
       });
       location.href = "/executions/" + r.id;
     },
@@ -351,7 +414,7 @@ async function execution(id, library) {
   const tasks = publishedTasks(model);
   function paint(r) {
     const p = $("properties");
-    p.replaceChildren(el("strong", r.status, { className: "status" }));
+    p.replaceChildren(statusLabel(r.status));
     board.mark(r);
     if (r.status === "Incident") {
       for (const task of tasks.filter(

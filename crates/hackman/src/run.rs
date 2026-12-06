@@ -52,7 +52,7 @@ pub struct Run {
 }
 #[derive(Clone)]
 pub enum Release {
-    Process(Deployment),
+    Process(Deployment, Option<std::sync::Arc<crate::model::Inputs>>),
     Case(niro::case::run::CaseDeployment),
 }
 pub async fn deploy(
@@ -61,7 +61,10 @@ pub async fn deploy(
     processes: &[Deployment],
 ) -> Result<Release> {
     match model.compile()? {
-        Compiled::Process(_) => Ok(Release::Process(engine.deploy(&model.xml, &space()).await?)),
+        Compiled::Process(_, inputs) => Ok(Release::Process(
+            engine.deploy(&model.xml, &space()).await?,
+            inputs,
+        )),
         Compiled::Case(def) => {
             let mut inputs = vec![];
             for reference in def.processes() {
@@ -90,18 +93,27 @@ pub async fn start(
     id: Uuid,
     model: &Model,
     release: &Release,
-    mut vars: Variables,
+    variables: serde_json::Map<String, Json>,
     sandbox: &[String],
 ) -> Result<()> {
     match release {
         Release::Case(deployment) => {
+            anyhow::ensure!(
+                variables.is_empty(),
+                "This case accepts no launch variables."
+            );
             engine
                 .open_case(deployment, &CaseId::new(id.to_string())?, &space())
                 .await?;
         }
-        Release::Process(deployment) => {
+        Release::Process(deployment, inputs) => {
             let doc = roxmltree::Document::parse(&model.xml)?;
-            let source = serde_json::to_value(&vars)?;
+            let source = Json::Object(variables);
+            if let Some(inputs) = inputs {
+                inputs.check(&source)?;
+            }
+            let mut vars: Variables =
+                serde_json::from_value(source.clone()).context("Invalid Niro process variables")?;
             for node in doc
                 .descendants()
                 .filter(|n| n.tag_name().name() == "serviceTask")
@@ -187,7 +199,7 @@ impl Run {
                 )
                 .await?;
         } else {
-            let Compiled::Process(def) = model.compile()? else {
+            let Compiled::Process(def, _) = model.compile()? else {
                 bail!("Only BPMN processes receive messages")
             };
             let name = def

@@ -149,14 +149,26 @@ try {
     .waitFor();
   await page.goto(offlineBase);
   await page.getByRole("button", { name: "Run", exact: true }).click();
-  await routes.selectOption("custom");
+  await page.getByRole("button", { name: "Edit as JSON" }).click();
   await page.getByLabel("Input variables (JSON)").fill('{"route":"agent"}');
   await page.getByRole("button", { name: "Start execution" }).click();
   await page
     .locator("#dialog-error")
-    .getByText(/Choose native execution or human review/)
+    .getByText(/Choose an available path/)
     .waitFor();
   await page.getByRole("button", { name: "Cancel" }).click();
+  const denied = await fetch(base + "/api/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model_id: "triage",
+      version: 1,
+      variables: { route: "native" },
+    }),
+  });
+  assert.equal(denied.status, 422);
+  assert.match((await denied.json()).error, /text/);
+  assert.deepEqual(await api("runs"), []);
   const direct = await launch("triage", {
       route: "native",
       text: "hello world",

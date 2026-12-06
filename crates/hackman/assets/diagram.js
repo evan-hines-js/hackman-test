@@ -322,6 +322,61 @@ export async function diagram({ model, library, readonly, changed, error }) {
         model.name = input.value;
         changed();
       };
+      if (process) {
+        const root = canvas.getRootElement(),
+          bo = root.businessObject;
+        const oldDoc = () =>
+          bo.documentation?.find((d) => d.textFormat === library.input_format);
+        const schema = field(
+          panel,
+          "Process inputs (YAML)",
+          el("textarea", null, {
+            value: oldDoc()?.text || "",
+            placeholder:
+              "type: object\nrequired: [request]\nproperties:\n  request: {type: string}",
+          }),
+        );
+        schema.rows = 7;
+        schema.onchange = () => {
+          const keep = (bo.documentation || []).filter((d) => d !== oldDoc());
+          if (schema.value.trim())
+            keep.push(
+              get("moddle").create("bpmn:Documentation", {
+                text: schema.value,
+                textFormat: library.input_format,
+              }),
+            );
+          modeling.updateProperties(root, { documentation: keep });
+        };
+        panel.append(
+          el(
+            "small",
+            "Declare launch variables with JSON Schema. Publish to apply them to new runs.",
+          ),
+        );
+        const jobs = new Set(
+          registry
+            .getAll()
+            .filter((e) => e.type === "bpmn:ServiceTask")
+            .map((e) => e.businessObject.get("niro:jobType"))
+            .filter(Boolean),
+        );
+        if (jobs.size) {
+          panel.append(el("h3", "Worker requirements"));
+          const list = el("ul");
+          for (const job of jobs)
+            list.append(
+              el(
+                "li",
+                job +
+                  ([...library.native, ...library.sandbox].includes(job)
+                    ? " · Registered"
+                    : " · Unavailable"),
+              ),
+            );
+          panel.append(list);
+        }
+      }
       return;
     }
     const s = element.labelTarget || element,

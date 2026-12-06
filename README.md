@@ -22,6 +22,22 @@ In **Executions**, open a run to read **Task output** or download it as JSON. Ea
 
 The local host runs Niro's Brando actors over in-memory ports. Runs, open reviews and timers last for the lifetime of that host. SQLite keeps drafts and published diagrams across restarts in `.hackman/`. Execution views use the diagram revision that was launched. Set `HACKMAN_DATA` to choose the directory and `HACKMAN_PORT` to choose the loopback port.
 
+### Declare process requirements
+
+Open a BPMN model and choose **Model properties → Process inputs (YAML)**. Define a JSON Schema (Draft 2020-12) describing the object a caller submits. For example
+
+```yaml
+type: object
+required: [document_id]
+properties:
+  document_id: {type: string, minLength: 1, title: Document ID}
+  expedited: {type: boolean, default: false}
+```
+
+Validate and publish. **Run** builds controls for scalar fields. **Edit as JSON** supports additional variables and nested values. The studio API validates the inputs against the selected publication before submitting the top-level process to Niro. Form defaults are launch suggestions. The schema travels in BPMN process documentation on export and import. A string choice can use `x-worker` to display worker availability.
+
+**Worker requirements** lists job types referenced by service tasks. Select a task to set its **Worker job type** and **Task instructions**. The Playlet worker profile configures the sandbox image, executable and providers.
+
 ### Sandboxed agent
 
 The example [governance file](crates/hackman/agent/governance.json) registers the `agent-review` job. Configure the OpenShell `studio-opencode` template with OpenCode, an admitted model provider, and the [review executable](crates/hackman/agent/review) at `/opt/studio/review`. Set `HACKMAN_GOVERNANCE` to the file when starting the studio. The input envelope contains the task instructions and launch variables. OpenCode uses the model configured in the image. A missing worker surfaces as a Niro incident on the execution. Additional sandbox job types come from the same operator-owned profile.

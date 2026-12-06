@@ -14,7 +14,7 @@ use axum::{
 };
 use model::{AGENT, Kind, Model, NATIVE};
 use niro::engine::{Engine, Workers};
-use niro::model::{text::JobType, value::Variables};
+use niro::model::text::JobType;
 use run::{Native, Release, Run};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -220,7 +220,7 @@ async fn library(State(a): State<App>) -> Reply {
         .await
         .values()
         .filter_map(|release| match release {
-            Release::Process(p) => Some(p.process.as_str().to_owned()),
+            Release::Process(p, _) => Some(p.process.as_str().to_owned()),
             _ => None,
         })
         .collect();
@@ -231,7 +231,7 @@ async fn library(State(a): State<App>) -> Reply {
         .chain([AGENT, gha::process::JOB_TYPE])
         .collect();
     Ok(Json(
-        json!({"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
+        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]
@@ -278,9 +278,12 @@ async fn draft(State(a): State<App>, Path(id): Path<String>) -> Reply {
 }
 async fn publication(State(a): State<App>, Path((id, version)): Path<(String, i64)>) -> Reply {
     let model = a.store.release(&id, version)?;
-    Ok(Json(
-        json!({"model":model,"triage_example":id == "triage" && model.xml == BPMN}),
-    ))
+    let pins = a.pins.lock().await;
+    let schema = match pins.get(&(id, version)) {
+        Some(Release::Process(_, Some(inputs))) => Some(&inputs.schema),
+        _ => None,
+    };
+    Ok(Json(json!({"model":model,"input_schema":schema})))
 }
 #[derive(Deserialize)]
 struct Edit {
@@ -294,7 +297,7 @@ async fn deploy(a: &Host, pins: &Pins, m: &Model) -> Result<Release> {
     let mut processes = pins
         .values()
         .filter_map(|p| match p {
-            Release::Process(d) => Some(d.clone()),
+            Release::Process(d, _) => Some(d.clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -322,7 +325,7 @@ struct Launch {
     model_id: String,
     version: i64,
     #[serde(default)]
-    variables: Variables,
+    variables: serde_json::Map<String, Value>,
 }
 async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
     let m = a.store.release(&p.model_id, p.version)?;
