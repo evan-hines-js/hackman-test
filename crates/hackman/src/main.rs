@@ -34,6 +34,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type SandboxPrograms = std::collections::BTreeMap<String, String>;
 type Pins = HashMap<(String, i64), Release>;
 struct Host {
+    repository_ci_origin: Option<String>,
     security: Arc<security::Security>,
     demo: std::collections::BTreeMap<String, Vec<Value>>,
     store: Arc<Store>,
@@ -125,7 +126,22 @@ async fn main() -> Result<()> {
         .map(|file| -> Result<_> { Ok(serde_json::from_reader(std::fs::File::open(file)?)?) })
         .transpose()?
         .unwrap_or_default();
+    let repository_ci_origin = std::env::var("HACKMAN_REPOSITORY_CI_ORIGIN")
+        .ok()
+        .map(|value| -> Result<String> {
+            let uri: axum::http::Uri = value.parse()?;
+            anyhow::ensure!(
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                    && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+                    && matches!(uri.path(), "" | "/")
+                    && uri.query().is_none(),
+                "HACKMAN_REPOSITORY_CI_ORIGIN must be an HTTP(S) origin"
+            );
+            Ok(value.trim_end_matches('/').to_owned())
+        })
+        .transpose()?;
     let app = Arc::new(Host {
+        repository_ci_origin,
         demo,
         security,
         store,
@@ -280,10 +296,18 @@ async fn ci_home() -> axum::response::Redirect {
 
 #[derive(Template)]
 #[template(path = "ci.html")]
-struct CiShell;
+struct CiShell<'a> {
+    repository_ci_origin: Option<&'a str>,
+}
 
-async fn ci_shell() -> Html<String> {
-    Html(CiShell.render().expect("render CI"))
+async fn ci_shell(State(app): State<App>) -> Html<String> {
+    Html(
+        CiShell {
+            repository_ci_origin: app.repository_ci_origin.as_deref(),
+        }
+        .render()
+        .expect("render CI"),
+    )
 }
 
 #[derive(Template)]

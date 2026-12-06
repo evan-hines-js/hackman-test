@@ -97,6 +97,7 @@ esac
 const packer = path.join(dir,"packer");
 await writeFile(packer,"#!/bin/sh\ncat\n",{mode:0o700});
 const configured = startStudio({
+  HACKMAN_REPOSITORY_CI_ORIGIN: "https://runner.example.test/",
   PLAYLET_ROOTFS_TOOL: packer,
   HACKMAN_CRANE: registry,
   PLAYLET_CRANE: registry,
@@ -151,6 +152,8 @@ try {
   page.on("pageerror", (e) => faults.push(e.message));
   await page.goto(base);
   await page.waitForURL("**/ci/");
+  assert.equal(await page.getByRole("link", {name:"Repositories",exact:true}).getAttribute("href"),"https://runner.example.test/repositories");
+  assert.equal(await page.getByRole("link", {name:"Repository runs"}).getAttribute("href"),"https://runner.example.test/runs");
   await page.getByRole("heading", { name: "Workflow runs" }).waitFor();
   await page.getByRole("button", { name: "Upload workflow" }).waitFor();
   const fixtureTimes = (seconds) => [

@@ -76,6 +76,7 @@ spec:
             - {name: HOME, value: /tmp}
             - {name: PATH, value: /opt/hackman/transport:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
             - {name: HACKMAN_SECURITY_ADMIN_TOKEN, valueFrom: {secretKeyRef: {name: hackman-security, key: token}}}
+            - {name: HACKMAN_REPOSITORY_CI_ORIGIN, value: "https://brokkr.demo.faultdomain.io"}
             - {name: HACKMAN_DEMO_SCENARIOS, value: /config/demo-scenarios.json}
             - {name: HACKMAN_DATA, value: /data}
             - {name: HACKMAN_IMAGE_GOVERNANCE, value: /config/sandbox-governance.yaml}

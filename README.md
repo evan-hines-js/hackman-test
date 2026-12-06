@@ -4,12 +4,14 @@ Hackman opens in CI. Upload a GitHub Actions workflow, publish it, and follow it
 
 ## Run locally
 
-Keep Pledge checked out at `../pledge` for the Niro and Brando Rust dependencies. From the repository root run
+Keep Pledge at `../pledge` and [Playlet](https://github.com/evan-hines-js/playlet) at `../playlet`, using the commits in `pledge.rev` and `playlet.rev`. From the repository root run
 
 ```sh
 npm ci --prefix crates/hackman
 cargo run --locked -p hackman
 ```
+
+For repository-backed CI, set `HACKMAN_REPOSITORY_CI_ORIGIN` to the public URL of the runner service before starting Hackman (for example, `http://localhost:4000`). In **CI → Repositories**, register a GitHub or Gitea repository and install the signed push webhook shown by the form. A matching push runs the workflow from `.github/workflows` at the pushed commit. **Repository runs** opens those jobs and their logs using your repository workspace session.
 
 Open [Hackman CI](http://127.0.0.1:4178). Select **BPMN studio** in the sidebar to use the model editor and its examples.
 
