@@ -75,6 +75,7 @@ pub async fn run(
         worker.to_owned(),
         timeout,
         "openshell".into(),
+        playlet::GatewayTarget::from_env()?,
     )?;
     let log = log.clone();
     let workflow = matches!(workload, Workload::Workflow(_));
