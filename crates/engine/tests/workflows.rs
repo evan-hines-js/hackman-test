@@ -227,3 +227,44 @@ jobs:
         assert!(Workflow::parse(&yaml).unwrap().plan().is_err());
     }
 }
+
+#[tokio::test]
+async fn a_matching_repository_guard_still_requires_a_successful_dependency() {
+    use brokkr_engine::runtime::{complete, start};
+    let workflow = r#"
+jobs:
+  build:
+    runs-on: local
+    steps: [{run: build}]
+  publish:
+    if: github.repository == 'octo/app'
+    needs: build
+    runs-on: local
+    steps: [{run: publish}]
+"#;
+    for (repo, build_passed, should_publish) in [
+        ("octo/app", true, true),
+        ("octo/app", false, false),
+        ("octo/fork", true, false),
+    ] {
+        let compiled = brokkr_engine::calls::compile(
+            workflow,
+            &serde_json::json!({"repo":repo,"name":"push"}),
+            &FixtureRepo,
+        )
+        .await
+        .unwrap();
+        let definition = niro::compile(niro::Xml::new(compiled.process_xml())).unwrap();
+        let process = Process {
+            definition,
+            xml: compiled.process_xml().to_owned(),
+        };
+        let mut execution = Simulation::new(&process);
+        execution.apply(start(2).unwrap(), 0).unwrap();
+        execution
+            .apply(complete(0, build_passed).unwrap(), 1)
+            .unwrap();
+        execution.restore();
+        assert_eq!(execution.open(1).unwrap(), should_publish);
+    }
+}

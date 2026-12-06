@@ -616,25 +616,7 @@ impl Workflow {
             key: key.into(),
             name,
             needs: vec![],
-            condition: match job.condition.as_ref() {
-                None | Some(Value::Null) | Some(Value::Bool(true)) => None,
-                Some(Value::Bool(false)) => Some(false),
-                Some(Value::String(text)) => {
-                    let text = text.trim();
-                    let inner = text
-                        .strip_prefix("${{")
-                        .and_then(|s| s.strip_suffix("}}"))
-                        .unwrap_or(text)
-                        .trim();
-                    match inner.to_ascii_lowercase().as_str() {
-                        "always()" => Some(true),
-                        "" | "true" | "success()" => None,
-                        "false" => Some(false),
-                        _ => anyhow::bail!("unsupported job condition {text}"),
-                    }
-                }
-                Some(_) => anyhow::bail!("invalid job condition"),
-            },
+            condition: crate::job_condition::condition(job.condition.as_ref(), github)?,
             container: job.container.clone(),
             services: job.services.clone(),
             labels: job

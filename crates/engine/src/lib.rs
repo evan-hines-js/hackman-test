@@ -4,6 +4,7 @@ pub mod artifacts;
 pub mod cache;
 pub mod calls;
 pub mod history;
+mod job_condition;
 pub mod knowledge;
 mod permissions;
 pub mod process;
