@@ -308,10 +308,16 @@ pub(crate) fn dispatch_values(
     if event["name"] != "workflow_dispatch" {
         return Ok(inputs);
     }
-    let Some(declarations) = schema.as_object() else {
-        return Ok(inputs);
-    };
-    for (name, declaration) in declarations {
+    if let Some(provided) = event.get("inputs") {
+        for name in provided
+            .as_object()
+            .context("workflow inputs must be an object")?
+            .keys()
+        {
+            ensure!(schema.get(name).is_some(), "unknown workflow input {name}");
+        }
+    }
+    for (name, declaration) in schema.as_object().into_iter().flatten() {
         let provided = event["inputs"]
             .get(name)
             .or_else(|| declaration.get("default"));
@@ -340,7 +346,17 @@ pub(crate) fn dispatch_values(
                         .context("invalid numeric input")?,
                 ),
             },
-            "choice" | "environment" | "string" => {
+            "choice" => {
+                let options = declaration["options"]
+                    .as_array()
+                    .context("choice input requires options")?;
+                let selected = provided
+                    .or_else(|| options.first())
+                    .context("empty choice input")?;
+                ensure!(options.contains(selected), "invalid choice for {name}");
+                Value::String(selected.as_str().context("expected a text choice")?.into())
+            }
+            "environment" | "string" => {
                 Value::String(provided.map(crate::workflow::scalar).unwrap_or_default())
             }
             kind => anyhow::bail!("unknown workflow input type {kind}"),

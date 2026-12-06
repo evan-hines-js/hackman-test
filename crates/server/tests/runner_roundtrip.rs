@@ -551,6 +551,93 @@ async fn a_webhook_is_authenticated_before_selecting_a_repository() {
 }
 
 #[tokio::test]
+async fn repository_manual_runs_use_the_selected_revision_and_declared_inputs() {
+    use axum::{Json, routing::get};
+    let sha = "a".repeat(40);
+    let yaml = "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [test, lab]\n        required: true\njobs:\n  build:\n    runs-on: linux\n    steps: [{run: echo}]";
+    let push = "on: push\njobs: {build: {runs-on: linux, steps: [{run: echo}]}}";
+    let forge = Router::new()
+        .route(
+            "/api/v1/repos/octo/demo/branches/main",
+            get(async || Json(json!({"commit":{"id":"a".repeat(40)}}))),
+        )
+        .route(
+            "/api/v1/repos/octo/demo/raw/.github/workflows/manual.yml",
+            get(
+                async move |axum::extract::Query(q): axum::extract::Query<
+                    std::collections::BTreeMap<String, String>,
+                >| {
+                    assert_eq!(q.get("ref"), Some(&"a".repeat(40)));
+                    yaml
+                },
+            ),
+        )
+        .route(
+            "/api/v1/repos/octo/demo/raw/.github/workflows/push.yml",
+            get(async move || push),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config();
+    let conn = cfg
+        .organizations
+        .get_mut("octo")
+        .unwrap()
+        .git_connections
+        .get_mut("forge")
+        .unwrap();
+    conn.repository = Some("octo/demo".into());
+    conn.origin = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let forge = tokio::spawn(async move { axum::serve(listener, forge).await.unwrap() });
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    let auth = format!("Bearer {ADMIN}");
+    let base = "/api/orgs/octo/repositories/forge";
+    let schema = ok(
+        &app,
+        "GET",
+        &format!("{base}/workflows/manual.yml?sha={sha}"),
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(
+        schema["inputs"]["target"]["options"],
+        json!(["test", "lab"])
+    );
+    for (file, rev, inputs, status) in [
+        ("push.yml", &sha, json!({}), 422),
+        ("manual.yml", &"b".repeat(40), json!({"target":"lab"}), 422),
+        ("manual.yml", &sha, json!({}), 422),
+        ("manual.yml", &sha, json!({"target":"other"}), 422),
+        ("manual.yml", &sha, json!({"target":"lab","extra":"x"}), 422),
+        ("manual.yml", &sha, json!({"target":"lab"}), 200),
+    ] {
+        let req = Request::post(format!("{base}/runs"))
+            .header("authorization", &auth)
+            .header("content-type", "application/json")
+            .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+            .body(Body::from(
+                json!({"workflow":file,"branch":"main","sha":rev,"inputs":inputs}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let actual = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(
+            actual,
+            status,
+            "{file} {inputs}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+    forge.abort();
+}
+
+#[tokio::test]
 async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_delivery() {
     use axum::{Json, extract::Query, routing::get};
     use std::collections::HashMap;

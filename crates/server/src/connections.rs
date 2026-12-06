@@ -27,6 +27,10 @@ pub fn router() -> Router<App> {
             "/api/orgs/{org}/repositories/{id}/workflows",
             list_route(workflows),
         )
+        .route(
+            "/api/orgs/{org}/repositories/{id}/workflows/{workflow}",
+            list_route(dispatch_form),
+        )
         .route("/api/orgs/{org}/repositories/{id}/runs", post(run_workflow))
         .route("/api/orgs/{org}/connections", list_route(list))
         .route(
@@ -268,7 +272,7 @@ async fn head(
         "id"
     }]
     .as_str()
-    .filter(|v| [40, 64].contains(&v.len()) && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    .filter(|v| valid_sha(v))
     .ok_or_else(|| bad("invalid branch revision"))?
     .to_owned();
     Ok((branch, sha))
@@ -292,10 +296,61 @@ async fn workflows(
     Ok(Json(json!({"branch":branch,"sha":sha,"workflows":files})))
 }
 #[derive(serde::Deserialize)]
+struct Revision {
+    sha: String,
+}
+
+async fn manual_workflow(
+    s: &Api,
+    c: &Connection,
+    org: &str,
+    sha: &str,
+    name: &str,
+) -> Result<(String, Value)> {
+    let repo = crate::webhook::repository(
+        org,
+        c.repository
+            .as_deref()
+            .ok_or_else(|| bad("select a repository connection"))?,
+    )?;
+    let yaml = crate::webhook::workflow_file(s, c, org, repo, sha, name).await?;
+    let workflow =
+        brokkr_engine::workflow::Workflow::parse(&yaml).map_err(|e| bad(&e.to_string()))?;
+    if !workflow
+        .matches(&json!({"name":"workflow_dispatch"}))
+        .map_err(|e| bad(&e.to_string()))?
+    {
+        return Err(bad("This workflow does not declare workflow_dispatch."));
+    }
+    Ok((yaml, workflow.on["workflow_dispatch"]["inputs"].clone()))
+}
+
+async fn dispatch_form(
+    State(s): State<App>,
+    Path((org, id, workflow)): Path<(String, String, String)>,
+    h: HeaderMap,
+    Query(revision): Query<Revision>,
+) -> Result<Json<Value>> {
+    s.authorize(&org, &h, Action::View, false).await?;
+    if !valid_sha(&revision.sha) {
+        return Err(bad("invalid workflow revision"));
+    }
+    let c = get(&s, &org, &id).await?;
+    let (_, inputs) = manual_workflow(&s, &c, &org, &revision.sha, &workflow).await?;
+    Ok(Json(json!({"inputs":inputs})))
+}
+
+fn valid_sha(value: &str) -> bool {
+    [40, 64].contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(serde::Deserialize)]
 struct Launch {
     branch: String,
     sha: String,
     workflow: String,
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
 }
 async fn run_workflow(
     State(s): State<App>,
@@ -314,8 +369,8 @@ async fn run_workflow(
     if sha != input.sha {
         return Err(bad("branch changed; reload workflows and try again"));
     }
-    let yaml = crate::webhook::workflow_file(&s, &c, &org, repo, &sha, &input.workflow).await?;
-    let event = json!({"repo":full,"name":"workflow_dispatch","ref":format!("refs/heads/{branch}"),"sha":sha,"workflow_path":format!(".github/workflows/{}",input.workflow),"server_url":c.origin.as_str().trim_end_matches('/')});
+    let (yaml, _) = manual_workflow(&s, &c, &org, &sha, &input.workflow).await?;
+    let event = json!({"repo":full,"name":"workflow_dispatch","inputs":input.inputs,"ref":format!("refs/heads/{branch}"),"sha":sha,"workflow_path":format!(".github/workflows/{}",input.workflow),"server_url":c.origin.as_str().trim_end_matches('/')});
     let key = h
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())

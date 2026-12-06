@@ -296,11 +296,11 @@ pub async fn compile_with_options(
         jobs.len() <= options.max_job_limit,
         "workflow exceeds job limit"
     );
+    let inputs =
+        crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
     if jobs.iter().all(|job| job.call.is_none()) {
         return CompiledWorkflow::with_jobs(yaml, workflow, jobs);
     }
-    let inputs =
-        crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
     let mut compiler = Compiler {
         resolver,
         options,

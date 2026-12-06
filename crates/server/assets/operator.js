@@ -100,6 +100,59 @@ function connectionForm(data) {
   area.replaceChildren(form); name.focus();
 }
 
+function dispatchField(form, name, declaration) {
+  const {type, required, description, options, default: initial} = declaration || {};
+  let control;
+  if (type === "boolean" || type === "choice") {
+    control = el("select");
+    control.name = name;
+    for (const value of type === "boolean" ? ["false", "true"] : options || []) {
+      const option = el("option", String(value));
+      option.value = String(value);
+      control.append(option);
+    }
+  } else {
+    control = input(name, type === "number" ? "number" : "text");
+    if (type === "number") control.step = "any";
+  }
+  if (initial != null) control.value = String(initial);
+  control.required = required === true;
+  return field(form, name, control, description);
+}
+
+function workflowLauncher(prefix, revision, workflow, status) {
+  const container = el("div");
+  const open = button("Run workflow…", async () => {
+    open.disabled = true;
+    try {
+      const url = prefix + "/workflows/" + encodeURIComponent(workflow) + "?" + new URLSearchParams({sha:revision.sha});
+      const schema = await (await request(url)).json();
+      const form = el("form", undefined, "sheet");
+      const controls = Object.entries(schema.inputs || {}).map(([name, def]) => dispatchField(form, name, def));
+      const submit = el("button", "Run workflow", "primary");
+      const cancel = button("Cancel", () => { container.replaceChildren(open); open.disabled = false; });
+      form.append(submit, cancel);
+      let previousInputs, key;
+      form.onsubmit = async event => {
+        event.preventDefault();
+        submit.disabled = cancel.disabled = true;
+        try {
+          const inputs = Object.fromEntries(controls.filter(c => c.value !== "" || c.type === "text").map(c => [c.name, c.value]));
+          const selected = JSON.stringify(inputs);
+          if (selected !== previousInputs) { previousInputs = selected; key = crypto.randomUUID(); }
+          const payload = {workflow, branch:revision.branch, sha:revision.sha, inputs};
+          const result = await (await request(prefix + "/runs", jsonPost(payload, {"Idempotency-Key":key}))).json();
+          location.assign(runsPath(result.run_id));
+        } catch (err) { status.textContent = err.message; submit.disabled = cancel.disabled = false; }
+      };
+      container.replaceChildren(form);
+      (controls[0] || submit).focus();
+    } catch (err) { status.textContent = err.message; open.disabled = false; }
+  });
+  container.append(open);
+  return container;
+}
+
 async function repositoryDetail(conn, secret) {
   titled(conn.repository);
   const area=byId("content");
@@ -138,15 +191,7 @@ async function repositoryDetail(conn, secret) {
         const row=el("div",undefined,"item");
         row.append(el("strong",workflow));
         if(["owner","admin"].includes(role)) {
-          const key=crypto.randomUUID();
-          const run=button("Run workflow",async()=>{
-            run.disabled=true;
-            try {
-              const result=await (await request(prefix+"/runs",jsonPost({workflow,branch:data.branch,sha:data.sha},{"Idempotency-Key":key}))).json();
-              location.assign(runsPath(result.run_id));
-            } catch(err){ status.textContent=err.message; run.disabled=false; }
-          },"primary");
-          row.append(run);
+          row.append(workflowLauncher(prefix, data, workflow, status));
         }
         files.append(row);
       }
