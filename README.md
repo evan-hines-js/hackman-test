@@ -90,13 +90,17 @@ Dropping an in-flight worker future requests deletion. The sandbox also has a de
 
 ## Month's End
 
-The HR demo runs an executable BPMN model against a synthetic weekly timesheet roster. Open **Month's End**, choose **Run**, and set the reporting date. The cluster starts the published model at 9 a.m. Detroit time daily. The gateways select Fridays and the two calendar offsets from the last day of the month. A Friday that falls two days before close can trigger both paths.
+The cluster checks the current and previous payroll months daily at 9 a.m. Detroit time. Choose **Run** to evaluate a date yourself. Use December 2026 as the payroll month for these examples.
 
-| Demo reporting date | Expected result |
+| Reporting date | Recorded outcome |
 | --- | --- |
-| December 25, 2026 | Friday reminders to Morgan Lee and Sam Rivera |
-| December 27, 2026 | Four-day reminders to both members |
-| December 29, 2026 | One HR message naming Morgan. Sam has filed by this date. |
-| December 30, 2026 | Timesheets checked, no messages due |
+| December 25 | Friday. No weekly email is due. |
+| December 27 | Four days before month end. Morgan receives a follow-up for weeks already past their Monday deadline. |
+| December 28 | Monday at 09:00. Avery already filed for December 25. Morgan and Sam receive email reminders. Sam files at 09:30. |
+| December 29 | The HR Slack summary names Morgan as the remaining member with overdue time. |
+| January 1 | December has closed. Reconciliation holds the accountant alert and lists the missing timesheets. |
+| January 2 | Morgan has filed. All expected member-weeks reconcile. One email asks the accountant to review December for payment. |
 
-The demo Slack outbox persists on the data volume. Repeating a date shows the existing delivery. Activity uses Niro fact timestamps. Open an execution to download its event log as JSON Lines or its task outputs as JSON. The timesheet tasks run as native workers. Choose **Request triage → Run → Run sandboxed agent** to exercise Playlet and OpenCode in a VM.
+The fixture projects submissions as of the reporting cutoff. Niro dispatches the actual workers. A transaction records each notification in the persistent demo outbox. Repeating a reconciliation returns the original receipt. The worker never initiates a payment.
+
+Open **Executions**, select a run, and choose **Download execution log**. The authenticated endpoint `GET /api/runs/{id}/log` returns JSON Lines containing Niro facts and worker service, task, attempt, duration and outcome. Task output includes each eligibility decision. Finished execution views saved in the audit database survive restarts. The active engine is an in-memory Niro host. Choose **Request triage → Run → Run sandboxed agent** to run an actual OpenCode workload in a VM.

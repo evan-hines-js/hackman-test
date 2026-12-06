@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions id="MonthsEndDefinitions" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:niro="urn:niro:bpmn:1" targetNamespace="urn:hackman:hr">
+<bpmn:definitions id="MonthsEndDefinitions" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:niro="urn:niro:bpmn:1" targetNamespace="urn:hackman:hr">
   <bpmn:process id="months_end" name="Month's End" isExecutable="true">
     <bpmn:documentation textFormat="application/schema+yaml">type: object
 required: [as_of]
@@ -8,18 +8,28 @@ properties:
   as_of:
     type: string
     title: Reporting date
-    description: Fridays remind members. Four days before month end, remind members again. Two days before, send HR the outstanding list. Messages go to the demo Slack outbox.
+    description: The check runs at 09:00 Detroit time. On Monday, email members missing last week’s time. Four days before month end, follow up on overdue time. Two days before, notify HR. After close, reconcile every expected timesheet.
     format: date
     pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-    default: '2026-12-27'
+    default: '2026-12-28'
+  period:
+    type: string
+    title: Payroll month
+    description: Enter YYYY-MM, current, or previous. To demonstrate December payroll close, keep 2026-12 and choose January 1 or 2 as the reporting date.
+    default: '2026-12'
+    pattern: '^(current|previous|[0-9]{4}-(0[1-9]|1[0-2]))$'
 </bpmn:documentation>
-    <bpmn:startEvent id="start" name="Daily check"/>
+    <bpmn:startEvent id="start" name="09:00 Detroit check"/>
     <bpmn:serviceTask id="timesheets" name="Find outstanding timesheets" niro:jobType="timesheets-check"/>
     <bpmn:exclusiveGateway id="member_due" name="Member reminder due?" default="skip_members"/>
-    <bpmn:serviceTask id="remind" name="DM each outstanding member" niro:jobType="timesheets-remind"/>
+    <bpmn:serviceTask id="remind" name="Email overdue members" niro:jobType="timesheets-remind"/>
     <bpmn:exclusiveGateway id="to_hr" name="Check HR schedule"/>
     <bpmn:exclusiveGateway id="hr_due" name="HR escalation due?" default="skip_hr"/>
     <bpmn:serviceTask id="escalate" name="Send outstanding list to HR" niro:jobType="timesheets-escalate"/>
+    <bpmn:exclusiveGateway id="deadline" name="Month closed?" default="keep_open"/>
+    <bpmn:serviceTask id="reconcile" name="Reconcile all timesheets" niro:jobType="timesheets-reconcile"/>
+    <bpmn:exclusiveGateway id="clean" name="All time filed?" default="hold"/>
+    <bpmn:serviceTask id="payroll" name="Alert accountant to pay" niro:jobType="timesheets-payroll-alert"/>
     <bpmn:endEvent id="done" name="Check complete"/>
     <bpmn:sequenceFlow id="read" sourceRef="start" targetRef="timesheets"/>
     <bpmn:sequenceFlow id="check_members" sourceRef="timesheets" targetRef="member_due"/>
@@ -28,7 +38,42 @@ properties:
     <bpmn:sequenceFlow id="after_reminders" sourceRef="remind" targetRef="to_hr"/>
     <bpmn:sequenceFlow id="check_hr" sourceRef="to_hr" targetRef="hr_due"/>
     <bpmn:sequenceFlow id="send_hr" sourceRef="hr_due" targetRef="escalate"><bpmn:conditionExpression>notify_hr = true</bpmn:conditionExpression></bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="skip_hr" sourceRef="hr_due" targetRef="done"/>
-    <bpmn:sequenceFlow id="after_hr" sourceRef="escalate" targetRef="done"/>
+    <bpmn:sequenceFlow id="skip_hr" sourceRef="hr_due" targetRef="deadline"/>
+    <bpmn:sequenceFlow id="after_hr" sourceRef="escalate" targetRef="deadline"/>
+    <bpmn:sequenceFlow id="keep_open" sourceRef="deadline" targetRef="done"/>
+    <bpmn:sequenceFlow id="closed" sourceRef="deadline" targetRef="reconcile"><bpmn:conditionExpression>after_deadline = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="check_clean" sourceRef="reconcile" targetRef="clean"/>
+    <bpmn:sequenceFlow id="hold" sourceRef="clean" targetRef="done"/>
+    <bpmn:sequenceFlow id="ready" sourceRef="clean" targetRef="payroll"><bpmn:conditionExpression>reconciled_clean = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="alerted" sourceRef="payroll" targetRef="done"/>
   </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram"><bpmndi:BPMNPlane id="Plane" bpmnElement="months_end">
+    <bpmndi:BPMNShape id="shape_start" bpmnElement="start"><dc:Bounds x="30" y="132" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_timesheets" bpmnElement="timesheets"><dc:Bounds x="104" y="116" width="145" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_member_due" bpmnElement="member_due"><dc:Bounds x="299" y="125" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_remind" bpmnElement="remind"><dc:Bounds x="369" y="17" width="148" height="64"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_to_hr" bpmnElement="to_hr"><dc:Bounds x="537" y="125" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_hr_due" bpmnElement="hr_due"><dc:Bounds x="680" y="125" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_escalate" bpmnElement="escalate"><dc:Bounds x="779" y="200" width="148" height="66"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_deadline" bpmnElement="deadline"><dc:Bounds x="680" y="321" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_reconcile" bpmnElement="reconcile"><dc:Bounds x="466" y="312" width="153" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_clean" bpmnElement="clean"><dc:Bounds x="337" y="321" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_payroll" bpmnElement="payroll"><dc:Bounds x="132" y="312" width="151" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_done" bpmnElement="done"><dc:Bounds x="46" y="328" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_read" bpmnElement="read"><di:waypoint x="66" y="150"/><di:waypoint x="104" y="150"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_check_members" bpmnElement="check_members"><di:waypoint x="249" y="150"/><di:waypoint x="299" y="150"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_send_members" bpmnElement="send_members"><di:waypoint x="324" y="125"/><di:waypoint x="324" y="49"/><di:waypoint x="369" y="49"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_skip_members" bpmnElement="skip_members"><di:waypoint x="349" y="150"/><di:waypoint x="537" y="150"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_after_reminders" bpmnElement="after_reminders"><di:waypoint x="517" y="49"/><di:waypoint x="562" y="49"/><di:waypoint x="562" y="125"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_check_hr" bpmnElement="check_hr"><di:waypoint x="587" y="150"/><di:waypoint x="680" y="150"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_send_hr" bpmnElement="send_hr"><di:waypoint x="730" y="150"/><di:waypoint x="853" y="150"/><di:waypoint x="853" y="200"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_skip_hr" bpmnElement="skip_hr"><di:waypoint x="705" y="175"/><di:waypoint x="705" y="321"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_after_hr" bpmnElement="after_hr"><di:waypoint x="853" y="266"/><di:waypoint x="853" y="346"/><di:waypoint x="730" y="346"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_keep_open" bpmnElement="keep_open"><di:waypoint x="705" y="371"/><di:waypoint x="705" y="470"/><di:waypoint x="64" y="470"/><di:waypoint x="64" y="364"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_closed" bpmnElement="closed"><di:waypoint x="680" y="346"/><di:waypoint x="619" y="346"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_check_clean" bpmnElement="check_clean"><di:waypoint x="466" y="346"/><di:waypoint x="387" y="346"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_hold" bpmnElement="hold"><di:waypoint x="362" y="321"/><di:waypoint x="362" y="265"/><di:waypoint x="64" y="265"/><di:waypoint x="64" y="328"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_ready" bpmnElement="ready"><di:waypoint x="337" y="346"/><di:waypoint x="283" y="346"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_alerted" bpmnElement="alerted"><di:waypoint x="132" y="346"/><di:waypoint x="82" y="346"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
 </bpmn:definitions>

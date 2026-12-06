@@ -23,8 +23,10 @@ spec:
               args:
                 - |
                   day=$(date -u +%F)
-                  printf '{"model_id":"months-end","version":1,"variables":{"as_of":"%s"}}' "$day" |
-                    curl --fail-with-body --silent --show-error --max-time 60 --netrc-file /auth/netrc \
-                      -H 'Content-Type: application/json' --data-binary @- https://hacksman.demo.faultdomain.io/api/runs
+                  for period in current previous; do
+                    printf '{"model_id":"months-end","variables":{"as_of":"%s","period":"%s"}}' "$day" "$period" |
+                      curl --fail-with-body --silent --show-error --max-time 60 --netrc-file /auth/netrc \
+                        -H 'Content-Type: application/json' --data-binary @- https://hacksman.demo.faultdomain.io/api/runs
+                  done
               volumeMounts: [{name: auth, mountPath: /auth, readOnly: true}]
           volumes: [{name: auth, secret: {secretName: months-end-trigger, defaultMode: 0440}}]

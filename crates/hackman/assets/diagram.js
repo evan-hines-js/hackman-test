@@ -148,17 +148,32 @@ export async function diagram({ model, library, readonly, changed, error }) {
         );
   if (process) renderSandboxTasks(editor, library.sandbox_types);
   let xml = model.xml;
-  if (
-    process &&
-    !new DOMParser()
-      .parseFromString(xml, "application/xml")
-      .getElementsByTagNameNS(
-        "http://www.omg.org/spec/BPMN/20100524/DI",
-        "BPMNDiagram",
-      ).length
-  ) {
-    const { layoutProcess } = await import("/vendor/layout.js");
-    xml = await layoutProcess(xml);
+  if (process) {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const bpmn = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+    const di = "http://www.omg.org/spec/BPMN/20100524/DI";
+    const nodes = new Map(Array.from(doc.querySelectorAll("[id]"), n => [n.id || n.getAttribute("id"), n]));
+    const flows = [...doc.getElementsByTagNameNS(bpmn, "sequenceFlow")];
+    const needsLayout = !doc.getElementsByTagNameNS(di, "BPMNDiagram").length ||
+      (flows.length && !doc.getElementsByTagNameNS(di, "BPMNEdge").length);
+    if (needsLayout) {
+      // The layout engine walks node references. Executable BPMN may express
+      // the same graph using only sourceRef and targetRef on the flows.
+      for (const flow of flows) {
+        for (const [ref, direction] of [["sourceRef","outgoing"],["targetRef","incoming"]]) {
+          const node = nodes.get(flow.getAttribute(ref));
+          const id = flow.getAttribute("id");
+          if (node && !Array.from(node.children).some(child => child.localName === direction && child.textContent.trim() === id)) {
+            const edge = doc.createElementNS(bpmn, direction);
+            edge.textContent = id;
+            node.append(edge);
+          }
+        }
+      }
+      for (const plane of [...doc.getElementsByTagNameNS(di, "BPMNDiagram")]) plane.remove();
+      const { layoutProcess } = await import("/vendor/layout.js");
+      xml = await layoutProcess(new XMLSerializer().serializeToString(doc));
+    }
   }
   await invoke("importXML", xml);
   const get = (key) => editor.get(key),

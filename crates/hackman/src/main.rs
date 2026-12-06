@@ -1,3 +1,4 @@
+mod audit;
 mod local;
 mod model;
 mod run;
@@ -26,6 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type Pins = HashMap<(String, i64), Release>;
 struct Host {
     store: Store,
+    audit: Arc<audit::Audit>,
     engine: Arc<dyn Engine>,
     history: local::History,
     pins: tokio::sync::Mutex<Pins>,
@@ -61,15 +63,18 @@ impl IntoResponse for Error {
 type Reply = std::result::Result<Json<Value>, Error>;
 const BPMN: &str = include_str!("../models/triage.bpmn");
 const CMMN: &str = include_str!("../models/case.cmmn");
-fn workers(data: &std::path::Path) -> Result<(Workers, Vec<String>)> {
+fn workers(data: &std::path::Path, audit: &Arc<audit::Audit>) -> Result<(Workers, Vec<String>)> {
     let mut workers = Workers::new()
-        .with(JobType::new(NATIVE)?, Native)
+        .with(JobType::new(NATIVE)?, audit.worker(Native))
         .expect("first worker");
     for action in timesheets::Action::ALL {
         workers = workers
             .with(
                 JobType::new(action.service())?,
-                timesheets::Timesheets(action, data.join("demo-timesheets.sqlite")),
+                audit.worker(timesheets::Timesheets(
+                    action,
+                    data.join("demo-timesheets.sqlite"),
+                )),
             )
             .expect("unique timesheet service");
     }
@@ -93,7 +98,7 @@ fn workers(data: &std::path::Path) -> Result<(Workers, Vec<String>)> {
         )?;
         for n in &names {
             workers = workers
-                .with(JobType::new(n.clone())?, worker.clone())
+                .with(JobType::new(n.clone())?, audit.worker(worker.clone()))
                 .map_err(|_| anyhow::anyhow!("Duplicate job type {n}"))?;
         }
     }
@@ -109,10 +114,12 @@ async fn main() -> Result<()> {
     fs2::FileExt::try_lock_exclusive(&lock)
         .context("Another Hackman host already owns this workspace.")?;
     let store = Store::open(&dir.join("studio.sqlite"))?;
-    let (workers, sandbox) = workers(&dir)?;
+    let audit = audit::Audit::open(&dir.join("execution-audit.sqlite"))?;
+    let (workers, sandbox) = workers(&dir, &audit)?;
     let (engine, history) = local::open(workers)?;
     let app = Arc::new(Host {
         store,
+        audit,
         engine: Arc::new(engine),
         history,
         pins: Default::default(),
@@ -158,7 +165,15 @@ async fn main() -> Result<()> {
     ))
     .await?;
     eprintln!("Hackman is listening at http://{}", socket.local_addr()?);
-    axum::serve(socket, routes(app)).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(socket, routes(app.clone()))
+        .with_graceful_shutdown(async move {
+            tokio::select! { _ = term.recv() => (), _ = tokio::signal::ctrl_c() => () }
+        })
+        .await?;
+    if let Err(error) = runs(State(app)).await {
+        eprintln!("Could not archive execution history: {:#}", error.0);
+    }
     Ok(())
 }
 fn routes(app: App) -> Router {
@@ -175,6 +190,7 @@ fn routes(app: App) -> Router {
         .route("/api/validate", post(validate))
         .route("/api/runs", get(runs).post(start))
         .route("/api/runs/{id}", get(inspect))
+        .route("/api/runs/{id}/log", get(execution_log))
         .route("/api/runs/{id}/review", post(review))
         .route("/api/runs/{id}/signal", post(signal))
         .fallback(get(static_file))
@@ -338,24 +354,30 @@ async fn validate(Json(m): Json<Model>) -> Reply {
 #[derive(Deserialize)]
 struct Launch {
     model_id: String,
-    version: i64,
+    version: Option<i64>,
     #[serde(default)]
     variables: serde_json::Map<String, Value>,
 }
 async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
-    let m = a.store.release(&p.model_id, p.version)?;
+    let version = match p.version {
+        Some(version) => version,
+        None => a.store.draft(&p.model_id)?["version"]
+            .as_i64()
+            .context("Publish the model before running.")?,
+    };
+    let m = a.store.release(&p.model_id, version)?;
     let id = Uuid::new_v4();
     let release = a
         .pins
         .lock()
         .await
-        .get(&(p.model_id.clone(), p.version))
+        .get(&(p.model_id.clone(), version))
         .cloned()
         .context("Publish the model before running.")?;
     let r = Run {
         id,
         model_id: p.model_id,
-        version: p.version,
+        version,
         name: m.name.clone(),
         started: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -367,22 +389,71 @@ async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
     Ok(Json(json!({"id":id})))
 }
 async fn runs(State(a): State<App>) -> Reply {
-    let mut list = vec![];
+    let mut list = a.audit.summaries()?;
+    let archived: std::collections::BTreeSet<_> = list
+        .iter()
+        .filter_map(|v| v["id"].as_str().map(str::to_owned))
+        .collect();
     for r in a.store.runs()? {
-        let m = a.store.release(&r.model_id, r.version)?;
-        let v = r.view(a.engine.as_ref(), &m).await?;
-        list.push(json!({"id":r.id,"name":r.name,"version":r.version,"started":r.started,"status":v["status"]}));
+        if archived.contains(&r.id.to_string()) {
+            continue;
+        }
+        let document = execution_view(&a, r.id).await?;
+        list.push(json!({"id":r.id,"name":r.name,"version":r.version,"started":r.started,"status":document["run"]["status"]}));
     }
+    list.sort_by_key(|v| std::cmp::Reverse(v["started"].as_i64()));
     Ok(Json(json!(list)))
 }
-async fn inspect(State(a): State<App>, Path(id): Path<Uuid>) -> Reply {
+async fn execution_view(a: &App, id: Uuid) -> anyhow::Result<Value> {
+    if let Some(document) = a.audit.get(id)? {
+        return Ok(document);
+    }
     let r = a.store.run(id)?;
     let m = a.store.release(&r.model_id, r.version)?;
     let mut v = r.view(a.engine.as_ref(), &m).await?;
     if m.kind == Kind::Bpmn {
         v["events"] = a.history.events(id)?;
     }
-    Ok(Json(json!({"run":v,"model":m})))
+    v["worker_calls"] = json!(a.audit.calls(id)?);
+    let finished = matches!(v["status"].as_str(), Some("Completed" | "Ended" | "Failed"));
+    let doc = json!({"run":v,"model":m});
+    if finished {
+        a.audit.save(id, r.started, &doc)?;
+    }
+    Ok(doc)
+}
+async fn inspect(State(a): State<App>, Path(id): Path<Uuid>) -> Reply {
+    Ok(Json(execution_view(&a, id).await?))
+}
+async fn execution_log(
+    State(a): State<App>,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, Error> {
+    let doc = execution_view(&a, id).await?;
+    let mut events: Vec<_> = ["events", "worker_calls"]
+        .iter()
+        .flat_map(|k| doc["run"][*k].as_array().into_iter().flatten().cloned())
+        .collect();
+    events.sort_by_key(|e| e["timestamp_ms"].as_u64());
+    let mut log = String::new();
+    for mut event in events {
+        event["run_id"] = json!(id);
+        log.push_str(&event.to_string());
+        log.push('\n');
+    }
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/x-ndjson".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{id}-events.jsonl\""),
+            ),
+        ],
+        log,
+    ))
 }
 #[derive(Deserialize)]
 struct Review {

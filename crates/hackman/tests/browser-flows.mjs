@@ -387,21 +387,37 @@ export async function browserFlows({ page, base, api }) {
   await page.waitForURL("**/models/parallel-review");
   await page.getByRole("link", { name: "Model studio" }).click();
   await page.getByRole("heading", { name: "Month's End" }).waitFor();
+  const payrollModel = (await api("models/months-end")).model;
+  const imported = await api("models", "POST", {
+    ...payrollModel, name: "Imported payroll diagram",
+    xml: payrollModel.xml.replace(/<bpmndi:BPMNDiagram[\s\S]*?<\/bpmndi:BPMNDiagram>/, ""),
+  });
+  await open(imported.id);
+  await page.waitForFunction(() => document.querySelectorAll(".djs-connection").length === 15);
   console.log("Browser · Month's End weekly and month-close reminders, escalation, duplicate suppression and logs");
   for (const [date, key, names] of [
-    ["2026-12-25", "member_messages", ["Morgan Lee", "Sam Rivera"]],
-    ["2026-12-27", "member_messages", ["Morgan Lee", "Sam Rivera"]],
+    ["2026-12-25", null, []],
+    ["2026-12-28", "member_messages", ["Morgan Lee", "Sam Rivera"]],
+    ["2026-12-27", "member_messages", ["Morgan Lee"]],
     ["2026-12-29", "hr_messages", ["Casey Park (HR)"]],
     ["2026-12-29", "hr_messages", ["Casey Park (HR)"]],
     ["2026-12-30", null, []],
+    ["2027-01-01", null, []],
+    ["2027-01-02", "accountant_messages", ["Accountant"]],
+    ["2027-01-03", "accountant_messages", ["Accountant"]],
   ]) {
     await open("months-end");
+    assert.equal(await page.locator(".djs-connection").count(), 15);
     await button("Run").click();
     await field("Reporting date").fill(date);
     await button("Start execution").click();
     await state("Completed");
     const id = page.url().split("/").pop();
     const run = (await api("runs/" + id)).run;
+    assert.equal(await page.locator(".djs-connection").count(), 15);
+    if (date==="2027-01-01") assert.equal(run.variables.reconciled_clean,false);
+    if (date==="2027-01-03") assert.equal(run.variables.accountant_messages[0].delivery,"Already recorded");
+    if (date==="2026-12-28") await page.locator(".timeline").getByText(/Avery Chen.*filed.*skipped/).waitFor();
     if (key) {
       assert.deepEqual(run.variables[key].map(m => m.recipient), names);
       if (key === "hr_messages") {
@@ -415,6 +431,7 @@ export async function browserFlows({ page, base, api }) {
     const lines = (await (await import("node:fs/promises")).readFile(await log.path(), "utf8")).trim().split("\n").map(JSON.parse);
     assert.ok(lines.every(e => e.run_id === id && Number.isInteger(e.timestamp_ms)));
     assert.ok(lines.some(e => e.event === "Completed" && e.node === "timesheets"));
+    assert.ok(lines.some(e => e.event === "Worker finished" && e.service === "timesheets-check" && e.outcome === "completed"));
   }
   const hrRuns = (await api("runs")).filter(r => r.name === "Month's End");
   const outcomes = await Promise.all(hrRuns.map(async r => (await api("runs/" + r.id)).run.variables.hr_messages));

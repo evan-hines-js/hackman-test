@@ -502,15 +502,28 @@ async function execution(id, library) {
     }
     if (r.events.length) {
       const list = el("ol", null, { className: "timeline" });
-      r.events.forEach((e) =>
-        list.append(el("li", (e.timestamp_ms ? new Date(e.timestamp_ms).toLocaleTimeString() + " · " : "") + e.event + " · " + board.name(e.node))),
-      );
+      for (const e of r.events) {
+        const time = e.timestamp_ms ? new Date(e.timestamp_ms).toLocaleTimeString() + " · " : "";
+        const item = el("li", time + e.event + " · " + board.name(e.node));
+        if (Array.isArray(e.outputs?.log)) {
+          const log = el("ul");
+          for (const message of e.outputs.log) {
+            if (typeof message === "string") log.append(el("li", message));
+          }
+          item.append(log);
+        }
+        list.append(item);
+      }
       p.append(el("h3", "Activity"), list);
-      btn(p, "Download execution log", () =>
-        download(r.id + "-events.jsonl", r.events.map((event) =>
-          JSON.stringify({ run_id: r.id, ...event })
-        ).join("\n") + "\n", "application/x-ndjson"),
-      );
+      if (r.worker_calls?.length) {
+        const calls = el("ul", null, {className:"timeline"});
+        for (const c of r.worker_calls) {
+          const duration = c.elapsed_ms == null ? "" : " · " + c.elapsed_ms + " ms";
+          calls.append(el("li", new Date(c.timestamp_ms).toLocaleTimeString() + " · " + c.service + " · " + c.task + " · " + (c.outcome || "started") + duration));
+        }
+        p.append(el("h3", "Worker calls"), calls);
+      }
+      btn(p, "Download execution log", () => { location.href = "/api/runs/" + id + "/log"; });
     }
     return !["Completed", "Failed", "Ended", "Incident"].includes(r.status);
   }
