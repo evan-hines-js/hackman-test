@@ -417,7 +417,17 @@ export async function browserFlows({ page, base, api }) {
     if (date==="2027-01-01") assert.equal(run.variables.reconciled_clean,false);
     if (date==="2027-01-03") assert.equal(run.variables.accountant_messages[0].delivery,"Already recorded");
     if (date === "2026-12-28") {
+      const cards = page.locator(".output-heading");
+      assert.deepEqual(await cards.locator("h3").allTextContents(),
+        ["Find outstanding timesheets", "Email overdue members"]);
+      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 1", "Result 2"]);
+      assert.deepEqual(await field("Task output").locator("option").allTextContents(),
+        ["All steps", "1 · Find outstanding timesheets", "2 · Email overdue members"]);
+      const [download] = await Promise.all([page.waitForEvent("download"), button("Download outputs").click()]);
+      const output = JSON.parse(await readFile(await download.path(), "utf8"));
+      assert.deepEqual(output.map(r => [r.sequence, r.node]), [[1, "timesheets"], [2, "remind"]]);
       await clickShape(shape("remind"));
+      assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 2"]);
       assert.equal(await field("Task output").inputValue(), "remind");
       assert.equal(await page.locator(".task-output").count(), 1);
       await page.locator(".task-output").getByText("Morgan Lee", {exact: true}).waitFor();

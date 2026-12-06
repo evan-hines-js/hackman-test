@@ -35,7 +35,11 @@ function valueView(value) {
 
 function outputCard(event, name) {
   const card = el("article", null, {className: "task-output"});
-  card.append(el("h3", name(event.node)));
+  const header = el("header", null, {className: "output-heading"});
+  header.append(el("small", "Result " + event.sequence), el("h3", name(event.node)));
+  if (event.timestamp_ms != null)
+    header.append(el("time", time(event.timestamp_ms), {dateTime: new Date(event.timestamp_ms).toISOString()}));
+  card.append(header);
   if (event.failure) card.append(el("p", event.failure, { className: "worker-note" }));
   const {log, ...fields} = event.outputs || {};
   if (Object.keys(fields).length) card.append(valueView(fields));
@@ -58,8 +62,8 @@ export function resultsPane(board, run, download) {
     step.parentElement.hidden = view !== "Output";
     const items = [];
     if (view === "Output") {
-      for (const e of outcomes.filter(e => !step.value || e.node === step.value).slice().reverse())
-        items.push(outputCard(e, board.name));
+      for (const result of outcomes)
+        if (!step.value || result.node === step.value) items.push(outputCard(result, board.name));
       if (!items.length) {
         const entered = current.events.some(e => e.node === step.value);
         items.push(el("p", step.value && !entered ? "This step has not run." :
@@ -95,26 +99,36 @@ export function resultsPane(board, run, download) {
   }
   for (const key of ["Output", "Activity", "Worker calls", "Variables"])
     buttons.set(key, btn(byId("result-views"), key, () => show(key)));
-  function addStep(id) {
-    if (!Array.from(step.options).some(o => o.value === id))
-      step.add(new Option(board.name(id), id));
+  function updateSteps(selected) {
+    const first = new Map();
+    for (const result of outcomes)
+      if (!first.has(result.node)) first.set(result.node, result.sequence);
+    const choices = [new Option("All steps", "")];
+    for (const [id, sequence] of first)
+      choices.push(new Option(sequence + " · " + board.name(id), id));
+    if (selected && !first.has(selected)) choices.push(new Option(board.name(selected), selected));
+    step.replaceChildren(...choices);
+    step.value = selected;
   }
   step.onchange = () => show("Output");
   byId("export-log").href = "/api/runs/" + run.id + "/log";
   byId("export-output").onclick = () => download(run.id + "-outputs.json",
-    JSON.stringify(outcomes.map(({node, outputs, failure}) => ({node, outputs, ...(failure ? {failure} : {})})), null, 2),
-    "application/json");
+    JSON.stringify(outcomes, null, 2), "application/json");
   return {
     update(next) {
       current = next;
-      outcomes = current.events.filter(e => e.failure || Object.keys(e.outputs || {}).length);
-      for (const e of outcomes) addStep(e.node);
+      // Niro history retains commit order, including events sharing the same clock time.
+      outcomes = current.events
+        .filter(e => e.failure || Object.keys(e.outputs || {}).length)
+        .map(({node, timestamp_ms, outputs, failure}, index) => ({
+          sequence: index + 1, node, timestamp_ms, outputs, ...(failure ? {failure} : {}),
+        }));
+      updateSteps(step.value);
       byId("export-output").disabled = !outcomes.length;
       render();
     },
     inspect(id) {
-      addStep(id);
-      step.value = id;
+      updateSteps(id);
       show("Output");
     }
   };

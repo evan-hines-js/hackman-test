@@ -61,7 +61,7 @@ spec:
             - {name: gateway-tmp, mountPath: /tmp}
       containers:
         - name: studio
-          image: 10.0.0.206:5443/hackman/studio@sha256:000727e4ffe1b42b5f658eea9d1b68385029251f2435cdcc4dacc07276ee0bfc
+          image: 10.0.0.206:5443/hackman/studio@sha256:572142a0f03de29afe5047c1eb5ca5a9a9246777dc74c830cdafbda13cd832c9
           securityContext: *restricted
           command: [/opt/hackman/lib/ld-linux-x86-64.so.2, --library-path, /opt/hackman/lib, /opt/hackman/hackman]
           env:
