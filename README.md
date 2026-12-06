@@ -1,4 +1,56 @@
-# Playlet
+# Hackman model studio
+
+Hackman is an API-first editor for Niro BPMN processes and CMMN cases. The UI uses Askama templates, bpmn-js and cmmn-js. The Rust binary embeds the browser assets. Niro owns compilation, deployment, job dispatch, task ownership, messages, parallel joins and case execution. Playlet is a registered worker for sandboxed service tasks.
+
+## Run locally
+
+Keep Pledge checked out at `../pledge` for the Niro and Brando Rust dependencies. From the repository root run
+
+```sh
+npm ci --prefix crates/hackman
+cargo run --locked -p hackman
+```
+
+Open [the local studio](http://127.0.0.1:4178). On macOS, use `open http://127.0.0.1:4178`.
+
+- **Request triage** accepts a JSON object with `text` and `route`. Use `native` to count words, `human` to open a review, or `agent` to dispatch to the configured sandbox. Open an execution to see its diagram, activity, variables and pending actions.
+- **Parallel review** opens a human review and a message wait concurrently. Complete the review and deliver the message to release the join.
+- **Document review** opens a CMMN case with a human task. Case process tasks can reference a published BPMN process.
+- **Import workflow** accepts GitHub Actions YAML, BPMN XML and CMMN XML by file picker or drop. The GHA crate expands its supported matrices and translates dependencies into Niro BPMN. Each job retains its steps and settings in the exported XML. Imported jobs run when you launch a publication and a profile admits a `gha-job` worker. Webhook triggers require an external event source. Unsupported workflow syntax produces an import error.
+
+The local host runs Niro's Brando actors over in-memory ports. Runs, open reviews and timers last for the lifetime of that host. SQLite keeps drafts and published diagrams across restarts in `.hackman/`. Execution views use the diagram revision that was launched. Set `HACKMAN_DATA` to choose the directory and `HACKMAN_PORT` to choose the loopback port.
+
+### Sandboxed agent
+
+The example [governance file](crates/hackman/agent/governance.json) registers the `agent-review` job. Configure the OpenShell `studio-opencode` template with OpenCode, an admitted model provider, and the [review executable](crates/hackman/agent/review) at `/opt/studio/review`. Set `HACKMAN_GOVERNANCE` to the file when starting the studio. The input envelope contains the task instructions and launch variables. OpenCode uses the model configured in the image. A missing worker surfaces as a Niro incident on the execution. Additional sandbox job types come from the same operator-owned profile.
+
+### JSON API
+
+| Operation | Request |
+| --- | --- |
+| Browse models and registered job types | `GET /api/library` |
+| Create a draft | `POST /api/models` with `name`, `kind` (`bpmn` or `cmmn`), and optional `xml` |
+| Import Actions YAML as a draft | `POST /api/import/gha` with `yaml` |
+| Read a draft | `GET /api/models/{id}` |
+| Save or publish | `PUT /api/models/{id}` or `POST /api/models/{id}/publish` with `edit` and `model` from the draft |
+| Validate with Niro | `POST /api/validate` with `name`, `kind`, `xml` |
+| Launch | `POST /api/runs` with `model_id`, published `version` and a `variables` object |
+| Monitor | `GET /api/runs` or `GET /api/runs/{id}` |
+| Complete a review or deliver a parked message | `POST /api/runs/{id}/review` or `/signal` with the open `task` and optional `note` |
+
+For example, this starts a review on the seeded diagram and returns its execution ID.
+
+```sh
+curl -sS http://127.0.0.1:4178/api/runs \
+  -H 'Content-Type: application/json' \
+  -d '{"model_id":"triage","version":1,"variables":{"route":"human","text":"Review the submittal"}}'
+```
+
+## Verification
+
+`make check` runs formatting, Clippy, Rust tests, workflow simulations and the Playwright suite. `make check-ui` runs the browser suite alone. It starts an isolated host with a temporary workspace and a scripted OpenShell gateway. Supply an installed Chrome via `CHROME=/path/to/chrome` or install Chromium with `cd crates/hackman && npx playwright-core install chromium`. The suite exercises both diagram editors, file import/export, validation and conflict recovery, as well as native, sandboxed, case, human and parked execution paths.
+
+## Playlet
 
 Playlet is a Rust library for executing Niro service tasks in OpenShell sandboxes. Niro owns scheduling, workflow state, incidents and replay. Playlet admits each task against an operator-owned worker profile, runs its executable, collects the guest report and requests sandbox deletion.
 
@@ -17,7 +69,3 @@ The [document review workflow](examples/document-review.bpmn) combines a native 
 Playlet rechecks admission on every delivery. Admission denial refuses the job. Provisioning failures and malformed output after a confirmed exit return BPMN errors. When the execution outcome or deletion acknowledgement is uncertain, Playlet reports that uncertainty to Niro. Use the task ID and sandbox name in the worker log to reconcile external effects before resolving the incident.
 
 Dropping an in-flight worker future requests deletion. The sandbox also has a deadline. OpenShell owns physical cleanup after accepting deletion.
-
-## Verification
-
-Run `make check` to format-check, lint and test the workspace. The lifecycle simulations dispatch through Niro with a scripted OpenShell CLI. The mixed-workflow test exercises the native, sandboxed and human steps.

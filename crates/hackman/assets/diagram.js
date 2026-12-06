@@ -1,0 +1,380 @@
+const bindings = {
+  name: "Niro",
+  uri: "urn:niro:bpmn:1",
+  prefix: "niro",
+  xml: { tagAlias: "lowerCase" },
+  types: [
+    {
+      name: "ServiceBinding",
+      extends: ["bpmn:ServiceTask"],
+      properties: [{ name: "jobType", isAttr: true, type: "String" }],
+    },
+  ],
+};
+const bpmn = [
+  ["Start", "○", "StartEvent"],
+  ["End", "◉", "EndEvent"],
+  ["Native task", "⚙", "ServiceTask", "native"],
+  ["Sandbox task", "▣", "ServiceTask", "sandbox"],
+  ["Human review", "♙", "UserTask"],
+  ["Park for message", "✉", "ReceiveTask"],
+  ["Decision", "◇", "ExclusiveGateway"],
+  ["Parallel fork", "⑂", "ParallelGateway"],
+  ["Parallel join", "⑃", "ParallelGateway"],
+  ["Subprocess", "⊞", "SubProcess"],
+];
+const cmmn = [
+  ["Human task", "♙", "HumanTask"],
+  ["Stage", "▱", "Stage"],
+  ["Milestone", "◇", "Milestone"],
+  ["Process task", "⊞", "ProcessTask"],
+];
+export function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  Object.assign(node, attrs);
+  return node;
+}
+export function field(parent, label, control) {
+  control.id = "field-" + crypto.randomUUID();
+  parent.append(el("label", label, { htmlFor: control.id }), control);
+  return control;
+}
+export function btn(parent, name, handler, attrs) {
+  const button = el("button", name, { type: "button", ...attrs });
+  button.addEventListener("click", handler);
+  parent.append(button);
+  return button;
+}
+const viewers = {};
+async function viewer(kind) {
+  if (!viewers[kind]) {
+    const global = kind === "bpmn" ? "BpmnJS" : "CmmnJS";
+    const original = window[global];
+    await new Promise((resolve, reject) => {
+      const script = el("script", null, {
+        src:
+          "/vendor/" +
+          kind +
+          "/" +
+          kind +
+          "-navigated-viewer.production.min.js",
+        onload: resolve,
+        onerror: reject,
+      });
+      document.head.append(script);
+    });
+    viewers[kind] = window[global];
+    window[global] = original;
+  }
+  return viewers[kind];
+}
+export async function diagram({ model, library, readonly, changed, error }) {
+  const kind = model.kind,
+    process = kind === "bpmn";
+  const Modeler = readonly
+    ? await viewer(kind)
+    : process
+      ? window.BpmnJS
+      : window.CmmnJS;
+  document.querySelector("#diagram-style").href =
+    "/vendor/" + kind + "/assets/diagram-js.css";
+  const editor = new Modeler({
+    container: "#canvas",
+    moddleExtensions: process ? { niro: bindings } : {},
+  });
+  const invoke = (method, ...args) =>
+    process
+      ? editor[method](...args)
+      : new Promise((resolve, reject) =>
+          editor[method](...args, (err, result) =>
+            err ? reject(err) : resolve(result),
+          ),
+        );
+  let xml = model.xml;
+  if (
+    process &&
+    !new DOMParser()
+      .parseFromString(xml, "application/xml")
+      .getElementsByTagNameNS(
+        "http://www.omg.org/spec/BPMN/20100524/DI",
+        "BPMNDiagram",
+      ).length
+  ) {
+    const { layoutProcess } = await import("/vendor/layout.js");
+    xml = await layoutProcess(xml);
+  }
+  await invoke("importXML", xml);
+  const get = (key) => editor.get(key),
+    canvas = get("canvas"),
+    registry = get("elementRegistry");
+  const fit = () => canvas.zoom("fit-viewport", "auto");
+  fit();
+  document.querySelector("#fit").onclick = fit;
+  document.querySelector("#plus").onclick = () =>
+    canvas.zoom(canvas.zoom() * 1.2);
+  document.querySelector("#minus").onclick = () =>
+    canvas.zoom(canvas.zoom() / 1.2);
+  const api = {
+    async xml() {
+      const result = await invoke("saveXML", { format: true });
+      return process ? result.xml : result;
+    },
+    mark(run) {
+      for (const node of registry.getAll()) {
+        const id = node.businessObject?.cmmnElementRef?.id || node.id;
+        canvas.removeMarker(node.id, "was-entered");
+        canvas.removeMarker(node.id, "is-active");
+        if (run.active.includes(id) || run.reviews.some((r) => r.node === id))
+          canvas.addMarker(node.id, "is-active");
+        else if (run.events.some((e) => e.node === id || e.flow === id))
+          canvas.addMarker(node.id, "was-entered");
+      }
+    },
+    name(id) {
+      const s =
+        registry.get(id) ||
+        registry
+          .getAll()
+          .find((n) => n.businessObject?.cmmnElementRef?.id === id);
+      return (
+        s?.businessObject?.name || s?.businessObject?.definitionRef?.name || id
+      );
+    },
+  };
+  if (readonly) return api;
+  const modeling = get("modeling"),
+    factory = get("elementFactory");
+  function shape([name, , type, worker]) {
+    if (!process) return factory.createPlanItemShape("cmmn:" + type);
+    const bo = get("bpmnFactory").create("bpmn:" + type, { name });
+    if (worker)
+      bo.set(
+        "niro:jobType",
+        worker === "native"
+          ? library.native[0]
+          : library.sandbox[0] || library.agent_type,
+      );
+    return factory.createShape({
+      type: bo.$type,
+      businessObject: bo,
+      ...(type === "SubProcess" ? { isExpanded: true } : {}),
+    });
+  }
+  const defs = () => editor.getDefinitions();
+  editor.on("commandStack.shape.create.postExecuted", (e) => {
+    const s = e.context.shape,
+      bo = s.businessObject;
+    if (process && bo?.$type === "bpmn:ReceiveTask" && !bo.messageRef) {
+      const msg = get("bpmnFactory").create("bpmn:Message", {
+        name: s.id + "_message",
+      });
+      msg.$parent = defs();
+      modeling.updateModdleProperties(s, defs(), {
+        rootElements: [...defs().rootElements, msg],
+      });
+      modeling.updateProperties(s, { messageRef: msg });
+    }
+  });
+  const palette = document.querySelector("#palette");
+  const specs = process ? bpmn : cmmn;
+  const transfer = "application/x-niro-element";
+  const surface = document.querySelector("#canvas");
+  surface.addEventListener("dragover", (e) => {
+    if (e.dataTransfer.types.includes(transfer)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  });
+  surface.addEventListener("drop", (e) => {
+    if (!e.dataTransfer.types.includes(transfer)) return;
+    e.preventDefault();
+    try {
+      const spec = specs.find(
+        ([name]) => name === e.dataTransfer.getData(transfer),
+      );
+      if (!spec) return;
+      const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+        surface.querySelector("g.viewport").getScreenCTM().inverse(),
+      );
+      const s = shape(spec),
+        rules = get("rules");
+      const hit = e.target.closest("[data-element-id]");
+      let parent = hit
+        ? registry.get(hit.getAttribute("data-element-id"))
+        : canvas.getRootElement();
+      while (
+        parent &&
+        !rules.allowed("shape.create", {
+          shape: s,
+          target: parent,
+          position: point,
+        })
+      )
+        parent = parent.parent;
+      if (!parent)
+        throw Error(
+          "Drop this element inside a compatible process or case stage.",
+        );
+      modeling.createShape(s, { x: point.x, y: point.y }, parent);
+      get("selection").select(s);
+    } catch (err) {
+      error(err);
+    }
+  });
+  for (const spec of specs) {
+    const button = el("button", null, {
+      type: "button",
+      draggable: true,
+      title: "Place " + spec[0],
+    });
+    button.append(
+      el("span", spec[1], { ariaHidden: "true" }),
+      document.createTextNode(spec[0]),
+    );
+    const begin = (e) => {
+      try {
+        get("create").start(e, shape(spec));
+      } catch (err) {
+        error(err);
+      }
+    };
+    button.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setData(transfer, spec[0]);
+      e.dataTransfer.effectAllowed = "copy";
+    });
+    button.addEventListener("click", begin);
+    palette.append(button);
+  }
+  const tools = document.querySelector("#tools");
+  btn(tools, "Undo", () => get("commandStack").undo());
+  btn(tools, "Redo", () => get("commandStack").redo());
+  btn(tools, "Connect", (e) => get("globalConnect").toggle(e));
+  const panel = document.querySelector("#properties");
+  function properties(element) {
+    panel.replaceChildren();
+    if (!element || !element.parent) {
+      const input = field(
+        panel,
+        "Model name",
+        el("input", null, { value: model.name }),
+      );
+      input.onchange = () => {
+        model.name = input.value;
+        changed();
+      };
+      return;
+    }
+    const s = element.labelTarget || element,
+      bo = s.businessObject,
+      semantic = bo;
+    if (!semantic) return;
+    const item = process ? bo : semantic.definitionRef || semantic;
+    panel.append(
+      el("small", item.$type.split(":").pop() + " · " + semantic.id, {
+        className: "muted",
+      }),
+    );
+    const name = field(
+      panel,
+      "Name",
+      el("input", null, { value: item.name || "" }),
+    );
+    name.onchange = () =>
+      process
+        ? modeling.updateProperties(s, { name: name.value })
+        : modeling.updateProperties(item, { name: name.value }, s);
+    if (!process && item.$type === "cmmn:ProcessTask") {
+      const defs = editor.getDefinitions(),
+        select = el("select");
+      select.append(el("option", "Select a published process", { value: "" }));
+      const existing = defs.processes?.find((p) => p.id === item.processRef);
+      for (const id of library.processes)
+        select.append(el("option", id, { value: id }));
+      select.value = existing?.externalRef || "";
+      field(panel, "BPMN process", select);
+      select.onchange = () => {
+        let ref = defs.processes?.find((p) => p.externalRef === select.value);
+        if (!ref && select.value) {
+          ref = get("moddle").create("cmmn:Process", {
+            id: "ref_" + select.value,
+            externalRef: select.value,
+            implementationType:
+              "http://www.omg.org/spec/CMMN/ProcessType/BPMN20",
+          });
+          ref.$parent = defs;
+          modeling.updateProperties(
+            defs,
+            { processes: [...(defs.processes || []), ref] },
+            s,
+          );
+        }
+        modeling.updateProperties(item, { processRef: ref?.id }, s);
+      };
+    }
+    if (process && bo.$type === "bpmn:ServiceTask") {
+      const binding = field(
+        panel,
+        "Worker job type",
+        el("input", null, { value: bo.get("niro:jobType") || "" }),
+      );
+      binding.onchange = () =>
+        modeling.updateProperties(s, { "niro:jobType": binding.value });
+      const docs = field(
+        panel,
+        "Task instructions",
+        el("textarea", null, { value: bo.documentation?.[0]?.text || "" }),
+      );
+      docs.onchange = () =>
+        modeling.updateProperties(s, {
+          documentation: [
+            get("moddle").create("bpmn:Documentation", { text: docs.value }),
+          ],
+        });
+    }
+    if (process && bo.$type === "bpmn:ReceiveTask" && bo.messageRef) {
+      const message = field(
+        panel,
+        "Message name",
+        el("input", null, { value: bo.messageRef.name }),
+      );
+      message.onchange = () =>
+        modeling.updateModdleProperties(s, bo.messageRef, {
+          name: message.value,
+        });
+    }
+    if (
+      process &&
+      bo.$type === "bpmn:SequenceFlow" &&
+      bo.sourceRef.$type === "bpmn:ExclusiveGateway"
+    ) {
+      const condition = field(
+        panel,
+        "Condition (FEEL)",
+        el("input", null, { value: bo.conditionExpression?.body || "" }),
+      );
+      condition.onchange = () =>
+        modeling.updateProperties(s, {
+          conditionExpression: condition.value
+            ? get("moddle").create("bpmn:FormalExpression", {
+                body: condition.value,
+              })
+            : undefined,
+        });
+      btn(panel, "Use as default path", () => {
+        modeling.updateProperties(s, { conditionExpression: undefined });
+        modeling.updateProperties(s.source, { default: bo });
+        properties(s);
+      });
+    }
+    btn(panel, "Remove element", () => modeling.removeElements([s]));
+  }
+  btn(tools, "Model properties", () => {
+    get("selection").select(null);
+    properties(null);
+  });
+  properties(null);
+  editor.on("selection.changed", (e) => properties(e.newSelection[0]));
+  editor.on("commandStack.changed", changed);
+  return api;
+}

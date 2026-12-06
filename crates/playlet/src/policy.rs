@@ -116,6 +116,11 @@ pub struct Admission {
 }
 
 impl Admission {
+    /// Service names this admitted profile can execute.
+    pub fn services(&self) -> impl Iterator<Item = &str> {
+        self.sandbox.tasks.keys().map(String::as_str)
+    }
+
     pub fn labels(&self) -> &Labels {
         &self.labels
     }

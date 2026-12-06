@@ -1,0 +1,374 @@
+mod local;
+mod model;
+mod run;
+mod store;
+use anyhow::{Context, Result};
+use askama::Template;
+use axum::{
+    Json, Router,
+    extract::{Path, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use model::{AGENT, Kind, Model, NATIVE};
+use niro::engine::{Engine, Workers};
+use niro::model::{text::JobType, value::Variables};
+use run::{Native, Release, Run};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use store::Store;
+use uuid::Uuid;
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+type Pins = HashMap<(String, i64), Release>;
+struct Host {
+    store: Store,
+    engine: Arc<dyn Engine>,
+    history: local::History,
+    pins: tokio::sync::Mutex<Pins>,
+    sandbox: Vec<String>,
+}
+type App = Arc<Host>;
+struct Error(anyhow::Error);
+impl From<anyhow::Error> for Error {
+    fn from(e: anyhow::Error) -> Self {
+        Self(e)
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let code = if self
+            .0
+            .downcast_ref::<rusqlite::Error>()
+            .is_some_and(|e| matches!(e, rusqlite::Error::QueryReturnedNoRows))
+        {
+            StatusCode::NOT_FOUND
+        } else if self
+            .0
+            .downcast_ref::<niro::engine::EngineError>()
+            .is_some_and(|e| matches!(e, niro::engine::EngineError::Unavailable(_)))
+        {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        (code, Json(json!({"error":format!("{:#}",self.0)}))).into_response()
+    }
+}
+type Reply = std::result::Result<Json<Value>, Error>;
+const BPMN: &str = include_str!("../models/triage.bpmn");
+const CMMN: &str = include_str!("../models/case.cmmn");
+fn workers() -> Result<(Workers, Vec<String>)> {
+    let mut workers = Workers::new()
+        .with(JobType::new(NATIVE)?, Native)
+        .expect("first worker");
+    let mut names = vec![];
+    if let Some(file) = std::env::var_os("HACKMAN_GOVERNANCE") {
+        let profile = std::env::var("HACKMAN_PROFILE").unwrap_or_else(|_| "agent".into());
+        let policy: playlet::policy::Governance =
+            serde_json::from_reader(std::fs::File::open(file)?)?;
+        names = policy
+            .admit(&profile)?
+            .services()
+            .map(str::to_owned)
+            .collect();
+        let worker = playlet::Playlet::new(
+            policy,
+            profile,
+            1800.try_into()?,
+            std::env::var_os("HACKMAN_OPENSHELL")
+                .unwrap_or_else(|| "openshell".into())
+                .into(),
+        )?;
+        for n in &names {
+            workers = workers
+                .with(JobType::new(n.clone())?, worker.clone())
+                .map_err(|_| anyhow::anyhow!("Duplicate job type {n}"))?;
+        }
+    }
+    Ok((workers, names))
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let dir = std::env::var_os("HACKMAN_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".hackman"));
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::File::create(dir.join("host.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)
+        .context("Another Hackman host already owns this workspace.")?;
+    let store = Store::open(&dir.join("studio.sqlite"))?;
+    let (workers, sandbox) = workers()?;
+    let (engine, history) = local::open(workers)?;
+    let app = Arc::new(Host {
+        store,
+        engine: Arc::new(engine),
+        history,
+        pins: Default::default(),
+        sandbox,
+    });
+    for (id, kind, name, xml) in [
+        ("triage", Kind::Bpmn, "Request triage", BPMN),
+        (
+            "parallel-review",
+            Kind::Bpmn,
+            "Parallel review",
+            include_str!("../models/parallel.bpmn"),
+        ),
+        ("case-review", Kind::Cmmn, "Document review", CMMN),
+    ] {
+        let m = Model {
+            name: name.into(),
+            kind,
+            xml: xml.into(),
+        };
+        app.store.create(id, &m)?;
+        let d = app.store.draft(id)?;
+        if d["version"] == 0 && d["edit"] == 1 {
+            app.store.save(id, 1, &m, true)?;
+        }
+    }
+    for (id, v, m) in app.store.releases()? {
+        let mut pins = app.pins.lock().await;
+        let release = deploy(&app, &pins, &m).await?;
+        pins.insert((id, v), release);
+    }
+    let socket = tokio::net::TcpListener::bind((
+        "127.0.0.1",
+        std::env::var("HACKMAN_PORT")
+            .unwrap_or_else(|_| "4178".into())
+            .parse::<u16>()?,
+    ))
+    .await?;
+    eprintln!("Hackman is listening at http://{}", socket.local_addr()?);
+    axum::serve(socket, routes(app)).await?;
+    Ok(())
+}
+fn routes(app: App) -> Router {
+    Router::new()
+        .route("/", get(shell))
+        .route("/models/{id}", get(shell))
+        .route("/executions/{id}", get(shell))
+        .route("/api/library", get(library))
+        .route("/api/models", post(create))
+        .route("/api/import/gha", post(import_gha))
+        .route("/api/models/{id}", get(draft).put(save))
+        .route("/api/models/{id}/publish", post(publish))
+        .route("/api/validate", post(validate))
+        .route("/api/runs", get(runs).post(start))
+        .route("/api/runs/{id}", get(inspect))
+        .route("/api/runs/{id}/review", post(review))
+        .route("/api/runs/{id}/signal", post(signal))
+        .fallback(get(static_file))
+        .layer(middleware::from_fn(loopback))
+        .with_state(app)
+}
+async fn loopback(req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let authority = host.parse::<axum::http::uri::Authority>().ok();
+    if !authority.is_some_and(|v| matches!(v.host(), "localhost" | "127.0.0.1"))
+        || req
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|v| v.to_str().ok() != Some(&format!("http://{host}")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+#[derive(Template)]
+#[template(path = "workspace.html")]
+struct Shell {
+    title: &'static str,
+}
+async fn shell() -> Html<String> {
+    Html(
+        Shell {
+            title: "Model studio",
+        }
+        .render()
+        .expect("render shell"),
+    )
+}
+async fn static_file(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    match asset(path) {
+        Some(bytes) => (
+            [(
+                header::CONTENT_TYPE,
+                mime_guess::from_path(path)
+                    .first_raw()
+                    .unwrap_or("application/octet-stream"),
+            )],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+async fn library(State(a): State<App>) -> Reply {
+    let processes: std::collections::BTreeSet<_> = a
+        .pins
+        .lock()
+        .await
+        .values()
+        .filter_map(|release| match release {
+            Release::Process(p) => Some(p.process.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    Ok(Json(
+        json!({"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
+    ))
+}
+#[derive(Deserialize)]
+struct New {
+    name: String,
+    kind: Kind,
+    xml: Option<String>,
+}
+async fn create(State(a): State<App>, Json(p): Json<New>) -> Reply {
+    let id = Uuid::new_v4().to_string();
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(Error(anyhow::anyhow!("Enter a model name.")));
+    }
+    let xml = p.xml.unwrap_or_else(|| {
+        match p.kind {
+            Kind::Bpmn => include_str!("../models/empty.bpmn"),
+            Kind::Cmmn => include_str!("../models/empty.cmmn"),
+        }
+        .replace("NEW_ID", &format!("model_{}", id.replace('-', "_")))
+    });
+    a.store.create(
+        &id,
+        &Model {
+            name: name.into(),
+            kind: p.kind,
+            xml,
+        },
+    )?;
+    Ok(Json(a.store.draft(&id)?))
+}
+#[derive(Deserialize)]
+struct Import {
+    yaml: String,
+}
+async fn import_gha(State(a): State<App>, Json(p): Json<Import>) -> Reply {
+    let model = Model::workflow(&p.yaml)?;
+    let id = Uuid::new_v4().to_string();
+    a.store.create(&id, &model)?;
+    Ok(Json(a.store.draft(&id)?))
+}
+async fn draft(State(a): State<App>, Path(id): Path<String>) -> Reply {
+    Ok(Json(a.store.draft(&id)?))
+}
+#[derive(Deserialize)]
+struct Edit {
+    edit: i64,
+    model: Model,
+}
+async fn save(State(a): State<App>, Path(id): Path<String>, Json(p): Json<Edit>) -> Reply {
+    Ok(Json(a.store.save(&id, p.edit, &p.model, false)?))
+}
+async fn deploy(a: &Host, pins: &Pins, m: &Model) -> Result<Release> {
+    let mut processes = pins
+        .values()
+        .filter_map(|p| match p {
+            Release::Process(d) => Some(d.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    processes.sort_by_key(|d| std::cmp::Reverse(d.version));
+    run::deploy(a.engine.as_ref(), m, &processes).await
+}
+async fn publish(State(a): State<App>, Path(id): Path<String>, Json(p): Json<Edit>) -> Reply {
+    let mut pins = a.pins.lock().await;
+    if a.store.draft(&id)?["edit"] != p.edit {
+        return Err(Error(anyhow::anyhow!(
+            "Draft changed. Reload before publishing."
+        )));
+    }
+    let release = deploy(&a, &pins, &p.model).await?;
+    let d = a.store.save(&id, p.edit, &p.model, true)?;
+    pins.insert((id, d["version"].as_i64().unwrap()), release);
+    Ok(Json(d))
+}
+async fn validate(Json(m): Json<Model>) -> Reply {
+    m.compile()?;
+    Ok(Json(json!({"valid":true})))
+}
+#[derive(Deserialize)]
+struct Launch {
+    model_id: String,
+    version: i64,
+    #[serde(default)]
+    variables: Variables,
+}
+async fn start(State(a): State<App>, Json(p): Json<Launch>) -> Reply {
+    let m = a.store.release(&p.model_id, p.version)?;
+    let id = Uuid::new_v4();
+    let release = a
+        .pins
+        .lock()
+        .await
+        .get(&(p.model_id.clone(), p.version))
+        .cloned()
+        .context("Publish the model before running.")?;
+    let r = Run {
+        id,
+        model_id: p.model_id,
+        version: p.version,
+        name: m.name.clone(),
+        started: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64,
+    };
+    run::start(a.engine.as_ref(), id, &m, &release, p.variables, &a.sandbox).await?;
+    a.store.insert_run(&r)?;
+    Ok(Json(json!({"id":id})))
+}
+async fn runs(State(a): State<App>) -> Reply {
+    let mut list = vec![];
+    for r in a.store.runs()? {
+        let m = a.store.release(&r.model_id, r.version)?;
+        let v = r.view(a.engine.as_ref(), &m).await?;
+        list.push(json!({"id":r.id,"name":r.name,"version":r.version,"started":r.started,"status":v["status"]}));
+    }
+    Ok(Json(json!(list)))
+}
+async fn inspect(State(a): State<App>, Path(id): Path<Uuid>) -> Reply {
+    let r = a.store.run(id)?;
+    let m = a.store.release(&r.model_id, r.version)?;
+    let mut v = r.view(a.engine.as_ref(), &m).await?;
+    if m.kind == Kind::Bpmn {
+        v["events"] = a.history.events(id)?;
+    }
+    Ok(Json(json!({"run":v,"model":m})))
+}
+#[derive(Deserialize)]
+struct Review {
+    task: String,
+    #[serde(default)]
+    note: String,
+}
+async fn act(a: App, id: Uuid, p: Review, review: bool) -> Reply {
+    let r = a.store.run(id)?;
+    let m = a.store.release(&r.model_id, r.version)?;
+    r.act(a.engine.as_ref(), &m, &p.task, &p.note, review)
+        .await?;
+    Ok(Json(json!({"ok":true})))
+}
+async fn review(State(a): State<App>, Path(id): Path<Uuid>, Json(p): Json<Review>) -> Reply {
+    act(a, id, p, true).await
+}
+async fn signal(State(a): State<App>, Path(id): Path<Uuid>, Json(p): Json<Review>) -> Reply {
+    act(a, id, p, false).await
+}

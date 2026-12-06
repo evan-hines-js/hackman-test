@@ -1,0 +1,285 @@
+//! Presentation of Niro's engine responses. All mutations go through its Engine port.
+use crate::model::{Compiled, Kind, Model};
+use anyhow::{Context, Result, bail};
+use niro::{
+    WaitKind,
+    case::run::{CaseId, CaseState, ItemStatus},
+    engine::{
+        Deployment, Engine, InstanceId, InstanceState, Job, JobOutcome, Message, MessageId,
+        Published, Space, TaskAct, TaskId, TaskKind, WaitOn, Worker, Working,
+    },
+    model::{
+        text::VariableName,
+        value::{Value, Variables},
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use uuid::Uuid;
+pub fn space() -> Space {
+    Space(niro::engine::Owner::new("studio").expect("static workspace name"))
+}
+fn var(name: &str) -> VariableName {
+    VariableName::new(name).expect("static variable")
+}
+pub struct Native;
+impl Worker for Native {
+    fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
+        Box::pin(async move {
+            let Some(Value::Text(text)) = job.variables.find(&[var("text")]) else {
+                return JobOutcome::Refused;
+            };
+            JobOutcome::Completed {
+                variables: Variables::new().with(
+                    var("summary"),
+                    Value::Text(format!(
+                        "{} words · {} characters",
+                        text.split_whitespace().count(),
+                        text.chars().count()
+                    )),
+                ),
+            }
+        })
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Run {
+    pub id: Uuid,
+    pub model_id: String,
+    pub version: i64,
+    pub name: String,
+    pub started: i64,
+}
+#[derive(Clone)]
+pub enum Release {
+    Process(Deployment),
+    Case(niro::case::run::CaseDeployment),
+}
+pub async fn deploy(
+    engine: &dyn Engine,
+    model: &Model,
+    processes: &[Deployment],
+) -> Result<Release> {
+    match model.compile()? {
+        Compiled::Process(_) => Ok(Release::Process(engine.deploy(&model.xml, &space()).await?)),
+        Compiled::Case(def) => {
+            let mut inputs = vec![];
+            for reference in def.processes() {
+                let id = &reference.process;
+                if inputs.iter().any(|d: &Deployment| &d.process == id) {
+                    continue;
+                }
+                inputs.push(
+                    processes
+                        .iter()
+                        .find(|p| &p.process == id)
+                        .with_context(|| {
+                            format!("Publish the referenced BPMN process '{id}' first.")
+                        })?
+                        .clone(),
+                );
+            }
+            Ok(Release::Case(
+                engine.deploy_case(&model.xml, &space(), &inputs).await?,
+            ))
+        }
+    }
+}
+pub async fn start(
+    engine: &dyn Engine,
+    id: Uuid,
+    model: &Model,
+    release: &Release,
+    mut vars: Variables,
+    sandbox: &[String],
+) -> Result<()> {
+    match release {
+        Release::Case(deployment) => {
+            engine
+                .open_case(deployment, &CaseId::new(id.to_string())?, &space())
+                .await?;
+        }
+        Release::Process(deployment) => {
+            let doc = roxmltree::Document::parse(&model.xml)?;
+            let source = serde_json::to_value(&vars)?;
+            for node in doc
+                .descendants()
+                .filter(|n| n.tag_name().name() == "serviceTask")
+            {
+                let Some(job) = node.attribute(("urn:niro:bpmn:1", "jobType")) else {
+                    continue;
+                };
+                if !sandbox.iter().any(|j| j == job) && job != gha::process::JOB_TYPE {
+                    continue;
+                }
+                let at = niro::model::text::ElementId::new(
+                    node.attribute("id").context("Service node has no id")?,
+                )?;
+                let binding = playlet::Binding::new(&at)?;
+                let doc = node
+                    .children()
+                    .find(|n| n.tag_name().name() == "documentation")
+                    .and_then(|n| n.text());
+                let inputs = if job == gha::process::JOB_TYPE {
+                    let plan: gha::workflow::JobSpec =
+                        serde_json::from_str(doc.context("Missing Actions job plan")?)
+                            .context("Invalid Actions job plan")?;
+                    gha::runtime::job_input(&at, &plan, &source)?
+                } else {
+                    binding.input(&json!({"prompt":doc.unwrap_or_default(),"variables":source}))
+                };
+                vars.merge(&inputs);
+            }
+            deployment
+                .start(engine, &InstanceId::new(id.to_string())?, &space(), vars)
+                .await?;
+        }
+    }
+    Ok(())
+}
+impl Run {
+    pub async fn view(&self, engine: &dyn Engine, model: &Model) -> Result<Json> {
+        let mut data = match model.kind {
+            Kind::Bpmn => process_view(
+                engine
+                    .instance(&InstanceId::new(self.id.to_string())?)
+                    .await?
+                    .context("Niro has no such process instance.")?,
+            )?,
+            Kind::Cmmn => case_view(
+                engine
+                    .case(&CaseId::new(self.id.to_string())?)
+                    .await?
+                    .context("Niro has no such case.")?,
+            ),
+        };
+        let metadata = serde_json::to_value(self)?;
+        data.as_object_mut()
+            .unwrap()
+            .extend(metadata.as_object().unwrap().clone());
+        Ok(data)
+    }
+    pub async fn act(
+        &self,
+        engine: &dyn Engine,
+        model: &Model,
+        reference: &str,
+        note: &str,
+        review: bool,
+    ) -> Result<()> {
+        let view = self.view(engine, model).await?;
+        let group = if review { "reviews" } else { "signals" };
+        let target = view[group]
+            .as_array()
+            .and_then(|v| v.iter().find(|v| v["task"] == reference))
+            .context("This task is no longer waiting on this execution.")?;
+        let key = Uuid::new_v4().to_string();
+        if review {
+            engine
+                .act(
+                    &TaskId::new(reference)?,
+                    &key,
+                    &TaskAct::Complete {
+                        by: None,
+                        variables: Variables::new()
+                            .with(var("review_note"), Value::Text(note.into())),
+                    },
+                )
+                .await?;
+        } else {
+            let Compiled::Process(def) = model.compile()? else {
+                bail!("Only BPMN processes receive messages")
+            };
+            let name = def
+                .waits()
+                .into_iter()
+                .find_map(|w| match w.kind {
+                    WaitKind::Message { name, .. } if target["node"] == w.node.as_str() => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
+                .context("Missing message name")?;
+            let msg = Message {
+                id: MessageId::new(key)?,
+                name,
+                key: None,
+                variables: Variables::new().with(var("signal_payload"), Value::Text(note.into())),
+            };
+            anyhow::ensure!(
+                msg.correlate(engine, Some(&InstanceId::new(self.id.to_string())?))
+                    .await?
+                    == Published::Correlated,
+                "Niro found no open receiver for this message."
+            );
+        }
+        Ok(())
+    }
+}
+
+fn process_view(instance: niro::engine::InstanceView) -> Result<Json> {
+    let mut active = vec![];
+    let mut reviews = vec![];
+    let mut signals = vec![];
+    for wait in &instance.waits {
+        active.push(wait.at.node());
+        match &wait.on {
+            WaitOn::Task(t) if matches!(t.kind, TaskKind::User) => {
+                reviews.push(json!({"task":t.id,"node":wait.at.node()}))
+            }
+            WaitOn::Message => {
+                signals.push(json!({"task":wait.at.to_string(),"node":wait.at.node()}))
+            }
+            _ => (),
+        }
+    }
+    active.extend(instance.arrivals.iter().map(|a| &a.join));
+    let status = match instance.state {
+        InstanceState::Completed { .. } => "Completed",
+        InstanceState::Failed { .. } => "Failed",
+        InstanceState::Terminated { .. } => "Ended",
+        InstanceState::Active if !instance.incidents.is_empty() => "Incident",
+        InstanceState::Active if !reviews.is_empty() => "Awaiting review",
+        InstanceState::Active if !signals.is_empty() => "Parked",
+        _ => "Running",
+    };
+    let detail = instance
+        .incidents
+        .iter()
+        .map(|i| {
+            format!(
+                "Incident {} at {} ({:?}). Check the registered worker and the task inputs.",
+                i.id, i.activity, i.cause
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(
+        json!({"status":status,"active":active,"reviews":reviews,"signals":signals,"outputs":instance.variables,"events":[],"detail":detail}),
+    )
+}
+fn case_view(case: niro::case::run::CaseView) -> Json {
+    let reviews: Vec<_> = case
+        .tasks
+        .iter()
+        .map(|t| json!({"task":t.task,"node":t.instance.item()}))
+        .collect();
+    let active: Vec<_> = case
+        .items
+        .iter()
+        .filter(|i| i.status == ItemStatus::Active)
+        .map(|i| i.instance.item())
+        .collect();
+    let events: Vec<_> = case
+        .items
+        .iter()
+        .map(|i| json!({"event":format!("{:?}",i.status),"node":i.instance.item()}))
+        .collect();
+    let status = match case.state {
+        CaseState::Completed => "Completed",
+        CaseState::Terminated => "Ended",
+        CaseState::Active if !reviews.is_empty() => "Awaiting review",
+        _ => "Running",
+    };
+    json!({"status":status,"active":active,"reviews":reviews,"signals":[],"outputs":{},"events":events,"detail":null})
+}

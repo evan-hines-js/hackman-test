@@ -1,0 +1,15 @@
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:niro="urn:niro:bpmn:1" id="definitions" targetNamespace="urn:hackman:studio">
+  <bpmn:message id="confirmation" name="confirmation"/>
+  <bpmn:process id="parallel_review" name="Parallel review" isExecutable="true">
+    <bpmn:startEvent id="start"/><bpmn:parallelGateway id="fork" name="Open both paths"/>
+    <bpmn:userTask id="review" name="Review document"/>
+    <bpmn:receiveTask id="ack" name="Await confirmation" messageRef="confirmation"/>
+    <bpmn:parallelGateway id="join" name="Wait for both"/><bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="begin" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="human" sourceRef="fork" targetRef="review"/>
+    <bpmn:sequenceFlow id="external" sourceRef="fork" targetRef="ack"/>
+    <bpmn:sequenceFlow id="reviewed" sourceRef="review" targetRef="join"/>
+    <bpmn:sequenceFlow id="confirmed" sourceRef="ack" targetRef="join"/>
+    <bpmn:sequenceFlow id="finish" sourceRef="join" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>
