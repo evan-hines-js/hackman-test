@@ -1282,6 +1282,8 @@ fn pickup(
 /// Broker scheduling metadata and references to the immutable workflow input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobHeader {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

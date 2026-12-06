@@ -1297,7 +1297,7 @@ async fn busy_listener_does_not_lease_the_next_job_while_its_worker_exits() {
     let app = api::application(config(), &host).await.unwrap();
     let listener = register(&app).await;
     let admin = format!("Bearer {ADMIN}");
-    let body = json!({"event":{"name":"push","repo":"octo/demo"}, "workflow":include_str!("../../../conformance/00000_echo.yaml")});
+    let body = json!({"event":{"name":"push","repo":"octo/demo"}, "workflow":include_str!("../../../conformance/00000_echo.yaml").replace("runs-on: self-hosted", "runs-on: self-hosted\n    cancel-timeout-minutes: 1501")});
     let run = ok(
         &app,
         "POST",
@@ -1322,4 +1322,6 @@ async fn busy_listener_does_not_lease_the_next_job_while_its_worker_exits() {
     ok(&app, "POST", &format!("{detail}/cancel"), &admin, "").await;
     let stop = ok(&app, "GET", &format!("{queue}?status=Busy"), &listener, "").await;
     assert_eq!(stop["messageType"], "JobCancellation");
+    let body: Value = serde_json::from_str(stop["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["timeout"], "1.01:01:00");
 }

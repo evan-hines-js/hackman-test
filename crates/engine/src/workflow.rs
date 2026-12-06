@@ -88,6 +88,7 @@ struct Job {
     defaults: Option<Defaults>,
     permissions: Option<crate::permissions::Permissions>,
     timeout_minutes: Option<JobTimeout>,
+    cancel_timeout_minutes: Option<JobTimeout>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -97,6 +98,16 @@ enum JobTimeout {
 }
 
 impl JobTimeout {
+    fn seconds(&self, matrix: &Map, github: &Value) -> Result<std::num::NonZeroU32> {
+        let minutes = self.minutes(matrix, github)?;
+        ensure!(
+            minutes.is_finite() && minutes > 0. && minutes <= 43200.,
+            "invalid timeout"
+        );
+        std::num::NonZeroU32::new((minutes * 60.).ceil() as u32)
+            .ok_or_else(|| anyhow::anyhow!("empty timeout"))
+    }
+
     fn minutes(&self, matrix: &Map, github: &Value) -> Result<f64> {
         match self {
             Self::Minutes(value) => Ok(*value),
@@ -280,6 +291,8 @@ pub struct JobSpec {
     pub outputs: Map,
     pub id_token: bool,
     pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
@@ -495,6 +508,7 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
 
 impl Workflow {
     pub fn parse(yaml: &str) -> Result<Self> {
+        crate::yaml_tags::validate(yaml)?;
         Ok(serde_yaml::from_str(yaml)?)
     }
 
@@ -579,14 +593,15 @@ impl Workflow {
             )
         };
         let perm = job.permissions.as_ref().or(self.permissions.as_ref());
-        let minutes = job
-            .timeout_minutes
-            .as_ref()
-            .map_or(Ok(360.), |timeout| timeout.minutes(&matrix, github))?;
-        ensure!(
-            minutes.is_finite() && minutes > 0. && minutes <= 43200.,
-            "invalid timeout for {key}"
-        );
+        let resolve_timeout = |limit: &Option<JobTimeout>| {
+            limit
+                .as_ref()
+                .map(|value| value.seconds(&matrix, github))
+                .transpose()
+        };
+        let timeout_seconds =
+            resolve_timeout(&job.timeout_minutes)?.map_or(21600, |seconds| seconds.get());
+        let cancel_grace_seconds = resolve_timeout(&job.cancel_timeout_minutes)?;
         Ok(JobSpec {
             agent: job.agent_task()?,
             call: if job.is_call() {
@@ -599,7 +614,8 @@ impl Workflow {
                         && job.defaults.is_none()
                         && job.container.is_none()
                         && job.services.is_empty()
-                        && job.timeout_minutes.is_none(),
+                        && job.timeout_minutes.is_none()
+                        && job.cancel_timeout_minutes.is_none(),
                     "a workflow call cannot also declare a runner job"
                 );
                 Some(crate::calls::Call::new(
@@ -634,7 +650,8 @@ impl Workflow {
             defaults,
             outputs: job.outputs.clone(),
             id_token: perm.is_some_and(crate::permissions::Permissions::permits_oidc),
-            timeout_seconds: (minutes * 60.).ceil() as u64,
+            timeout_seconds: u64::from(timeout_seconds),
+            cancel_grace_seconds,
         })
     }
 

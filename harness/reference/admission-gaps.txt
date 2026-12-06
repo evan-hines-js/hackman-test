@@ -1,12 +1,9 @@
 accepted-invalid errors-anchor-tag.yml
 accepted-invalid errors-insert.yml
-accepted-invalid errors-yaml-tags-explicit-unsupported.yml
 rejected-valid background-steps.yml
 rejected-valid coercion-to-string.yml
 rejected-valid concurrency.yml
 rejected-valid escape-html-values.yml
-rejected-valid job-basic.yml
-rejected-valid job-cancel-timeout-minutes.yml
 rejected-valid job-concurrency.yml
 rejected-valid job-continue-on-error.yml
 rejected-valid job-environment-deployment.yml

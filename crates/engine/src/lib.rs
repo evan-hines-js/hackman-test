@@ -13,3 +13,5 @@ pub mod queue;
 pub mod runtime;
 pub mod workflow;
 pub mod workspace;
+
+mod yaml_tags;

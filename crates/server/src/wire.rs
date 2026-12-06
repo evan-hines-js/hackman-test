@@ -301,11 +301,29 @@ async fn deliver(
             let _ = tokio::time::timeout(Duration::from_secs(10), wake.changed()).await;
             Ok(StatusCode::OK.into_response())
         }
-        Reply::Stop { id } => Ok(envelope(
-            "JobCancellation",
-            message::number(&id, true),
-            json!({"jobId":message::guid(&id,"job").to_string(),"timeout":"00:00:30"}),
-        )),
+        Reply::Stop { id } => {
+            let run = s.read(org, &id.run).await?;
+            let job = run.jobs.get(id.index).ok_or_else(missing)?;
+            let header: brokkr_engine::queue::JobHeader = job.spec.read().map_err(unavailable)?;
+            let seconds = header.cancel_grace_seconds.map_or(30, |grace| grace.get());
+            let clock = format!(
+                "{:02}:{:02}:{:02}",
+                seconds / 3600 % 24,
+                seconds / 60 % 60,
+                seconds % 60
+            );
+            let days = seconds / 86400;
+            let timeout = if days == 0 {
+                clock
+            } else {
+                format!("{days}.{clock}")
+            };
+            Ok(envelope(
+                "JobCancellation",
+                message::number(&id, true),
+                json!({"jobId":message::guid(&id,"job").to_string(),"timeout":timeout}),
+            ))
+        }
         Reply::Assignment(assignment) => {
             let id = &assignment.id;
             let brokkr_engine::queue::JobPayload::Stored(source) = &assignment.payload;

@@ -271,6 +271,7 @@ impl CompiledWorkflow {
                 strategy: spec.strategy,
                 agent: spec.agent.is_some(),
                 header: JobHeader {
+                    cancel_grace_seconds: spec.cancel_grace_seconds,
                     name: (spec.name != spec.key).then_some(spec.name),
                     key: spec.key,
                     needs: spec.needs,

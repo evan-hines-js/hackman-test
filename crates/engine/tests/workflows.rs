@@ -215,11 +215,18 @@ jobs:
       matrix:
         minutes: [1, 2.5]
     timeout-minutes: ${{ matrix.minutes }}
+    cancel-timeout-minutes: ${{ matrix.minutes }}
     steps: [{run: build}]
 "#;
     let jobs = Workflow::parse(source).unwrap().plan().unwrap();
     assert_eq!(
         jobs.iter().map(|j| j.timeout_seconds).collect::<Vec<_>>(),
+        [60, 150]
+    );
+    assert_eq!(
+        jobs.iter()
+            .map(|j| j.cancel_grace_seconds.unwrap().get())
+            .collect::<Vec<_>>(),
         [60, 150]
     );
     for invalid in ["0", "-3", "43201", "bad"] {
