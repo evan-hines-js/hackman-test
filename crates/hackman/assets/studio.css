@@ -549,6 +549,7 @@ dialog label textarea {
 .qualification thead th {background: #e9eeea}
 .qualification-filter {display:inline-flex;align-items:center;gap:.45rem;margin:.25rem 0 .75rem}
 .qualification-filter input {width:auto}
+.qualification th small {display:block;font-weight:normal}
 .qualification td small {display: block; max-width: 32ch; overflow-wrap: anywhere}
 .qualification [data-state=Failed], .qualification [data-state=Interrupted] {color: #a2342a}
 .qualification [data-state=Passed] {color: #0a634a}

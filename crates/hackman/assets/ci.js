@@ -134,11 +134,28 @@ function conformance() {
     head.append(th);
   }
   const body = table.createTBody();
-  const footer = table.createTFoot().insertRow();
-  const totalLabel = el("th", "First fixture to last");
-  totalLabel.scope = "row";
-  footer.append(totalLabel);
-  const totals = [footer.insertCell(), footer.insertCell(), footer.insertCell(), footer.insertCell()];
+  const footer = table.createTFoot();
+  function timingRow(label) {
+    const row = footer.insertRow();
+    const title = el("th", label);
+    title.scope = "row";
+    row.append(title);
+    return [0, 1].map(() => ({count: row.insertCell(), time: row.insertCell()}));
+  }
+  const parallel = timingRow("Parallel fixtures");
+  const sequential = timingRow("Sequential fixtures");
+  const totals = timingRow("First fixture to last");
+  function phaseSummary(cells, rows, now) {
+    const started = rows.filter(c => Number.isFinite(c.started));
+    if (!started.length) {
+      cells.count.textContent = "—";
+      cells.time.textContent = "—";
+      return;
+    }
+    const end = Math.max(...started.map(c => c.finished ?? now));
+    cells.count.textContent = started.filter(c => Number.isFinite(c.finished)).length + " finished";
+    cells.time.textContent = duration(end - Math.min(...started.map(c => c.started)));
+  }
   const failuresOnly = el("input");
   failuresOnly.type = "checkbox";
   const filter = el("label");
@@ -174,8 +191,10 @@ function conformance() {
         const started = rows.filter(c => Number.isFinite(c.started)).map(c => c.started);
         const finished = rows.filter(c => Number.isFinite(c.finished)).map(c => c.finished);
         const end = done === run.inventory.length ? Math.max(...finished) : now;
-        totals[i * 2].textContent = done + " / " + run.inventory.length + " finished";
-        totals[i * 2 + 1].textContent = duration(started.length ? end - Math.min(...started) : NaN);
+        phaseSummary(parallel[i], rows.filter(c => c.phase === "parallel"), now);
+        phaseSummary(sequential[i], rows.filter(c => c.phase === "sequential"), now);
+        totals[i].count.textContent = done + " / " + run.inventory.length + " finished";
+        totals[i].time.textContent = duration(started.length ? end - Math.min(...started) : NaN);
         return (i ? "Playlet " : "Stock ") + passed + " passed, " + failed + " failed" +
           (running && !started.length ? ", " + (pools[i].ready || 0) + "/10 runners ready" : "");
       });
@@ -191,6 +210,9 @@ function conformance() {
       for (const name of run.inventory) {
         const row = body.insertRow(), label = el("th", name.replaceAll("_", " "));
         label.scope = "row";
+        if (cases.some(pool => pool.get(name)?.phase === "sequential")) {
+          label.append(el("small", "Sequential"));
+        }
         row.append(label);
         for (const map of cases) {
           const c = map.get(name) || {};

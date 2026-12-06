@@ -153,7 +153,24 @@ try {
   await page.waitForURL("**/ci/");
   await page.getByRole("heading", { name: "Workflow runs" }).waitFor();
   await page.getByRole("button", { name: "Upload workflow" }).waitFor();
-  await page.getByRole("link", { name: "Runner conformance" }).waitFor();
+  const fixtureTimes = (seconds) => [
+    {name:"build",phase:"parallel",state:"Passed",started:10,finished:10+seconds},
+    {name:"test",phase:"parallel",state:"Passed",started:11,finished:10+seconds},
+    {name:"runner lost",phase:"sequential",state:"Passed",started:10+seconds,finished:140+seconds},
+    {name:"broker restart",phase:"sequential",state:"Passed",started:140+seconds,finished:160+seconds},
+  ];
+  await page.route("**/ci/qualification", route => route.fulfill({json:{
+    status:"Completed", inventory:fixtureTimes(10).map(c => c.name),
+    pools:{stock:{cases:fixtureTimes(20)},playlet:{cases:fixtureTimes(10)}}
+  }}));
+  await page.getByRole("link", { name: "Runner conformance" }).click();
+  const footer = page.locator("tfoot");
+  await footer.getByText("Parallel fixtures").waitFor();
+  const times = async label => footer.getByRole("row", {name:new RegExp(label)}).locator("td:nth-child(odd)").allTextContents();
+  await footer.getByText("20.0 s", {exact:true}).waitFor();
+  assert.deepEqual(await times("Parallel fixtures"), ["20.0 s","10.0 s"]);
+  assert.deepEqual(await times("Sequential fixtures"), ["2m 30s","2m 30s"]);
+  assert.deepEqual(await times("First fixture to last"), ["2m 50s","2m 40s"]);
   await page.getByRole("link", { name: "BPMN studio" }).click();
   await page.getByRole("link", { name: "Executions", exact: true }).click();
   await page
