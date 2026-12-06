@@ -5,7 +5,6 @@ rejected-valid coercion-to-string.yml
 rejected-valid concurrency.yml
 rejected-valid escape-html-values.yml
 rejected-valid job-concurrency.yml
-rejected-valid job-continue-on-error.yml
 rejected-valid job-environment-deployment.yml
 rejected-valid job-environment.yml
 rejected-valid job-if.yml

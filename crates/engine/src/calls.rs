@@ -127,14 +127,10 @@ impl DependencyView {
         }
     }
     pub fn materialize(&self, needs: &BTreeMap<String, Dependency>) -> Dependency {
-        let mut result = None;
+        let mut result: Option<Outcome> = None;
         let mut outputs = BTreeMap::new();
         for dep in self.members.iter().filter_map(|key| needs.get(key)) {
-            result = match (result, dep.result) {
-                (Some(Outcome::Failure | Outcome::TimedOut | Outcome::Cancelled), _) => result,
-                (_, Some(Outcome::Skipped)) if result.is_some() => result,
-                (_, outcome) => outcome,
-            };
+            result = Outcome::aggregate(result.into_iter().chain(dep.result));
             if self.exports.is_none() {
                 outputs.extend(dep.outputs.clone());
             }

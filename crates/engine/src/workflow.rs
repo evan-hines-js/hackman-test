@@ -89,6 +89,7 @@ struct Job {
     permissions: Option<crate::permissions::Permissions>,
     timeout_minutes: Option<JobTimeout>,
     cancel_timeout_minutes: Option<JobTimeout>,
+    continue_on_error: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -293,6 +294,8 @@ pub struct JobSpec {
     pub timeout_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_on_error: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
@@ -615,7 +618,8 @@ impl Workflow {
                         && job.container.is_none()
                         && job.services.is_empty()
                         && job.timeout_minutes.is_none()
-                        && job.cancel_timeout_minutes.is_none(),
+                        && job.cancel_timeout_minutes.is_none()
+                        && job.continue_on_error.is_none(),
                     "a workflow call cannot also declare a runner job"
                 );
                 Some(crate::calls::Call::new(
@@ -643,6 +647,9 @@ impl Workflow {
                 .map(|label| job_text(label, &matrix, github))
                 .collect::<Result<Vec<_>>>()?,
             strategy: None,
+            continue_on_error: job.continue_on_error.as_ref().map_or(Ok(false), |v| {
+                crate::job_condition::boolean_setting(v, github, &json!(matrix))
+            })?,
             matrix,
             inputs: Map::new(),
             steps: job.steps.clone(),

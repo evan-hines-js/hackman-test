@@ -502,3 +502,55 @@ fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
         }
     }
 }
+
+#[tokio::test]
+async fn allowed_matrix_failure_preserves_job_result_and_advances_dependents_after_replay() {
+    let source = include_str!("../../../conformance/00090_job_continue_on_error.yaml");
+    let plan = brokkr_engine::process::CompiledWorkflow::parse(source)
+        .unwrap()
+        .prepare(
+            &serde_json::json!({"repo":"octo/demo"}),
+            |bytes| async move {
+                Ok(brokkr_engine::artifacts::Chunk {
+                    sha: brando_crypto::sha256_hex(&bytes),
+                    bytes: bytes.len() as u64,
+                })
+            },
+        )
+        .await
+        .unwrap();
+    for (second_succeeds, expected) in [(true, Outcome::Success), (false, Outcome::Failure)] {
+        let mut world = QueueWorld::default();
+        world
+            .issue(
+                0,
+                Operation::Start {
+                    run: "run".into(),
+                    plan: Box::new(plan.clone()),
+                },
+            )
+            .unwrap();
+        for succeeds in [false, second_succeeds] {
+            world.step(&Action::Poll(0, 0)).await.unwrap();
+            world.step(&Action::Finish(0, succeeds)).await.unwrap();
+            world.step(&Action::Restart).await.unwrap();
+        }
+        if second_succeeds {
+            world.step(&Action::Poll(0, 0)).await.unwrap();
+            world.step(&Action::Finish(0, true)).await.unwrap();
+        }
+        let run = world.orgs[0].run().unwrap();
+        assert_eq!(run.jobs[0].result, Some(Outcome::Failure));
+        assert_eq!(run.jobs[1].result, Some(expected));
+        assert_eq!(
+            run.jobs[2].result,
+            Some(if second_succeeds {
+                Outcome::Success
+            } else {
+                Outcome::Skipped
+            })
+        );
+        assert_eq!(run.outcome(), Some(expected));
+        world.settled().await.unwrap();
+    }
+}

@@ -27,7 +27,7 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
             _ => {}
         }
     }
-    bind_event(&mut expr, github)?;
+    bind_context(&mut expr, &[("github", github)])?;
     let value = expr
         .consteval()
         .ok_or_else(|| anyhow::anyhow!("unsupported job condition {text}"))?;
@@ -35,19 +35,39 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
     Ok((!value.as_boolean()).then_some(false))
 }
 
-fn bind_event(expr: &mut SpannedExpr<'_>, github: &Value) -> Result<()> {
+pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> Result<bool> {
+    if let Some(b) = value.as_bool() {
+        return Ok(b);
+    }
+    let expression = value
+        .as_str()
+        .and_then(|text| text.trim().strip_prefix("${{"))
+        .and_then(|text| text.strip_suffix("}}"))
+        .ok_or_else(|| anyhow::anyhow!("expected a boolean or an Actions expression"))?;
+    let mut expr = Expr::parse(expression.trim())?;
+    bind_context(&mut expr, &[("github", github), ("matrix", matrix)])?;
+    match expr.consteval() {
+        Some(github_actions_expressions::Evaluation::Boolean(b)) => Ok(b),
+        _ => bail!("job setting requires a boolean result"),
+    }
+}
+
+fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Result<()> {
     match &mut expr.inner {
         Expr::Context(context) => {
             let (head, path) = context
                 .parts
                 .split_first()
                 .ok_or_else(|| anyhow::anyhow!("empty context"))?;
-            ensure!(
-                matches!(&head.inner, Expr::Identifier(id) if id.as_str().eq_ignore_ascii_case("github")),
-                "unsupported job condition context"
-            );
-            ensure!(github.is_object(), "job condition requires an event");
-            let mut field = github;
+            let Expr::Identifier(id) = &head.inner else {
+                bail!("invalid job expression context");
+            };
+            let mut field = contexts
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(id.as_str()))
+                .map(|(_, v)| *v)
+                .ok_or_else(|| anyhow::anyhow!("unsupported job expression context"))?;
+            ensure!(field.is_object(), "missing job expression context");
             for part in path {
                 let key = match &part.inner {
                     Expr::Identifier(id) => id.as_str(),
@@ -74,10 +94,10 @@ fn bind_event(expr: &mut SpannedExpr<'_>, github: &Value) -> Result<()> {
             });
         }
         Expr::BinExpr(op) => {
-            bind_event(&mut op.lhs, github)?;
-            bind_event(&mut op.rhs, github)?;
+            bind_context(&mut op.lhs, contexts)?;
+            bind_context(&mut op.rhs, contexts)?;
         }
-        Expr::UnExpr { expr, .. } => bind_event(expr, github)?,
+        Expr::UnExpr { expr, .. } => bind_context(expr, contexts)?,
         Expr::Call(call) => {
             ensure!(
                 matches!(
@@ -87,7 +107,7 @@ fn bind_event(expr: &mut SpannedExpr<'_>, github: &Value) -> Result<()> {
                 "unsupported function in job condition"
             );
             for arg in &mut call.args {
-                bind_event(arg, github)?;
+                bind_context(arg, contexts)?;
             }
         }
         _ => {}

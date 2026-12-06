@@ -268,6 +268,7 @@ impl CompiledWorkflow {
             }
             let body = store(serde_json::to_vec(&spec)?).await?;
             jobs.push(PreparedJob {
+                continue_on_error: spec.continue_on_error,
                 strategy: spec.strategy,
                 agent: spec.agent.is_some(),
                 header: JobHeader {

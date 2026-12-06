@@ -116,6 +116,19 @@ pub enum Outcome {
     Skipped,
 }
 
+impl Outcome {
+    /// A hard failure in any member remains visible regardless of matrix expansion order.
+    pub(crate) fn aggregate(results: impl Iterator<Item = Self>) -> Option<Self> {
+        results.max_by_key(|outcome| match outcome {
+            Self::Skipped => 0,
+            Self::Success => 1,
+            Self::Cancelled => 2,
+            Self::Failure => 3,
+            Self::TimedOut => 4,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, HeldSize)]
 pub struct Lease {
     pub runner: String,
@@ -127,6 +140,8 @@ pub struct Lease {
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_on_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<crate::workflow::MatrixGroup>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -137,6 +152,19 @@ pub struct Job {
     pub lease: Option<Lease>,
     pub result: Option<Outcome>,
     pub outputs: BTreeMap<String, String>,
+}
+
+impl Job {
+    fn effective_result(&self, result: Outcome) -> Outcome {
+        match result {
+            Outcome::Failure if self.continue_on_error => Outcome::Success,
+            other => other,
+        }
+    }
+
+    fn conclusion(&self) -> Option<Outcome> {
+        self.result.map(|outcome| self.effective_result(outcome))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
@@ -209,12 +237,11 @@ impl Run {
         if self.cancelled {
             return Some(Outcome::Cancelled);
         }
-        for result in [Outcome::TimedOut, Outcome::Failure, Outcome::Cancelled] {
-            if self.jobs.iter().any(|job| job.result == Some(result)) {
-                return Some(result);
-            }
+        let outcome = Outcome::aggregate(self.jobs.iter().filter_map(Job::conclusion));
+        match outcome {
+            None | Some(Outcome::Skipped) => Some(Outcome::Success),
+            completed => completed,
         }
-        Some(Outcome::Success)
     }
 }
 
@@ -723,6 +750,7 @@ fn finished(
     if run.cancelled {
         return Ok(round);
     }
+    let result = run.jobs[id.index].effective_result(result);
     let input = runtime::complete(id.index, result == Outcome::Success)?;
     let Some(group) = run.jobs[id.index]
         .strategy
@@ -1257,9 +1285,10 @@ fn pickup(
         let dep = &run.jobs[index];
         let key = dep.spec.read::<JobHeader>()?.key;
         let group = needs.entry(key).or_insert_with(|| Dependency {
-            result: dep.result,
+            result: None,
             outputs: BTreeMap::new(),
         });
+        group.result = Outcome::aggregate(group.result.into_iter().chain(dep.conclusion()));
         group.outputs.extend(dep.outputs.clone());
     }
     Ok((
@@ -1319,6 +1348,8 @@ pub struct PreparedWorkflow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedJob {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_on_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<crate::workflow::MatrixGroup>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1335,6 +1366,7 @@ impl PreparedWorkflow {
             .iter()
             .map(|input| {
                 Ok(Job {
+                    continue_on_error: input.continue_on_error,
                     strategy: input.strategy.clone(),
                     agent: input.agent,
                     spec: Json::of(&input.header)?,

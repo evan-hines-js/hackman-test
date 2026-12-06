@@ -1743,5 +1743,51 @@
             }
         },
         "needs_git_repo": true
+    },
+    "00090_job_continue_on_error": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "experimental",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Check lane"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "stable",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Check lane"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "verify",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Check dependency result"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
     }
 }
