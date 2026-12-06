@@ -3,7 +3,7 @@
 use anyhow::Result;
 use brokkr_engine::{
     queue::{Assignment, JobId},
-    workflow::{JobSpec, Step, next_interpolation, scalar},
+    workflow::{JobSpec, Step, StepOperation, next_interpolation, scalar},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -133,34 +133,24 @@ fn reference(uses: &str) -> Value {
 }
 fn step(id: &JobId, index: usize, s: &Step) -> Value {
     let number = index + 1;
-    let (reference, inputs) = match &s.uses {
-        Some(action) => (reference(action), json!(s.with)),
-        None => {
-            let mut i = json!({"script":s.run});
-            if let Some(v) = &s.shell {
-                i["shell"] = json!(v);
+    let (reference, inputs) = match &s.operation {
+        StepOperation::Uses { uses, with } => (reference(uses), json!(with)),
+        StepOperation::Run {
+            run,
+            working_directory,
+            shell,
+        } => {
+            let mut inputs = json!({"script":run});
+            if let Some(shell) = shell {
+                inputs["shell"] = json!(shell);
             }
-            if let Some(v) = &s.working_directory {
-                i["workingDirectory"] = json!(v);
+            if let Some(directory) = working_directory {
+                inputs["workingDirectory"] = json!(directory);
             }
-            (json!({"type":"script"}), i)
+            (json!({"type":"script"}), inputs)
         }
     };
-    let name = s
-        .name
-        .clone()
-        .or_else(|| s.uses.clone())
-        .unwrap_or_else(|| {
-            format!(
-                "Run {}",
-                s.run
-                    .as_deref()
-                    .unwrap_or_default()
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-            )
-        });
+    let name = s.display_name();
     let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"type":"action","name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"condition":condition(s.condition.as_ref()),"continueOnError":s.continue_on_error,"displayNameToken":token(&name),"reference":reference,"inputs":mapping(&inputs)});
     if let Some(minutes) = s.timeout_minutes {
         v["timeoutInMinutes"] = json!(minutes);

@@ -1,5 +1,41 @@
 use brokkr_engine::workflow::Workflow;
 
+#[test]
+fn step_operation_survives_storage_and_rejects_mixed_fields() {
+    use brokkr_engine::workflow::Step;
+    use serde_json::json;
+
+    for (value, title) in [
+        (
+            json!({"run":"echo first\necho second", "shell":"bash"}),
+            "Run echo first",
+        ),
+        (
+            json!({"uses":"actions/checkout@v4", "with":{"path":"repo"}}),
+            "actions/checkout@v4",
+        ),
+        (json!({"name":"Greeting", "run":"echo hello"}), "Greeting"),
+    ] {
+        let step: Step = serde_json::from_value(value).unwrap();
+        let stored = serde_json::to_vec(&step).unwrap();
+        let replay: Step = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(replay.display_name(), title);
+        assert_eq!(serde_json::to_vec(&replay).unwrap(), stored);
+    }
+    for value in [
+        json!({"name":"No operation"}),
+        json!({"run":"echo hello","uses":"actions/checkout@v4"}),
+        json!({"uses":"actions/checkout@v4","shell":"bash"}),
+        json!({"run":"echo hello","with":{"path":"repo"}}),
+        json!({"run":"echo hello","unknown-field":true}),
+    ] {
+        assert!(
+            serde_json::from_value::<Step>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
+}
+
 struct FixtureRepo;
 impl brokkr_engine::calls::Resolver for FixtureRepo {
     async fn read(
@@ -195,14 +231,14 @@ fn exported_bpmn_names_the_jobs_and_escapes_their_display_names() {
 }
 
 #[test]
-fn previously_stored_bpmn_and_typed_jobs_compile_to_the_same_definition() {
-    let legacy = niro::compile(niro::Xml::new(include_str!("fixtures/legacy_needs.bpmn"))).unwrap();
+fn bpmn_and_typed_jobs_compile_to_the_same_definition() {
+    let reference = niro::compile(niro::Xml::new(include_str!("fixtures/needs.bpmn"))).unwrap();
     let jobs = Workflow::parse(include_str!("../../../conformance/00020_needs.yaml"))
         .unwrap()
         .plan()
         .unwrap();
     let current = Process::compile(&jobs).unwrap();
-    assert_eq!(legacy, current.definition);
+    assert_eq!(reference, current.definition);
 }
 
 #[test]

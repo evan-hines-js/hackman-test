@@ -42,14 +42,12 @@ pub fn next_interpolation(source: &str) -> Result<Option<(&str, &str, &str)>> {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 pub struct Step {
     pub name: Option<String>,
     pub id: Option<String>,
-    pub run: Option<String>,
-    pub uses: Option<String>,
-    #[serde(default)]
-    pub with: Map,
+    #[serde(flatten)]
+    pub operation: StepOperation,
     #[serde(default)]
     pub env: Map,
     #[serde(rename = "if")]
@@ -58,8 +56,35 @@ pub struct Step {
     pub continue_on_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_minutes: Option<std::num::NonZeroU32>,
-    pub working_directory: Option<String>,
-    pub shell: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged, rename_all_fields = "kebab-case", deny_unknown_fields)]
+pub enum StepOperation {
+    Run {
+        run: String,
+        working_directory: Option<String>,
+        shell: Option<String>,
+    },
+    Uses {
+        uses: String,
+        #[serde(default)]
+        with: Map,
+    },
+}
+
+impl Step {
+    pub fn display_name(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(name) = &self.name {
+            return name.as_str().into();
+        }
+        match &self.operation {
+            StepOperation::Uses { uses, .. } => uses.as_str().into(),
+            StepOperation::Run { run, .. } => {
+                format!("Run {}", run.lines().next().unwrap_or_default()).into()
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -485,7 +510,10 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
         if let Some(id) = &step.id {
             validate_id(id, &mut step_ids)?;
         }
-        if let Some(reference) = &step.uses {
+        if let StepOperation::Uses {
+            uses: reference, ..
+        } = &step.operation
+        {
             let local = reference.strip_prefix("./").is_some_and(|p| !p.is_empty());
             let image = reference.strip_prefix("docker://").is_some_and(|p| {
                 !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace)
@@ -498,7 +526,7 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
         if let Some(condition) = step.condition.as_ref().and_then(Value::as_str) {
             validate_step_expressions(condition, true)?;
         }
-        if let Some(script) = &step.run {
+        if let StepOperation::Run { run: script, .. } = &step.operation {
             ensure!(
                 script.encode_utf16().count() <= 21000,
                 "step script exceeds 21000 characters"
@@ -534,12 +562,6 @@ impl Workflow {
                     "{key}: job requires runs-on and steps"
                 );
             }
-            ensure!(
-                job.steps
-                    .iter()
-                    .all(|s| s.run.is_some() != s.uses.is_some()),
-                "{key}: each step requires one run or uses"
-            );
             let matrix = combinations(job.strategy.as_ref())?;
             let first = specs.len();
             ensure!(first + matrix.len() <= 256, "workflow exceeds 256 jobs");

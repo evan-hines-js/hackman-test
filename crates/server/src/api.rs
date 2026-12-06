@@ -465,7 +465,7 @@ async fn show(
             let (r, text) = s.logs.read(&plan, &rec).await.map_err(unavailable)?;
             let result = r["result"].as_str().map(crate::wire::conclusion);
             declared.insert(rec.clone());
-            steps.push(json!({"id":rec,"order":r["order"],"name":step.name.as_ref().or(step.uses.as_ref()).or(step.run.as_ref()),"status":r["state"],"conclusion":result,"log":text}));
+            steps.push(json!({"id":rec,"order":r["order"],"name":step.display_name(),"status":r["state"],"conclusion":result,"log":text}));
         }
         let mut runner_steps = vec![];
         for r in s.logs.tasks(&plan).await.map_err(unavailable)? {
