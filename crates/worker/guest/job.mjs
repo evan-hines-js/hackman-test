@@ -8,9 +8,13 @@ import { parse } from "yaml";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
 const job = JSON.parse(fs.readFileSync(0, "utf8"));
-const workspace = "/sandbox";
-const home = "/tmp/home";
-const runnerTemp = fs.mkdtempSync("/tmp/gha-");
+const workspace = process.env.GITHUB_WORKSPACE || "/sandbox";
+const tempParent = process.env.RUNNER_TEMP || "/tmp";
+if (!path.isAbsolute(workspace) || !path.isAbsolute(tempParent))
+  throw Error("Runner workspace and temporary directory must be absolute");
+fs.mkdirSync(tempParent, {recursive: true});
+const runnerTemp = fs.mkdtempSync(path.join(tempParent, "gha-"));
+const home = path.join(runnerTemp, "home");
 for (const dir of [workspace, home]) fs.mkdirSync(dir, { recursive: true });
 
 const records = [];
@@ -28,6 +32,8 @@ function contextValue(v) {
 const ctx = Object.fromEntries(
   Object.entries(job.contextData).map(([k, v]) => [k, contextValue(v)]),
 );
+ctx.github.workspace = workspace;
+ctx.runner = {...ctx.runner, temp: runnerTemp, os: "Linux"};
 ctx.secrets = Object.fromEntries(
   Object.entries(job.variables)
     .filter(([, v]) => v.isSecret)
@@ -54,7 +60,8 @@ for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
   if (process.env[key]) environment[key] = process.env[key];
 }
 // The operator can provision a private Docker engine for the job at a non-default socket.
-if (process.env.DOCKER_HOST) environment.DOCKER_HOST = process.env.DOCKER_HOST;
+for (const key of ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"])
+  if (process.env[key]) environment[key] = process.env[key];
 Object.assign(environment, job.runtimeEnv);
 for (const name of ["ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
   if (environment[name]) masks.add(environment[name]);
@@ -344,7 +351,7 @@ async function startJobContainers() {
       if (login.status !== 0) throw Error("Container registry authentication failed");
     }
     if (alias === null) {
-      for (const dir of [workspace, runnerTemp, home]) args.push("-v",dir+":"+dir);
+      for (const dir of [workspace, runnerTemp]) args.push("-v",dir+":"+dir);
       for (const node of ["node20","node24"]) {
         const src = "/usr/local/bin/"+node;
         args.push("-v",src+":"+src+":ro");

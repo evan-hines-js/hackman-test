@@ -107,3 +107,9 @@ The clean Linux guest build was also exercised in the staging cluster. Its image
 | Permissions | The control grants the disposable daemon container Docker's startup privileges. Workflow steps run as UID 1000. | Record the operator profile, actual daemon privilege set, socket owner, and run identity in staging. Confirm an ordinary agent profile receives no socket. |
 | Workspace and egress | The control used a private Linux filesystem and tested service DNS. | Verify the VM daemon sees the admitted workspace, and that containers respect the effective outbound policy. |
 | Conformance | Four guest-level Docker paths exercised. | Rerun cases 62, 63, 76 and 82 through the real broker and Playlet pool. Keep full runner qualification as the release gate. |
+
+### Broker and VM checks
+
+Case 75 now checks that the shell working directory, `GITHUB_WORKSPACE` and the `github.workspace` expression agree. It also checks `RUNNER_TEMP` against the `runner.temp` expression. The paired broker runs passed on stock (`8e5a4d4d-8d54-d131-919d-01fb667c8aee`) and Playlet (`00835563-0d1f-ebf1-c0d2-9459b1598739`).
+
+Run `3a2e157f-3943-e3f8-6bef-1d5583e6620c` reached an explicitly admitted private HTTP service from a Playlet VM. Run `9528cd4f-1165-a922-f9bf-ffdae1a86ba4` read data from a job-specific virtiofs directory. Creating a file there returned `EPERM` even with a writable mount, a matching UID and GID, and an explicit policy grant for the directory. The local packaged-guest results above do not qualify VM workspace sharing.
