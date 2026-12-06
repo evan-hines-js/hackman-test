@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: playlet-lab
-resources: [kvm.yaml, model.yaml, worker.yaml, edge.yaml, schedule.yaml]
+resources: [kvm.yaml, model.yaml, worker.yaml, edge.yaml, schedule.yaml, payroll]
 configMapGenerator:
   - name: hackman-config
-    files: [nginx.conf, gateway.toml, governance.json, service-images.json, image-governance.yaml, registry-ca.crt]
+    files: [nginx.conf, gateway.toml, governance.json, service-images.json, image-governance.yaml, payroll-governance.yaml, registry-ca.crt]

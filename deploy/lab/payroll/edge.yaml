@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: payroll-demo
+  namespace: playlet-lab
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-faultdomain
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [kimai.demo.faultdomain.io, mattermost.demo.faultdomain.io]
+      secretName: payroll-demo-public-tls
+  rules:
+    - host: kimai.demo.faultdomain.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: kimai, port: {number: 8001}}}
+    - host: mattermost.demo.faultdomain.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: mattermost, port: {number: 8065}}}

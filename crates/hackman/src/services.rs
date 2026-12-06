@@ -14,6 +14,7 @@ use std::{collections::BTreeMap, sync::Arc};
 struct Images {
     python: Option<String>,
     opencode: Option<String>,
+    payroll: Option<String>,
     actions: Option<Workload>,
 }
 #[derive(Default)]
@@ -21,6 +22,7 @@ pub struct Services {
     pub handles: SandboxPrograms,
     pub aliases: BTreeMap<String, Workload>,
     pub agent: Option<Playlet>,
+    pub payroll: Option<Playlet>,
 }
 
 pub fn worker(file_var: &str, profile: &str) -> Result<Option<Playlet>> {
@@ -52,7 +54,10 @@ impl Services {
         };
         let mut s = Self::default();
         if let Some(image) = images.python {
-            for job in crate::builtins::JOBS {
+            for job in crate::builtins::JOBS
+                .into_iter()
+                .filter(|job| images.payroll.is_none() || !job.starts_with("timesheets-"))
+            {
                 let task = Workload::packaged(
                     &image,
                     job,
@@ -69,6 +74,22 @@ impl Services {
                     &["/usr/local/bin/python3", "-I", "-c"],
                 ),
             );
+        }
+        if let Some(image) = images.payroll {
+            let policy = worker("HACKMAN_PAYROLL_GOVERNANCE", "payroll")?
+                .context("Missing payroll connector policy")?;
+            for job in crate::builtins::JOBS
+                .into_iter()
+                .filter(|j| j.starts_with("timesheets-"))
+            {
+                let task = Workload::packaged(
+                    &image,
+                    "kimai-payroll",
+                    &["/usr/local/bin/python3", "-I", "/app/payroll.py", job],
+                );
+                s.add(store, &policy, job, task)?;
+            }
+            s.payroll = Some(policy);
         }
         if let Some(image) = images.opencode {
             let profile = std::env::var("HACKMAN_PROFILE").unwrap_or_else(|_| "agent".into());

@@ -432,10 +432,10 @@ export async function browserFlows({ page, base, api }) {
     if (date === "2026-12-28") {
       const cards = page.locator(".output-heading");
       assert.deepEqual(await cards.locator("h3").allTextContents(),
-        ["Find outstanding timesheets", "Email overdue members"]);
+        ["Check Kimai timesheets", "DM overdue members in Mattermost"]);
       assert.deepEqual(await cards.locator("small").allTextContents(), ["Result 1", "Result 2"]);
       assert.deepEqual(await field("Task output").locator("option").allTextContents(),
-        ["All steps", "1 · Find outstanding timesheets", "2 · Email overdue members"]);
+        ["All steps", "1 · Check Kimai timesheets", "2 · DM overdue members in Mattermost"]);
       const [download] = await Promise.all([page.waitForEvent("download"), button("Download outputs").click()]);
       const output = JSON.parse(await readFile(await download.path(), "utf8"));
       assert.deepEqual(output.map(r => [r.sequence, r.node]), [[1, "timesheets"], [2, "remind"]]);

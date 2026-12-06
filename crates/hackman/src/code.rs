@@ -259,7 +259,12 @@ impl CodeWorker {
         let binding = Binding::new(activity.node())?;
         let (task, handle) = self.workload(job, activity.node().as_str())?;
         let adapter = task.adapter.as_deref().unwrap_or_default();
-        let worker = if adapter == crate::model::AGENT {
+        let worker = if adapter == "kimai-payroll" {
+            self.services
+                .payroll
+                .as_ref()
+                .context("Missing payroll policy")?
+        } else if adapter == crate::model::AGENT {
             self.services
                 .agent
                 .as_ref()
@@ -302,7 +307,7 @@ impl CodeWorker {
                 audit.record(&original, phase, None, None);
             })
             .await;
-        if crate::builtins::JOBS.contains(&adapter)
+        if (adapter == "kimai-payroll" || crate::builtins::JOBS.contains(&adapter))
             && let JobOutcome::Completed { variables } = &outcome
         {
             return crate::builtins::complete(

@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: payroll-receipts}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payroll-connector}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: payroll-connector}}
+  template:
+    metadata: {labels: {app: payroll-connector}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsUser: 65532, runAsNonRoot: true, fsGroup: 65532}
+      containers:
+        - name: connector
+          image: python:3.12-bookworm
+          command: [python, -I, /app/connector.py]
+          securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          envFrom: [{secretRef: {name: payroll-integrations}}]
+          readinessProbe: {tcpSocket: {port: 8082}, periodSeconds: 5}
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - {name: app, configMap: {name: payroll-connector}}
+        - {name: state, persistentVolumeClaim: {claimName: payroll-receipts}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payroll-connector}
+spec: {selector: {app: payroll-connector}, ports: [{port: 8082}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: payroll-connector}
+spec:
+  podSelector: {matchLabels: {app: payroll-connector}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: hackman}}}]
+      ports: [{port: 8082}]

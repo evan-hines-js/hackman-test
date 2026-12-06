@@ -47,10 +47,12 @@ function valueView(value) {
   }
   if (typeof value !== "object") return el("span", String(value));
   if (typeof value.recipient === "string" && typeof value.message === "string") {
-    const {recipient, message, channel, address, delivery, ...extra} = value;
+    const {recipient, message, channel, address, delivery, post_url, ...extra} = value;
     const receipt = el("div", null, {className: "delivery-result"});
     receipt.append(el("strong", recipient), el("small", [channel, address, delivery].filter(Boolean).join(" · ")),
       el("p", message));
+    if (typeof post_url === "string" && /^https:\/\/mattermost\.demo\.faultdomain\.io\/payroll\/pl\/[a-z0-9]+$/.test(post_url))
+      receipt.append(el("a", "Open message in Mattermost", {href:post_url, target:"_blank", rel:"noopener noreferrer"}));
     if (Object.keys(extra).length) receipt.append(valueView(extra));
     return receipt;
   }

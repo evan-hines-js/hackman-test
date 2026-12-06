@@ -68,7 +68,7 @@ spec:
             - {name: gateway-tmp, mountPath: /tmp}
       containers:
         - name: studio
-          image: 10.0.0.206:5443/hackman/studio@sha256:c67a3cf4eb768961c76f9e7f1f6b95b7a3e54dbeffed3f273104fa6652e22242
+          image: 10.0.0.206:5443/hackman/studio@sha256:71ec8a7f4243cf5508c5cc91356558077d99637403ca28a958073d86be74a676
           securityContext: *restricted
           command: [/opt/hackman/lib/ld-linux-x86-64.so.2, --library-path, /opt/hackman/lib, /opt/hackman/hackman]
           env:
@@ -80,6 +80,7 @@ spec:
             - {name: HACKMAN_IMAGE_REGISTRIES, value: "docker.io,ghcr.io,quay.io,registry.k8s.io,10.0.0.206:5443"}
             - {name: PLAYLET_ROOTFS_TOOL, value: /opt/hackman/playlet-image-rootfs}
             - {name: HACKMAN_CRANE, value: /opt/hackman/crane}
+            - {name: HACKMAN_PAYROLL_GOVERNANCE, value: /config/payroll-governance.yaml}
             - {name: HACKMAN_SERVICE_IMAGES, value: /config/service-images.json}
             - {name: HACKMAN_GOVERNANCE, value: /config/governance.json}
           volumeMounts:

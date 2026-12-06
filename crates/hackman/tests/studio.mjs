@@ -40,7 +40,8 @@ if command[:3] == ["/usr/local/bin/python3", "-I", "/app/builtins.py"]:
 print("PLAYLET_RESULT "+json.dumps({"status":"success","outputs":{"stdout":out,"exit_code":"0","image":p["task"]["image"]}}))
 PY
 `);
-const catalog=JSON.parse(await readFile(path.join(crate,"../../deploy/lab/service-images.json"),"utf8"));
+const {python, opencode}=JSON.parse(await readFile(path.join(crate,"../../deploy/lab/service-images.json"),"utf8"));
+const catalog={python,opencode};
 catalog.actions={image:catalog.python,workdir:"/",env:[],command:["/app/test-actions"]};
 await writeFile(path.join(dir,"catalog"),JSON.stringify(catalog));
 function startStudio(environment) {
