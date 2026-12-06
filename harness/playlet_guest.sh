@@ -36,19 +36,8 @@ chmod 755 "$fs/usr/local/bin/jq"
 ln -s node24 "$fs/usr/local/bin/node"
 cp "$root"/crates/worker/guest/{package.json,package-lock.json,job.mjs,agent.mjs,playlet.mjs,search-budget.mjs} "$fs/opt/brokkr"
 (cd "$fs/opt/brokkr" && npm ci --ignore-scripts --omit=dev --no-audit)
-# Keep the Docker daemon and its Unix socket inside the job VM.
-docker_base=docker.io/library/docker@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
-alpine=docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-mkdir -p "$tmp/docker" "$fs/opt/brokkr/docker"
-crane export --platform "linux/$platform" "$docker_base" - | bsdtar -xf - -C "$tmp/docker" 'usr/local/bin/*' lib usr/lib usr/sbin/xtables-nft-multi
-bash "$root/harness/guest_netfilter.sh" "$tmp/docker" "$fs"
-for binary in docker dockerd docker-init docker-proxy containerd containerd-shim-runc-v2 ctr runc; do
-  install -m755 "$tmp/docker/usr/local/bin/$binary" "$fs/opt/brokkr/docker/$binary"
-done
-# Preserve the canonical image name in the local content-addressed cache.
-crane pull --platform "linux/$platform" "$alpine" "$tmp/alpine.tar"
-mkdir "$tmp/alpine"
-bsdtar -xf "$tmp/alpine.tar" -C "$tmp/alpine"
-(cd "$tmp/alpine" && node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync("manifest.json"));m[0].RepoTags=["alpine:3.20"];fs.writeFileSync("manifest.json",JSON.stringify(m));' && tar -cf "$fs/opt/brokkr/alpine.tar" .)
-install -m755 "$root/crates/worker/guest/docker" "$fs/usr/local/bin/docker"
+# Docker commands use the job's provisioned engine. The workflow image only needs the client.
+docker_image=docker.io/library/docker@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+crane export --platform "linux/$platform" "$docker_image" - | bsdtar -xOf - usr/local/bin/docker > "$fs/usr/local/bin/docker"
+chmod 755 "$fs/usr/local/bin/docker"
 tar --numeric-owner -czf "$out" -C "$fs" .

@@ -7,7 +7,6 @@ check:
 	bash -n harness/stock-runner.sh
 	bash -n harness/playlet_image.sh
 	bash -n harness/playlet_guest.sh
-	sh -n crates/worker/guest/docker
 	node --check crates/worker/guest/job.mjs
 	node --test crates/worker/guest/agent.test.mjs
 	$(MAKE) expression-conformance

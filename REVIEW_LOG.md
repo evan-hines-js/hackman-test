@@ -92,3 +92,16 @@ As a control, ten paired requests used one HTTPS connection to query health and 
 The full lab run before this change passed 33 of 35 cases. The final lab image `sha256:51395c345f40d0dcc3b297a0cfa6ce41c896fc17c94e9ecedc621f16bafef5c0` passed both previously failing cases on upstream runner 2.335.0. In `00052` the runner executed the explicit Brokkr no-op and logged `brokkr-attest-shim`. In `00070` the producer finalized its ZIP and the dependent job downloaded it and read `hello-artifact-content`. The public dashboard then reported 35 passing cases. The final run selected these two fixtures.
 
 The non-GitHub v4 clients retain their pinned upstream ZIP and Results protocol implementations with the GHES hostname check removed for Brokkr's Results endpoint. The server pins the archive digest in the run. Artifact listing emits UTC timestamps with a Z suffix for the stock protobuf reader. The pinned workspace passed `make check`, including 28 Rust tests.
+
+## December 6, 2026 · Docker runner qualification and hardening journal
+
+The Playlet workflow process runs as UID 1000. The packaged Docker wrapper tried to start containerd and dockerd on its first invocation. It failed opening a lock under /run before it could execute any Docker API operation. The guest now ships the Docker client and uses the operator-provisioned engine socket.
+
+A Linux control run used the same job executor as the Playlet guest, UID/GID 1000, and a private Docker 27 daemon on a non-default Unix socket. The daemon had its own image store and network. The four Docker fixtures passed their container-step log assertions, including the workspace README in the locally built action, a registry action's write seen by the next shell step, and DNS from the job container to its nginx service. The control preloaded the checkout fixture. It exercised the guest executor outside OpenShell and does not qualify the Playlet pool.
+
+| Scope | State | Follow-up verification |
+| --- | --- | --- |
+| Engine lifecycle | Pending in Playlet | Two independent jobs receive private engines. Collect their job IDs and show the first job's containers, volumes, and networks disappear on completion and cancellation. |
+| Permissions | The control grants the disposable daemon container Docker's startup privileges. Workflow steps run as UID 1000. | Record the operator profile, actual daemon privilege set, socket owner, and run identity in staging. Confirm an ordinary agent profile receives no socket. |
+| Workspace and egress | The control used a private Linux filesystem and tested service DNS. | Verify the VM daemon sees the admitted workspace, and that containers respect the effective outbound policy. |
+| Conformance | Four guest-level Docker paths exercised. | Rerun cases 62, 63, 76 and 82 through the real broker and Playlet pool. Keep full runner qualification as the release gate. |

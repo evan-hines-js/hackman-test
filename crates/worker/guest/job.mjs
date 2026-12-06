@@ -53,6 +53,8 @@ for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
                    "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE"]) {
   if (process.env[key]) environment[key] = process.env[key];
 }
+// The operator can provision a private Docker engine for the job at a non-default socket.
+if (process.env.DOCKER_HOST) environment.DOCKER_HOST = process.env.DOCKER_HOST;
 Object.assign(environment, job.runtimeEnv);
 for (const name of ["ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
   if (environment[name]) masks.add(environment[name]);
