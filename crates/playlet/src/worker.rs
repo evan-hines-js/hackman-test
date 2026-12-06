@@ -17,6 +17,7 @@ pub struct Playlet {
     profile: String,
     timeout: NonZeroU32,
     gateway: OpenShell,
+    registered_image: Option<String>,
 }
 
 impl Playlet {
@@ -33,7 +34,16 @@ impl Playlet {
             profile,
             timeout,
             gateway: OpenShell(openshell),
+            registered_image: None,
         })
+    }
+
+    /// Create a task-local binding. Shared profiles and other concurrent jobs are untouched.
+    pub fn with_image(&self, image: &str, paths: &[&str]) -> Result<Self> {
+        let mut bound = self.clone();
+        Arc::make_mut(&mut bound.governance).bind_image(&bound.profile, image, paths)?;
+        bound.registered_image = Some(image.into());
+        Ok(bound)
     }
 
     fn prepare(&self, job: &Job) -> Result<(Launch, Binding, Vec<u8>)> {
@@ -70,13 +80,14 @@ impl Playlet {
         let task = job.task.clone();
         let seconds = self.timeout.get();
         let gateway = self.gateway.clone();
+        let image = self.registered_image.clone();
         // Dropping the worker future closes the receiver. The owner of the sandbox
         // survives long enough to stop the CLI and request deletion.
         let (mut tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             let result = tokio::select! {
                 _ = tx.closed() => None,
-                result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds)) => Some(result),
+                result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds,image.as_deref())) => Some(result),
             };
             let deletion_acknowledged = gateway.request_deletion(&name).await;
             if !deletion_acknowledged {

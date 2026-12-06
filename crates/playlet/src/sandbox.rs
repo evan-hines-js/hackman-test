@@ -3,7 +3,7 @@ use crate::{
     Outputs, Report,
     policy::{ImageSource, Launch, OutputFormat},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
 use std::{
     io::ErrorKind,
@@ -46,17 +46,17 @@ impl OpenShell {
         cmd
     }
 
-    fn create(&self, name: &str, policy: &Path, launch: &Launch, seconds: u32) -> Command {
+    fn create(&self, name: &str, policy: &Path, launch: &Launch, seconds: u32) -> Result<Command> {
         let conf = &launch.settings;
         let mut cmd = self.command("create");
         cmd.args(["--name", name, "--policy"]).arg(policy).args([
-            "--detach",
-            "--no-keep",
             "--no-auto-providers",
             "--no-tty",
             "--restart-policy=never",
         ]);
         cmd.arg(match &launch.source {
+            ImageSource::RegisteredImage => anyhow::bail!("Image slot has no pinned revision"),
+            ImageSource::StagedImage(path) => format!("--from={}", path.display()),
             ImageSource::Image(image) => format!("--from={image}"),
             ImageSource::Template(name) => format!("--template={name}"),
             ImageSource::RootfsArchive(file) => format!("--from=/usr/local/share/playlet/{file}"),
@@ -100,31 +100,70 @@ impl OpenShell {
                 cmd.arg(format!("--{flag}={k}={v}"));
             }
         }
-        cmd.args(["--", "/bin/sleep", &seconds.to_string()])
-            .stdout(Stdio::null());
-        cmd
+        if matches!(launch.source, ImageSource::StagedImage(_)) {
+            // Attach to the canonical process. OpenShell exec needs a shell in the
+            // workload filesystem even when --no-login-shell is requested.
+            cmd.arg("--")
+                .arg(&launch.entry.program)
+                .stderr(Stdio::inherit());
+        } else {
+            cmd.args([
+                "--detach",
+                "--no-keep",
+                "--",
+                "/bin/sleep",
+                &seconds.to_string(),
+            ]);
+        }
+        cmd.stdout(Stdio::null());
+        Ok(cmd)
     }
 
     pub async fn execute(
         &self,
         name: &str,
-        launch: Launch,
+        mut launch: Launch,
         body: Vec<u8>,
         seconds: u32,
+        image: Option<&str>,
     ) -> Result<Report, Fault> {
-        let create = async {
-            let dir = tempfile::tempdir()?;
-            let policy = dir.path().join("policy.json");
-            std::fs::write(&policy, serde_json::to_vec(&launch.settings.policy)?)?;
-            let status = self
-                .create(name, &policy, &launch, seconds)
-                .status()
-                .await?;
-            ensure!(status.success(), "OpenShell create exited with {status}");
-            Ok::<_, anyhow::Error>(())
+        let dir = tempfile::tempdir().map_err(|e| Fault::Provision(e.into()))?;
+        let policy = dir.path().join("policy.json");
+        let bytes =
+            serde_json::to_vec(&launch.settings.policy).map_err(|e| Fault::Provision(e.into()))?;
+        std::fs::write(&policy, bytes).map_err(|e| Fault::Provision(e.into()))?;
+        if let Some(reference) = image {
+            let archive = dir.path().join("workload.tar.gz");
+            crate::image::stage(reference, &archive)
+                .await
+                .map_err(Fault::Provision)?;
+            launch.source = ImageSource::StagedImage(archive);
         }
-        .await;
-        create.map_err(Fault::Provision)?;
+        let mut create = self
+            .create(name, &policy, &launch, seconds)
+            .map_err(Fault::Provision)?;
+        if image.is_some() {
+            let output = exchange(create, body).await?;
+            let report = output
+                .split(|b| *b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"PLAYLET_RESULT "))
+                .collect::<Vec<_>>();
+            if let [line] = report.as_slice() {
+                return serde_json::from_slice(line).map_err(|e| Fault::Output(e.into()));
+            }
+            return Err(Fault::Output(anyhow::anyhow!(
+                "Expected one result from the image process"
+            )));
+        }
+        let status = create
+            .status()
+            .await
+            .map_err(|e| Fault::Provision(e.into()))?;
+        if !status.success() {
+            return Err(Fault::Provision(anyhow::anyhow!(
+                "OpenShell create exited with {status}"
+            )));
+        }
         let mut cmd = self.command("exec");
         cmd.args([
             "--name",

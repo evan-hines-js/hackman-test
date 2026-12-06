@@ -79,6 +79,9 @@ pub(crate) enum OutputFormat {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImageSource {
+    RegisteredImage,
+    #[serde(skip)]
+    StagedImage(std::path::PathBuf),
     Image(String),
     Template(String),
     RootfsArchive(String),
@@ -328,6 +331,63 @@ impl TryFrom<Specification> for Governance {
 }
 
 impl Governance {
+    /// Resolve the operator's explicit image slot before evaluating all admission rules.
+    pub(crate) fn bind_image(&mut self, profile: &str, image: &str, paths: &[&str]) -> Result<()> {
+        let sandbox = &mut self
+            .0
+            .workers
+            .get_mut(profile)
+            .context("Unknown image profile")?
+            .sandbox;
+        ensure!(
+            matches!(sandbox.source, Some(ImageSource::RegisteredImage)),
+            "Profile does not accept registered images"
+        );
+        let (repo, digest) = image
+            .split_once("@sha256:")
+            .context("Expected a pinned OCI image")?;
+        ensure!(
+            repo.split('/')
+                .all(|s| !s.is_empty() && s != "." && s != "..")
+                && repo
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./-_:".contains(&b))
+                && digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid OCI repository or digest"
+        );
+        sandbox.source = Some(ImageSource::Image(image.into()));
+        let read = sandbox
+            .settings
+            .policy
+            .pointer_mut("/filesystem_policy/read_only")
+            .and_then(Value::as_array_mut)
+            .context("Image profile must declare read-only guest paths")?;
+        for path in paths {
+            // Permit an image's application paths while preserving OpenShell's private runtime directories.
+            if !path.starts_with('/') || *path == "/" {
+                continue;
+            }
+            let first = path[1..].split('/').next().unwrap_or_default();
+            ensure!(
+                !first.is_empty()
+                    && !first.starts_with('.')
+                    && !matches!(
+                        first,
+                        "proc" | "dev" | "sys" | "run" | "boot" | "root" | "staging" | "state"
+                    )
+                    && !path.split('/').any(|s| s == "." || s == "..")
+                    && !path.starts_with("/opt/openshell")
+                    && !path.starts_with("/etc/openshell"),
+                "Image executable or working directory uses a reserved guest path"
+            );
+            if !read.iter().any(|v| v.as_str() == Some(path)) {
+                read.push(Value::from(*path));
+            }
+        }
+        sandbox.validate()
+    }
+
     pub(crate) fn has_worker(&self, id: &str) -> bool {
         self.0.workers.contains_key(id)
     }

@@ -1,7 +1,9 @@
 mod audit;
 mod code;
+mod image;
 mod local;
 mod model;
+mod review;
 mod run;
 mod store;
 mod timesheets;
@@ -88,6 +90,12 @@ fn workers(
     let mut programs = SandboxPrograms::new();
     let mut code_runtimes = SandboxPrograms::new();
     for (file_var, profile_var, default_profile, is_code) in [
+        (
+            "HACKMAN_IMAGE_GOVERNANCE",
+            "HACKMAN_IMAGE_PROFILE",
+            "images",
+            true,
+        ),
         ("HACKMAN_GOVERNANCE", "HACKMAN_PROFILE", "agent", false),
         (
             "HACKMAN_CODE_GOVERNANCE",
@@ -219,6 +227,7 @@ fn routes(app: App) -> Router {
         .route("/api/models/{id}", get(draft).put(save))
         .route("/api/models/{id}/publish", post(publish))
         .route("/api/models/{id}/versions/{version}", get(publication))
+        .route("/api/images", post(image::register))
         .route("/api/validate", post(validate))
         .route("/api/runs", get(runs).post(start))
         .route("/api/runs/{id}", get(inspect))
@@ -516,12 +525,12 @@ struct Review {
     task: String,
     #[serde(default)]
     note: String,
+    approved: Option<bool>,
 }
 async fn act(a: App, id: Uuid, p: Review, review: bool) -> Reply {
     let r = a.store.run(id)?;
     let m = a.store.release(&r.model_id, r.version)?;
-    r.act(a.engine.as_ref(), &m, &p.task, &p.note, review)
-        .await?;
+    r.act(a.engine.as_ref(), &m, &p, review).await?;
     Ok(Json(json!({"ok":true})))
 }
 async fn review(State(a): State<App>, Path(id): Path<Uuid>, Json(p): Json<Review>) -> Reply {

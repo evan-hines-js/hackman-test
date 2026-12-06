@@ -24,7 +24,7 @@ pub struct Registration {
     pub source: String,
 }
 impl Registration {
-    fn validate(&self, runtimes: &SandboxPrograms) -> Result<()> {
+    pub(crate) fn validate(&self, runtimes: &SandboxPrograms) -> Result<()> {
         ensure!(
             runtimes.contains_key(&self.runtime),
             "Choose an admitted code runtime."
@@ -56,6 +56,9 @@ pub async fn list(State(a): State<App>, Query(f): Query<Filter>) -> Reply {
     ))
 }
 pub async fn register(State(a): State<App>, Json(p): Json<Registration>) -> Reply {
+    if p.runtime == crate::image::RUNTIME {
+        return Err(anyhow::anyhow!("Register an OCI image through /api/images").into());
+    }
     p.validate(&a.code_runtimes)?;
     Ok(Json(json!(a.store.register_code(&p)?)))
 }
@@ -202,7 +205,7 @@ pub struct CodeWorker {
     pub playlet: Playlet,
 }
 impl CodeWorker {
-    fn pinned_job(&self, job: &Job) -> Result<Job> {
+    fn pinned_job(&self, job: &Job) -> Result<(Playlet, Job)> {
         let (activity, _) = job
             .task
             .opened(&job.instance)
@@ -214,17 +217,31 @@ impl CodeWorker {
         )?;
         let binding = Binding::new(activity.node())?;
         let mut work = job.clone();
-        work.variables = binding.input(
-            &json!({"source":source,"handle":handle,"variables":input_variables(&job.variables)?}),
-        );
-        Ok(work)
+        let variables = input_variables(&job.variables)?;
+        let (worker, payload) = if job.job.as_str() == crate::image::RUNTIME {
+            let task: crate::image::Workload = serde_json::from_str(&source)?;
+            let worker = self
+                .playlet
+                .with_image(&task.image, &[&task.command[0], &task.workdir])?;
+            (
+                worker,
+                json!({"task":task,"handle":handle,"variables":variables}),
+            )
+        } else {
+            (
+                self.playlet.clone(),
+                json!({"source":source,"handle":handle,"variables":variables}),
+            )
+        };
+        work.variables = binding.input(&payload);
+        Ok((worker, work))
     }
 }
 impl Worker for CodeWorker {
     fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
         Box::pin(async move {
             match self.pinned_job(job) {
-                Ok(work) => self.playlet.work(&work).await,
+                Ok((worker, work)) => worker.work(&work).await,
                 Err(e) => {
                     eprintln!("Code binding refused for {}: {e:#}", job.task.as_str());
                     JobOutcome::Refused

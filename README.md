@@ -52,6 +52,24 @@ In a BPMN model select a service task, choose **Worker to run → python-script*
 
 Configure a code worker with `HACKMAN_CODE_GOVERNANCE` and optionally `HACKMAN_CODE_PROFILE` (default `code`). The [lab code profile](deploy/lab/code-governance.yaml) defines the interpreter, guest entry point, filesystem and network policy. A new script on an admitted runtime requires no host or worker restart.
 
+### Run a container image
+
+Drag a **Sandbox task** into a BPMN model, select **oci-image** under **Worker to run**, and choose **Register image**. Enter a name and image reference. Leave **Command override** blank to use the image’s ENTRYPOINT and CMD, or enter a complete argv array such as `["/bin/cat"]`. **Publish and select** binds the new immutable version to that task. Publish the diagram to use it in new runs.
+
+API clients can post `{"name":"timesheets/input","image":"busybox:1.37.0","command":["/bin/cat"]}` to `POST /api/images`. The returned version uses the same test, publish and model-binding endpoints as registered code. Registration resolves the Linux/amd64 manifest, reads its environment and working directory, and stores its digest. Each run reads that digest. The worker streams the flattened OCI filesystem into an archive with a static launcher at `/playlet-task`. OpenShell boots one VM with the platform kernel. The launcher runs as the sandbox user, passes variables on stdin, and reports stdout, stderr, and exit code. Job inputs cannot replace the pinned image.
+
+```mermaid
+flowchart LR
+    Model["BPMN task with a published image handle"] --> Niro["Niro"]
+    Niro --> Playlet["Playlet worker"]
+    Registry["OCI registry"] -->|Filesystem at pinned digest| Playlet
+    Playlet -->|Root filesystem and JSON input| VM["One OpenShell microVM · platform kernel"]
+    VM -->|Exit code, stdout and stderr| Niro
+    Niro --> Output["Execution output and log"]
+```
+
+The lab accepts unprivileged Linux/amd64 batch programs, including shell-free images. The runtime applies its own sandbox user, filesystem, network and time limits. A custom kernel, privileged devices, host mounts and Docker daemon access are outside this task contract. Configure registry hosts with `HACKMAN_IMAGE_REGISTRIES`, the worker profile with `HACKMAN_IMAGE_GOVERNANCE`, and the maximum expanded filesystem size with `PLAYLET_IMAGE_MAX_BYTES` (default 2 GiB). Registry access is required to stage a run. Credentials for private registries belong to the host registry client.
+
 ### Declare process requirements
 
 Open a BPMN model and choose **Model properties → Process inputs (YAML)**. Define a JSON Schema (Draft 2020-12) describing the object a caller submits. For example
@@ -84,7 +102,7 @@ The example [governance file](crates/hackman/agent/governance.json) registers th
 | Validate with Niro | `POST /api/validate` with `name`, `kind`, `xml` |
 | Launch | `POST /api/runs` with `model_id`, published `version` and a `variables` object |
 | Monitor | `GET /api/runs` or `GET /api/runs/{id}` |
-| Complete a review or deliver a parked message | `POST /api/runs/{id}/review` or `/signal` with the open `task` and optional `note` |
+| Complete a review or deliver a parked message | `POST /api/runs/{id}/review` or `/signal` with the open `task` and optional `note`. A review configured for a decision also requires `approved` (boolean) |
 
 For example, this starts a review on the seeded diagram and returns its execution ID.
 
@@ -130,8 +148,8 @@ The cluster checks the current and previous payroll months daily at 9 a.m. Detro
 | December 27 | Four days before month end. Morgan receives a follow-up for weeks already past their Monday deadline. |
 | December 28 | Monday at 09:00. Avery already filed for December 25. Morgan and Sam receive email reminders. Sam files at 09:30. |
 | December 29 | The HR Slack summary names Morgan as the remaining member with overdue time. |
-| January 1 | December has closed. Reconciliation holds the accountant alert and lists the missing timesheets. |
-| January 2 | Morgan has filed. All expected member-weeks reconcile. One email asks the accountant to review December for payment. |
+| January 1 | December has closed. HR reviews the missing timesheets and records follow-up. Payroll stays on hold. |
+| January 2 | Morgan has filed. All expected member-weeks reconcile. The payroll reviewer chooses Approve or Hold. Approval records an email asking the accountant to review December for payment. Holding ends the check without that alert. |
 
 The fixture projects submissions as of the reporting cutoff. Niro dispatches the actual workers. A transaction records each notification in the persistent demo outbox. Repeating a reconciliation returns the original receipt. The worker never initiates a payment.
 

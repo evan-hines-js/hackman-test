@@ -7,6 +7,7 @@ $(ASSETS): $(UI)/package.json $(UI)/package-lock.json
 	npm ci --prefix $(UI)
 
 check: $(ASSETS)
+	go test crates/playlet/tools/image-rootfs.go crates/playlet/tools/image-rootfs_test.go
 	cargo fmt --all -- --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace

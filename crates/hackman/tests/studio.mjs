@@ -80,7 +80,21 @@ function startStudio(environment) {
     ]),
   };
 }
+const registry = path.join(dir, "crane");
+await writeFile(registry, `#!/bin/sh
+case "$1" in
+  export) echo "$5" > "$(dirname "$0")/exported-image"; tar -cf - -T /dev/null ;;
+  digest) echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  config) echo '{"os":"linux","architecture":"amd64","config":{"Entrypoint":["/bin/busybox"],"Cmd":["cat"],"Env":["LANG=C"],"WorkingDir":"/tmp"}}' ;;
+  *) exit 1 ;;
+esac
+`, {mode:0o700});
+const packer = path.join(dir,"packer");
+await writeFile(packer,"#!/bin/sh\ncat\n",{mode:0o700});
 const configured = startStudio({
+  PLAYLET_ROOTFS_TOOL: packer,
+  HACKMAN_CRANE: registry,
+  HACKMAN_IMAGE_GOVERNANCE: path.join(crate, "../../deploy/lab/image-governance.yaml"),
   HACKMAN_DATA: dir,
   HACKMAN_CODE_GOVERNANCE: path.join(crate, "../../deploy/lab/code-governance.yaml"),
   HACKMAN_GOVERNANCE: path.join(dir, "policy"),

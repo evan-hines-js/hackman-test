@@ -4,6 +4,8 @@ mod task;
 pub use binding::Binding;
 pub use task::{Outputs, Report};
 #[cfg(feature = "worker")]
+mod image;
+#[cfg(feature = "worker")]
 pub mod policy;
 #[cfg(feature = "worker")]
 mod sandbox;

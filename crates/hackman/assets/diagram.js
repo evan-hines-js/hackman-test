@@ -124,7 +124,7 @@ function renderSandboxTasks(editor, jobTypes) {
     return body;
   });
 }
-export async function diagram({ model, library, readonly, changed, error, inspect }) {
+export async function diagram({ model, library, readonly, changed, error, inspect, chooseImage }) {
   const kind = model.kind,
     process = kind === "bpmn";
   const Modeler = readonly
@@ -233,7 +233,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         "niro:jobType",
         worker === "native"
           ? library.native[0]
-          : library.sandbox[0] || library.agent_type,
+          : (library.sandbox.includes("oci-image") ? "oci-image" : library.sandbox[0] || library.agent_type),
       );
     return factory.createShape({
       type: bo.$type,
@@ -486,11 +486,13 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       };
       if (current) panel.append(el("p",
         library.native.includes(current) ? "Runs the registered native handler." :
+        current === "oci-image" ? "Runs the selected image in an OpenShell VM." :
         library.sandbox.includes(current) ? "Sandbox executable · " + library.sandbox_programs[current] :
         "This job type has no registered worker in this workspace."));
       const isCode = Object.hasOwn(library.code.runtimes, current);
       if (isCode) {
-        const versions = field(panel,"Code version",el("select"));
+        const imageTask = current === "oci-image";
+        const versions = field(panel,imageTask ? "Image version" : "Code version",el("select"));
         versions.append(new Option("Choose a published version",""));
         const pinned = codeRef(bo);
         for (const version of library.code.versions.filter(v => v.published && v.runtime === current))
@@ -498,11 +500,16 @@ export async function diagram({ model, library, readonly, changed, error, inspec
         if (pinned && !Array.from(versions.options).some(o => o.value === pinned))
           versions.add(new Option(pinned + " · unavailable",pinned));
         versions.value = pinned;
-        versions.onchange = () => {
+        const bindVersion = handle => {
           const documentation = withoutCodeRef(bo);
-          if (versions.value) documentation.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:versions.value}));
+          if (handle) documentation.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:handle}));
           modeling.updateProperties(s,{documentation});
         };
+        versions.onchange = () => bindVersion(versions.value);
+        if (imageTask) btn(panel, "Register image", () => chooseImage(version => {
+          if (!library.code.versions.some(v => v.id === version.id)) library.code.versions.push(version);
+          bindVersion(version.handle);
+        }));
       }
       const isActions = bo.get("niro:jobType") === library.gha_type;
       const instructions = bo.documentation?.[0]?.text || "";
@@ -536,7 +543,23 @@ export async function diagram({ model, library, readonly, changed, error, inspec
           });
       }
     }
+    if (process && bo.$type === "bpmn:UserTask") {
+      const format = "application/vnd.hackman.review+json";
+      const docs = bo.documentation || [];
+      const guide = JSON.parse(docs.find(d => d.textFormat === format)?.text || "{}");
+      const role = field(panel, "Reviewer role", el("input", null, {value:guide.reviewer || ""}));
+      const prompt = field(panel, "Review instructions", el("textarea", null, {value:guide.instructions || ""}));
+      const approval = field(panel, "Require an Approve or Hold decision", el("input", null, {type:"checkbox"}));
+      approval.checked = !!guide.approval;
+      panel.append(el("p", "Execution waits for a person to complete this task. With approval enabled, a gateway can route on review_approved."));
+      const update = () => {
+        const text=JSON.stringify({reviewer:role.value,instructions:prompt.value,approval:approval.checked});
+        modeling.updateProperties(s,{documentation:[...docs.filter(d=>d.textFormat!==format),get("moddle").create("bpmn:Documentation",{textFormat:format,text})]});
+      };
+      role.onchange=prompt.onchange=approval.onchange=update;
+    }
     if (process && bo.$type === "bpmn:ReceiveTask" && bo.messageRef) {
+      panel.append(el("p", "Execution pauses here until a matching message arrives. Deliver it from the execution view or the signal API."));
       const message = field(
         panel,
         "Message name",

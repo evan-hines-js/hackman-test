@@ -70,6 +70,7 @@ impl Model {
         ensure!(!self.name.trim().is_empty(), "Give the model a name.");
         match self.kind {
             Kind::Bpmn => {
+                crate::review::guides(&self.xml)?;
                 let def = niro::compile(Xml::new(&self.xml)).map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(Compiled::Process(def, Inputs::read(&self.xml)?))
             }

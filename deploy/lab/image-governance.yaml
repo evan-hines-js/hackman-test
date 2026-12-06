@@ -1,0 +1,27 @@
+workers:
+  images:
+    labels: {workload: oci}
+    sandbox:
+      source: registered_image
+      approval_mode: manual
+      provision_timeout_seconds: 150
+      policy:
+        version: 1
+        filesystem_policy:
+          include_workdir: true
+          read_only: [/bin, /usr, /lib, /lib64, /etc, /app, /srv, /opt, /var/lib, /proc/self, /dev/urandom, /playlet-task]
+          read_write: [/sandbox, /tmp, /dev/null]
+        landlock: {compatibility: hard_requirement}
+        network_policies: {}
+      tasks:
+        oci-image:
+          program: /playlet-task
+          output: report
+policies:
+  isolated-image:
+    selector: {workload: oci}
+    requires:
+      /policy/network_policies: {}
+      /providers: []
+      /approval_mode: manual
+exceptions: []

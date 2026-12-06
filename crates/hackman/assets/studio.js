@@ -63,6 +63,27 @@ function select(values) {
   );
   return node;
 }
+function chooseImage(useVersion) {
+  modal("Register a Docker image", p => {
+    p.append(el("p","The tag is pinned to a Linux/amd64 image digest. Leave the command blank to use the image’s entrypoint and default arguments. The program reads run variables as JSON on stdin. Find stdout, stderr and its exit code in Output."));
+    return {
+    name: field(p, "Workload name", el("input", null, { required: true, placeholder: "payroll/check" })),
+    image: field(p, "Container image", el("input", null, { required: true, placeholder: "alpine:3.22" })),
+    command: field(p, "Command override (JSON array, optional)", el("input", null, {placeholder: '["/bin/cat"]'})),
+    };
+  }, async f => {
+    const override = f.command.value.trim();
+    const request = { name: f.name.value.trim(), image: f.image.value.trim() };
+    if (override) {
+      try { request.command = JSON.parse(override); } catch { throw Error("Enter the command as a JSON array of strings."); }
+      if (!Array.isArray(request.command) || !request.command.length || request.command.some(v => typeof v !== "string"))
+        throw Error("Enter the command as a nonempty JSON array of strings.");
+    }
+    const revision = await json("/api/images", "POST", request);
+    const published = await json("/api/code/" + revision.id + "/publish", "POST");
+    useVersion(published);
+  }, "Publish and select");
+}
 function create() {
   modal(
     "Create model",
@@ -327,6 +348,7 @@ async function editPage(id, library) {
   const board = await diagram({
     model,
     library,
+    chooseImage,
     changed: () => {
       dirty = true;
       heading();
@@ -400,22 +422,26 @@ async function execution(id, library) {
     run.model_id === "_code-test" ? el("a", "View code version", {href:"/api/code/" + run.version}) : el("a", "Open model", { href: "/models/" + run.model_id }),
   );
   async function act(action, task) {
+    const human = action === "review", guide = task.guide || {};
     modal(
-      action === "review" ? "Complete review" : "Deliver message",
-      (p) =>
-        field(
-          p,
-          action === "review" ? "Review note" : "Message payload",
-          el("textarea"),
-        ),
-      async (note) => {
+      guide.reviewer ? guide.reviewer + " · " + board.name(task.node) : human ? "Complete review" : "Deliver message",
+      p => {
+        p.append(el("p", guide.instructions || (human ? "Completing this review resumes this branch of the workflow." : "Enter the message to resume this waiting branch.")));
+        let decision;
+        if (guide.approval) {
+          decision = field(p, "Decision", select([["", "Choose a decision"], ["approve", "Approve"], ["hold", "Hold"]]));
+          decision.required = true;
+        }
+        return {decision, note: field(p, human ? "Review note" : "Message payload", el("textarea"))};
+      },
+      async ({note, decision}) => {
         await json("/api/runs/" + id + "/" + action, "POST", {
-          task,
-          note: note.value,
+          task: task.task, note: note.value,
+          ...(decision ? {approved: decision.value === "approve"} : {}),
         });
         await refresh();
       },
-      action === "review" ? "Complete" : "Deliver",
+      guide.approval ? "Record decision" : human ? "Complete" : "Deliver",
     );
   }
   const tasks = publishedTasks(model);
@@ -448,14 +474,15 @@ async function execution(id, library) {
       ["review", r.reviews],
       ["signal", r.signals],
     ]) {
-      group.forEach((t) =>
+      group.forEach((t) => {
+        if (t.guide?.reviewer) p.append(el("p", "Waiting for " + t.guide.reviewer + " · " + t.guide.instructions));
         btn(
           p,
           (action === "review" ? "Review · " : "Resume · ") +
             board.name(t.node),
-          () => act(action, t.task),
-        ),
-      );
+          () => act(action, t),
+        );
+      });
     }
     return !["Completed", "Failed", "Ended", "Incident"].includes(r.status);
   }

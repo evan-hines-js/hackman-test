@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import {imageWaits} from "./image-waits.mjs";
 
 export async function codeRegistryFlows({ page, base, api, until, dir }) {
   const register = source => api("code", "POST", {name:"payroll/check", runtime:"python-script", source});
@@ -45,5 +46,40 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   assert.ok(result.ok(), await result.text());
   const next = await api("runs","POST",{model_id:m.id,variables});
   assert.deepEqual(await sandboxInput(next.id), {handle:b.handle,source:b.source,variables});
+  const image = await api("images","POST",{name:"image/default",image:"busybox:latest"});
+  assert.deepEqual(JSON.parse(image.source).command,["/bin/busybox","cat"]);
+  const previewImage = await api("code/"+image.id+"/tests","POST",{variables:{hours:7}});
+  const invocation = await sandboxInput(previewImage.id);
+  assert.deepEqual(invocation.variables,{hours:7});
+  assert.equal(invocation.task.image,"docker.io/library/busybox@sha256:"+"a".repeat(64));
+  assert.equal((await readFile(path.join(dir,"exported-image"),"utf8")).trim(),invocation.task.image);
+  assert.match(await readFile(path.join(dir,"create-argv"),"utf8"), /--from=.+workload\.tar\.gz/);
+  const blocked = await fetch(base+"/api/images",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"invalid",image:"https://example.com/file"})});
+  assert.equal(blocked.status,422);
+  const forged = await fetch(base+"/api/code",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"unsafe",runtime:"oci-image",source:"{}"})});
+  assert.equal(forged.status,422);
+  await page.goto(base + "/models/" + m.id);
+  await page.locator('[data-element-id="execute"].djs-shape').click();
+  await page.getByLabel("Worker to run").selectOption("oci-image");
+  await page.getByRole("button",{name:"Register image"}).click();
+  await page.getByLabel("Workload name").fill("image/ui");
+  await page.getByLabel("Container image").fill("busybox:latest");
+  await page.getByLabel("Command override").fill('["/bin/cat"]');
+  await page.getByRole("button",{name:"Publish and select"}).click();
+  await page.waitForFunction(() => !document.querySelector("dialog").open);
+  assert.equal(await page.getByLabel("Image version").inputValue(),"image/ui@1");
+  const imageModel = page.waitForResponse(r=>r.url().endsWith("/publish"));
+  await page.getByRole("button",{name:"Publish",exact:true}).click();
+  assert.ok((await imageModel).ok());
+  const imageRun = await api("runs","POST",{model_id:m.id,variables:{hours:40}});
+  const actual = await sandboxInput(imageRun.id);
+  assert.deepEqual(actual.task.command,["/bin/cat"]);
+  assert.equal(actual.handle,"image/ui@1");
+  const waits=await imageWaits({page,base,api,until,handle:"image/ui@1",name:"Review and resume an image"});
+  const parkedInput=await sandboxInput(waits.runs[1]);
+  assert.equal(parkedInput.variables.review_note,"Approved");
+  assert.equal(parkedInput.variables.signal_payload,"Filed");
+  console.log("Browser · approve and deliver in either order, reject stale completions, dispatch one image with both inputs");
+  console.log("API and browser · resolve the platform digest, run image defaults, register an override and execute the pinned image from BPMN");
   console.log("API and browser · register, test a candidate, publish, select and republish immutable code versions");
 }

@@ -8,7 +8,7 @@ properties:
   as_of:
     type: string
     title: Reporting date
-    description: The check runs at 09:00 Detroit time. On Monday, email members missing last week’s time. Four days before month end, follow up on overdue time. Two days before, notify HR. After close, reconcile every expected timesheet.
+    description: The check runs at 09:00 Detroit time. On Monday, email members missing last week’s time. Four days before month end, follow up on overdue time. Two days before, notify HR. After close, HR reviews missing time. When all time is filed, the payroll reviewer decides whether to release the accountant alert.
     format: date
     pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
     default: '2026-12-28'
@@ -29,6 +29,11 @@ properties:
     <bpmn:exclusiveGateway id="deadline" name="Month closed?" default="keep_open"/>
     <bpmn:serviceTask id="reconcile" name="Reconcile all timesheets" niro:jobType="timesheets-reconcile"/>
     <bpmn:exclusiveGateway id="clean" name="All time filed?" default="hold"/>
+    <bpmn:userTask id="exception_review" name="Review missing time"><bpmn:documentation textFormat="application/vnd.hackman.review+json">{"reviewer":"HR","instructions":"Open the reconciliation output to see whose time is missing. Record who will follow up. This closes the check with payroll on hold."}</bpmn:documentation></bpmn:userTask>
+    <bpmn:userTask id="release_review" name="Review payroll release"><bpmn:documentation textFormat="application/vnd.hackman.review+json">{"reviewer":"Payroll reviewer","instructions":"Check the reconciliation totals. Approve to alert the accountant, or hold payroll and record the reason.","approval":true}</bpmn:documentation></bpmn:userTask>
+    <bpmn:exclusiveGateway id="release_decision" name="Release approved?" default="declined"/>
+    <bpmn:endEvent id="held" name="Payroll held"/>
+    <bpmn:endEvent id="released" name="Accountant notified"/>
     <bpmn:serviceTask id="payroll" name="Alert accountant to pay" niro:jobType="timesheets-payroll-alert"/>
     <bpmn:endEvent id="done" name="Check complete"/>
     <bpmn:sequenceFlow id="read" sourceRef="start" targetRef="timesheets"/>
@@ -43,9 +48,13 @@ properties:
     <bpmn:sequenceFlow id="keep_open" sourceRef="deadline" targetRef="done"/>
     <bpmn:sequenceFlow id="closed" sourceRef="deadline" targetRef="reconcile"><bpmn:conditionExpression>after_deadline = true</bpmn:conditionExpression></bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="check_clean" sourceRef="reconcile" targetRef="clean"/>
-    <bpmn:sequenceFlow id="hold" sourceRef="clean" targetRef="done"/>
-    <bpmn:sequenceFlow id="ready" sourceRef="clean" targetRef="payroll"><bpmn:conditionExpression>reconciled_clean = true</bpmn:conditionExpression></bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="alerted" sourceRef="payroll" targetRef="done"/>
+    <bpmn:sequenceFlow id="hold" sourceRef="clean" targetRef="exception_review"/>
+    <bpmn:sequenceFlow id="ready" sourceRef="clean" targetRef="release_review"><bpmn:conditionExpression>reconciled_clean = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="documented" sourceRef="exception_review" targetRef="held"/>
+    <bpmn:sequenceFlow id="decided" sourceRef="release_review" targetRef="release_decision"/>
+    <bpmn:sequenceFlow id="declined" sourceRef="release_decision" targetRef="held"/>
+    <bpmn:sequenceFlow id="approved" sourceRef="release_decision" targetRef="payroll"><bpmn:conditionExpression>review_approved = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="alerted" sourceRef="payroll" targetRef="released"/>
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram"><bpmndi:BPMNPlane id="Plane" bpmnElement="months_end">
     <bpmndi:BPMNShape id="shape_start" bpmnElement="start"><dc:Bounds x="30" y="132" width="36" height="36"/></bpmndi:BPMNShape>
@@ -58,8 +67,13 @@ properties:
     <bpmndi:BPMNShape id="shape_deadline" bpmnElement="deadline"><dc:Bounds x="680" y="321" width="50" height="50"/></bpmndi:BPMNShape>
     <bpmndi:BPMNShape id="shape_reconcile" bpmnElement="reconcile"><dc:Bounds x="466" y="312" width="153" height="68"/></bpmndi:BPMNShape>
     <bpmndi:BPMNShape id="shape_clean" bpmnElement="clean"><dc:Bounds x="337" y="321" width="50" height="50"/></bpmndi:BPMNShape>
-    <bpmndi:BPMNShape id="shape_payroll" bpmnElement="payroll"><dc:Bounds x="132" y="312" width="151" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_release_review" bpmnElement="release_review"><dc:Bounds x="132" y="312" width="151" height="68"/></bpmndi:BPMNShape>
     <bpmndi:BPMNShape id="shape_done" bpmnElement="done"><dc:Bounds x="46" y="328" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_exception_review" bpmnElement="exception_review"><dc:Bounds x="420" y="492" width="150" height="65"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_release_decision" bpmnElement="release_decision"><dc:Bounds x="181" y="497" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_held" bpmnElement="held"><dc:Bounds x="651" y="506" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_payroll" bpmnElement="payroll"><dc:Bounds x="319" y="629" width="145" height="68"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_released" bpmnElement="released"><dc:Bounds x="545" y="645" width="36" height="36"/></bpmndi:BPMNShape>
     <bpmndi:BPMNEdge id="edge_read" bpmnElement="read"><di:waypoint x="66" y="150"/><di:waypoint x="104" y="150"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_check_members" bpmnElement="check_members"><di:waypoint x="249" y="150"/><di:waypoint x="299" y="150"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_send_members" bpmnElement="send_members"><di:waypoint x="324" y="125"/><di:waypoint x="324" y="49"/><di:waypoint x="369" y="49"/></bpmndi:BPMNEdge>
@@ -69,11 +83,15 @@ properties:
     <bpmndi:BPMNEdge id="edge_send_hr" bpmnElement="send_hr"><di:waypoint x="730" y="150"/><di:waypoint x="853" y="150"/><di:waypoint x="853" y="200"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_skip_hr" bpmnElement="skip_hr"><di:waypoint x="705" y="175"/><di:waypoint x="705" y="321"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_after_hr" bpmnElement="after_hr"><di:waypoint x="853" y="266"/><di:waypoint x="853" y="346"/><di:waypoint x="730" y="346"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_keep_open" bpmnElement="keep_open"><di:waypoint x="705" y="371"/><di:waypoint x="705" y="470"/><di:waypoint x="64" y="470"/><di:waypoint x="64" y="364"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_keep_open" bpmnElement="keep_open"><di:waypoint x="705" y="371"/><di:waypoint x="705" y="416"/><di:waypoint x="64" y="416"/><di:waypoint x="64" y="364"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_closed" bpmnElement="closed"><di:waypoint x="680" y="346"/><di:waypoint x="619" y="346"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_check_clean" bpmnElement="check_clean"><di:waypoint x="466" y="346"/><di:waypoint x="387" y="346"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_hold" bpmnElement="hold"><di:waypoint x="362" y="321"/><di:waypoint x="362" y="265"/><di:waypoint x="64" y="265"/><di:waypoint x="64" y="328"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_hold" bpmnElement="hold"><di:waypoint x="362" y="371"/><di:waypoint x="362" y="524"/><di:waypoint x="420" y="524"/></bpmndi:BPMNEdge>
     <bpmndi:BPMNEdge id="edge_ready" bpmnElement="ready"><di:waypoint x="337" y="346"/><di:waypoint x="283" y="346"/></bpmndi:BPMNEdge>
-    <bpmndi:BPMNEdge id="edge_alerted" bpmnElement="alerted"><di:waypoint x="132" y="346"/><di:waypoint x="82" y="346"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_alerted" bpmnElement="alerted"><di:waypoint x="464" y="663"/><di:waypoint x="545" y="663"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_documented" bpmnElement="documented"><di:waypoint x="570" y="524"/><di:waypoint x="651" y="524"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_decided" bpmnElement="decided"><di:waypoint x="207" y="380"/><di:waypoint x="207" y="497"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_declined" bpmnElement="declined"><di:waypoint x="231" y="522"/><di:waypoint x="285" y="522"/><di:waypoint x="285" y="595"/><di:waypoint x="669" y="595"/><di:waypoint x="669" y="542"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_approved" bpmnElement="approved"><di:waypoint x="206" y="547"/><di:waypoint x="206" y="663"/><di:waypoint x="319" y="663"/></bpmndi:BPMNEdge>
   </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
 </bpmn:definitions>

@@ -169,6 +169,16 @@ impl Run {
                     .context("Niro has no such case.")?,
             ),
         };
+        if model.kind == Kind::Bpmn
+            && let Some(reviews) = data["reviews"].as_array_mut()
+            && !reviews.is_empty()
+        {
+            let guides = crate::review::guides(&model.xml)?;
+            for task in reviews {
+                task["guide"] =
+                    serde_json::to_value(task["node"].as_str().and_then(|n| guides.get(n)))?;
+            }
+        }
         let metadata = serde_json::to_value(self)?;
         data.as_object_mut()
             .unwrap()
@@ -179,10 +189,11 @@ impl Run {
         &self,
         engine: &dyn Engine,
         model: &Model,
-        reference: &str,
-        note: &str,
+        request: &crate::Review,
         review: bool,
     ) -> Result<()> {
+        let reference = request.task.as_str();
+        let note = request.note.as_str();
         let view = self.view(engine, model).await?;
         let group = if review { "reviews" } else { "signals" };
         let target = view[group]
@@ -191,14 +202,20 @@ impl Run {
             .context("This task is no longer waiting on this execution.")?;
         let key = Uuid::new_v4().to_string();
         if review {
+            let mut variables = Variables::new().with(var("review_note"), Value::Text(note.into()));
+            if target["guide"]["approval"] == true {
+                let approved = request
+                    .approved
+                    .context("Choose Approve or Hold before completing this review.")?;
+                variables = variables.with(var("review_approved"), Value::Truth(approved));
+            }
             engine
                 .act(
                     &TaskId::new(reference)?,
                     &key,
                     &TaskAct::Complete {
                         by: None,
-                        variables: Variables::new()
-                            .with(var("review_note"), Value::Text(note.into())),
+                        variables,
                     },
                 )
                 .await?;

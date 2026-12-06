@@ -7,8 +7,10 @@ case "$2" in
     create) test "$3" = --name
             test "${#4}" -le 19
             test "$5" = --policy
+            printf '%s\n' "$@" > create-argv
             cp "$6" policy.json
-            printf '%s\n' "$4" > name ;;
+            printf '%s\n' "$4" > name
+            case " $* " in *" -- /playlet-task "*) cat > input; printf '%s\n' 'PLAYLET_RESULT {"status":"success","outputs":{"answer":"Test reply"}}';; esac ;;
     exec) test "$3" = --name && test "$4" = "$(cat name)"
           printf '%s\n' "$@" > argv
           cat > input ;;

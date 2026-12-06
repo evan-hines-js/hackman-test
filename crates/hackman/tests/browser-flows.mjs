@@ -392,7 +392,7 @@ export async function browserFlows({ page, base, api }) {
     xml: payrollModel.xml.replace(/<bpmndi:BPMNDiagram[\s\S]*?<\/bpmndi:BPMNDiagram>/, ""),
   });
   await open(imported.id);
-  await page.waitForFunction(() => document.querySelectorAll(".djs-connection").length === 15);
+  await page.waitForFunction(() => document.querySelectorAll(".djs-connection").length === 19);
   console.log("Browser · Month's End weekly and month-close reminders, escalation, duplicate suppression and logs");
   for (const [date, key, names] of [
     ["2026-12-25", null, []],
@@ -404,17 +404,33 @@ export async function browserFlows({ page, base, api }) {
     ["2027-01-01", null, []],
     ["2027-01-02", "accountant_messages", ["Accountant"]],
     ["2027-01-03", "accountant_messages", ["Accountant"]],
+    ["2027-01-04", null, []],
   ]) {
     await open("months-end");
-    assert.equal(await page.locator(".djs-connection").count(), 15);
+    assert.equal(await page.locator(".djs-connection").count(), 19);
     await button("Run").click();
     await field("Reporting date").fill(date);
     await button("Start execution").click();
+    if (date.startsWith("2027-")) {
+      await state("Awaiting review");
+      const open=(await api("runs/"+page.url().split("/").pop())).run;
+      assert.equal(open.reviews.length,1);
+      assert.ok(!open.events.some(e=>e.node==="payroll"));
+      const manual=page.getByRole("button",{name:/Review ·/});
+      await manual.click();
+      if(date!=="2027-01-01") {
+        assert.ok(await field("Decision").evaluate(n=>!n.checkValidity()));
+        await field("Decision").selectOption(date==="2027-01-04"?"hold":"approve");
+      }
+      await field("Review note").fill("Checked reconciliation");
+      await button(date==="2027-01-01"?"Complete":"Record decision").click();
+    }
     await state("Completed");
     const id = page.url().split("/").pop();
     const run = (await api("runs/" + id)).run;
-    assert.equal(await page.locator(".djs-connection").count(), 15);
+    assert.equal(await page.locator(".djs-connection").count(), 19);
     if (date==="2027-01-01") assert.equal(run.variables.reconciled_clean,false);
+    if (date==="2027-01-04") assert.ok(!run.events.some(e=>e.node==="payroll"));
     if (date==="2027-01-03") assert.equal(run.variables.accountant_messages[0].delivery,"Already recorded");
     if (date === "2026-12-28") {
       const cards = page.locator(".output-heading");
