@@ -221,7 +221,6 @@ pub fn build(
 ) -> Result<Value> {
     let id = &assignment.id;
     let repo = assignment.repo.as_str();
-    let git_ref = event["ref"].as_str().unwrap_or("refs/heads/main");
     // A repository checkout credential cannot express a called workflow's reduced permissions.
     let token = if spec.call_scope.is_some() {
         ""
@@ -240,7 +239,13 @@ pub fn build(
         }
     };
     let local_job = spec.key.rsplit('.').next().unwrap_or(&spec.key);
-    let github = json!({"event":event.get("github_event").unwrap_or(event),"event_name":event["name"].as_str().unwrap_or("push"),"repository":repo,"repository_owner":repo.split('/').next(),"ref":git_ref,"ref_name":git_ref.strip_prefix("refs/heads/").or_else(||git_ref.strip_prefix("refs/tags/")).unwrap_or(git_ref),"ref_type":if git_ref.starts_with("refs/tags/"){"tag"}else{"branch"},"sha":event["sha"],"workflow":assignment.workflow,"run_id":id.run,"run_number":"1","run_attempt":"1","job":local_job,"actor":event["actor"],"server_url":event["server_url"].as_str().unwrap_or("https://github.com"),"token":token});
+    let mut github = brokkr_engine::workflow::github_event_context(event, repo);
+    github["workflow"] = json!(assignment.workflow);
+    github["run_id"] = json!(id.run);
+    github["run_number"] = json!("1");
+    github["run_attempt"] = json!("1");
+    github["job"] = json!(local_job);
+    github["token"] = json!(token);
     let variables = scoped_variables(spec, workspace, token);
     let mut context_data = json!({"github":context(&github),"strategy":context(&json!({"fail-fast":true,"job-index":id.index,"job-total":assignment.job_count})),"matrix":if spec.matrix.is_empty(){Value::Null}else{context(&json!(spec.matrix))},"needs":context(&json!(needs)),"vars":context(&json!(workspace.vars))});
     if let Some(g) = &spec.strategy {

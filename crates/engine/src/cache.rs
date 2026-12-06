@@ -59,18 +59,46 @@ impl Cache {
                 .get_key_value(key)
                 .filter(|(_, entry)| entry.blob().is_some_and(|b| b.visible(now)))
         };
-        exact(key).or_else(|| {
-            prefixes.iter().find_map(|prefix| {
-                exact(prefix).or_else(|| {
-                    self.entries
-                        .iter()
-                        .filter(|(key, entry)| {
-                            key.starts_with(prefix) && entry.blob().is_some_and(|b| b.visible(now))
-                        })
-                        .max_by_key(|(_, entry)| entry.blob().map(|b| b.created_ms))
+        if let Some(hit) = exact(key) {
+            return Some(hit);
+        }
+        for prefix in prefixes {
+            if let Some(hit) = exact(prefix) {
+                return Some(hit);
+            }
+            let hit = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    key.starts_with(prefix) && entry.blob().is_some_and(|b| b.visible(now))
                 })
-            })
-        })
+                .max_by_key(|(_, entry)| entry.blob().map(|b| b.created_ms));
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
+    }
+
+    fn existing_reservation(
+        &self,
+        key: &str,
+        owner: &JobId,
+        now: i64,
+        owner_active: bool,
+    ) -> Result<Option<i64>> {
+        let Some(existing) = self.entries.get(key) else {
+            return Ok(None);
+        };
+        let blob = existing.blob().context("missing cache metadata")?;
+        if blob.visible(now) || (blob.digest.is_none() && owner_active) {
+            ensure!(
+                blob.digest.is_none() && existing.owner == *owner,
+                "cache key already reserved"
+            );
+            return Ok(Some(blob.id));
+        }
+        Ok(None)
     }
 
     pub fn write(
@@ -89,15 +117,8 @@ impl Cache {
         let entry = self.entries.get(key);
         let identity = serde_json::to_string(&(owner, key))?;
         if matches!(op, Write::Create { .. }) {
-            if let Some(existing) = entry {
-                let blob = existing.blob().context("missing cache metadata")?;
-                if blob.visible(now) || (blob.digest.is_none() && owner_active) {
-                    ensure!(
-                        blob.digest.is_none() && existing.owner == *owner,
-                        "cache key already reserved"
-                    );
-                    return Ok((blob.id, None));
-                }
+            if let Some(id) = self.existing_reservation(key, owner, now, owner_active)? {
+                return Ok((id, None));
             }
             // Include the timestamp so an expired signed URL cannot authorize a new upload.
             return Catalog::default().write(

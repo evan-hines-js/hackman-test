@@ -129,29 +129,26 @@ impl DependencyView {
     pub fn materialize(&self, needs: &BTreeMap<String, Dependency>) -> Dependency {
         let mut result = None;
         let mut outputs = BTreeMap::new();
-        for key in &self.members {
-            if let Some(dep) = needs.get(key) {
-                result = match (result, dep.result) {
-                    (Some(Outcome::Failure | Outcome::TimedOut | Outcome::Cancelled), _) => result,
-                    (_, Some(Outcome::Skipped)) if result.is_some() => result,
-                    (_, outcome) => outcome,
-                };
-                if self.exports.is_none() {
-                    outputs.extend(dep.outputs.clone());
-                }
+        for dep in self.members.iter().filter_map(|key| needs.get(key)) {
+            result = match (result, dep.result) {
+                (Some(Outcome::Failure | Outcome::TimedOut | Outcome::Cancelled), _) => result,
+                (_, Some(Outcome::Skipped)) if result.is_some() => result,
+                (_, outcome) => outcome,
+            };
+            if self.exports.is_none() {
+                outputs.extend(dep.outputs.clone());
             }
         }
-        if let Some(exports) = &self.exports {
-            for (name, sources) in exports {
-                for source in sources {
-                    if let Some(v) = needs
-                        .get(&source.job)
-                        .and_then(|dep| dep.outputs.get(&source.output))
-                        && !v.is_empty()
-                    {
-                        outputs.insert(name.clone(), v.clone());
-                    }
-                }
+        for (name, sources) in self.exports.iter().flatten() {
+            let last = sources.iter().rev().find_map(|source| {
+                needs
+                    .get(&source.job)?
+                    .outputs
+                    .get(&source.output)
+                    .filter(|v| !v.is_empty())
+            });
+            if let Some(value) = last {
+                outputs.insert(name.clone(), value.clone());
             }
         }
         Dependency { result, outputs }
@@ -220,6 +217,32 @@ impl Default for CompileOptions {
         }
     }
 }
+fn string_bytes(s: &str) -> usize {
+    26 + 2 * s.encode_utf16().count()
+}
+fn measure(value: &serde_yaml::Value, depth: usize, max: usize) -> Result<usize> {
+    use serde_yaml::Value::*;
+    let mut bytes = 24;
+    match value {
+        Mapping(map) => {
+            ensure!(depth < max, "maximum object depth exceeded");
+            for (k, v) in map {
+                bytes += measure(k, depth + 1, max)? + measure(v, depth + 1, max)?;
+            }
+        }
+        Sequence(seq) => {
+            ensure!(depth < max, "maximum object depth exceeded");
+            for v in seq {
+                bytes += measure(v, depth + 1, max)?;
+            }
+        }
+        Tagged(v) => return measure(&v.value, depth, max),
+        String(s) => bytes += string_bytes(s),
+        _ => {}
+    }
+    Ok(bytes)
+}
+
 impl CompileOptions {
     fn read_workflow(&self, source: &str, file: &str, used: &mut usize) -> Result<Workflow> {
         ensure!(
@@ -228,31 +251,6 @@ impl CompileOptions {
         );
         // The upstream template reader charges 24 bytes per token and a UTF-16 string
         // allocation (26 bytes plus contents) for file names, strings and expressions.
-        fn string_bytes(s: &str) -> usize {
-            26 + 2 * s.encode_utf16().count()
-        }
-        fn measure(value: &serde_yaml::Value, depth: usize, max: usize) -> Result<usize> {
-            use serde_yaml::Value::*;
-            let mut bytes = 24;
-            match value {
-                Mapping(map) => {
-                    ensure!(depth < max, "maximum object depth exceeded");
-                    for (k, v) in map {
-                        bytes += measure(k, depth + 1, max)? + measure(v, depth + 1, max)?;
-                    }
-                }
-                Sequence(seq) => {
-                    ensure!(depth < max, "maximum object depth exceeded");
-                    for v in seq {
-                        bytes += measure(v, depth + 1, max)?;
-                    }
-                }
-                Tagged(v) => return measure(&v.value, depth, max),
-                String(s) => bytes += string_bytes(s),
-                _ => {}
-            }
-            Ok(bytes)
-        }
         let doc: serde_yaml::Value = serde_yaml::from_str(source)?;
         *used += string_bytes(file) + measure(&doc, 0, self.max_depth)?;
         ensure!(
@@ -266,6 +264,7 @@ impl CompileOptions {
 struct Compiler<'a, R> {
     resolver: &'a R,
     options: &'a CompileOptions,
+    github: Value,
     planned: usize,
     template_bytes: usize,
     files: BTreeMap<Location, (String, String)>,
@@ -294,7 +293,9 @@ pub async fn compile_with_options(
             .unwrap_or(".github/workflows/workflow.yml"),
         &mut template_bytes,
     )?;
-    let jobs = workflow.plan()?;
+    let github =
+        crate::workflow::github_event_context(event, event["repo"].as_str().unwrap_or_default());
+    let jobs = workflow.plan_with_context(&github)?;
     ensure!(
         jobs.len() <= options.max_job_limit,
         "workflow exceeds job limit"
@@ -307,6 +308,7 @@ pub async fn compile_with_options(
     let mut compiler = Compiler {
         resolver,
         options,
+        github,
         planned: 0,
         template_bytes,
         files: BTreeMap::new(),
@@ -453,7 +455,7 @@ impl<R: Resolver> Compiler<'_, R> {
                 };
                 let child_prefix = format!("{prefix}{local}.{index}.");
                 let children = Box::pin(self.expand(
-                    child.plan()?,
+                    child.plan_with_context(&self.github)?,
                     &target.repository,
                     sha,
                     &child_prefix,
@@ -468,18 +470,7 @@ impl<R: Resolver> Compiler<'_, R> {
                 self.active.remove(&pinned);
             } else {
                 ensure!(self.jobs.len() < 256, "expanded workflow exceeds 256 jobs");
-                if let Some(scope) = scope {
-                    ensure!(
-                        job.agent.is_none(),
-                        "agent calls do not implement reusable workflow secret scoping"
-                    );
-                    job.inputs = inputs.clone();
-                    job.call_scope = Some(scope.clone());
-                    job.name = format!("{} / {}", scope.display_name, job.name);
-                    if let Some(group) = &mut job.strategy {
-                        group.key = format!("{prefix}{}", group.key);
-                    }
-                }
+                bind_call_scope(&mut job, scope, prefix, inputs)?;
                 job.id_token = permissions.permits_oidc();
                 job.dependencies =
                     Some(dependencies.into_iter().map(|(k, v)| (k, v.view)).collect());
@@ -494,6 +485,27 @@ impl<R: Resolver> Compiler<'_, R> {
         Ok(groups)
     }
 }
+fn bind_call_scope(
+    job: &mut JobSpec,
+    scope: Option<&Scope>,
+    prefix: &str,
+    inputs: &Inputs,
+) -> Result<()> {
+    if let Some(scope) = scope {
+        ensure!(
+            job.agent.is_none(),
+            "agent calls do not implement reusable workflow secret scoping"
+        );
+        job.inputs = inputs.clone();
+        job.call_scope = Some(scope.clone());
+        job.name = format!("{} / {}", scope.display_name, job.name);
+        if let Some(group) = &mut job.strategy {
+            group.key = format!("{prefix}{}", group.key);
+        }
+    }
+    Ok(())
+}
+
 // Rebase dependencies into the expanded graph before applying the caller's gate.
 fn bind_needs(
     job: &mut JobSpec,

@@ -204,3 +204,26 @@ fn previously_stored_bpmn_and_typed_jobs_compile_to_the_same_definition() {
     let current = Process::compile(&jobs).unwrap();
     assert_eq!(legacy, current.definition);
 }
+
+#[test]
+fn matrix_job_deadlines_are_resolved_and_validated_per_job() {
+    let source = r#"
+jobs:
+  build:
+    runs-on: linux
+    strategy:
+      matrix:
+        minutes: [1, 2.5]
+    timeout-minutes: ${{ matrix.minutes }}
+    steps: [{run: build}]
+"#;
+    let jobs = Workflow::parse(source).unwrap().plan().unwrap();
+    assert_eq!(
+        jobs.iter().map(|j| j.timeout_seconds).collect::<Vec<_>>(),
+        [60, 150]
+    );
+    for invalid in ["0", "-3", "43201", "bad"] {
+        let yaml = source.replace("2.5", invalid);
+        assert!(Workflow::parse(&yaml).unwrap().plan().is_err());
+    }
+}

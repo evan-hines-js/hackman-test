@@ -1050,6 +1050,19 @@ fn pin_action(state: &Run, run: &str, reference: &str, sha: &str) -> Result<(The
     };
     Ok((Then::new().fact(fact), Reply::Revision(sha.into())))
 }
+fn matrix_slot_available(job: &Job, run: &Run) -> bool {
+    job.strategy.as_ref().is_none_or(|group| {
+        run.jobs
+            .iter()
+            .filter(|other| {
+                other.lease.is_some() && other.strategy.as_ref().is_some_and(|g| g.key == group.key)
+            })
+            .take(group.parallel)
+            .count()
+            < group.parallel
+    })
+}
+
 fn claim(
     items: &Items<State>,
     runner: &str,
@@ -1094,17 +1107,7 @@ fn claim(
                     .is_none_or(|g| first.get(&g.key()) == Some(&g.order))
                 && (!job.agent
                     || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::Playlet)
-                && job.strategy.as_ref().is_none_or(|group| {
-                    run.jobs
-                        .iter()
-                        .filter(|other| {
-                            other.lease.is_some()
-                                && other.strategy.as_ref().is_some_and(|g| g.key == group.key)
-                        })
-                        .take(group.parallel)
-                        .count()
-                        < group.parallel
-                })
+                && matrix_slot_available(job, run)
                 && job.lease.is_none()
                 && candidate.is_none()
                 && job.result.is_none()

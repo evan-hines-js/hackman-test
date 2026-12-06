@@ -6,6 +6,13 @@ use brokkr_engine::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
+fn content_chunk(data: &[u8]) -> brokkr_engine::artifacts::Chunk {
+    brokkr_engine::artifacts::Chunk {
+        sha: brando_crypto::sha256_hex(data),
+        bytes: data.len() as u64,
+    }
+}
+
 struct Library;
 impl Resolver for Library {
     async fn read(&self, location: &Location) -> Result<(String, String)> {
@@ -44,7 +51,7 @@ async fn call_bindings_survive_storage_and_only_declared_outputs_return() {
 on: push
 jobs:
   invoke:
-    name: Release
+    name: Release ${{ github.ref_name }}
     uses: example/tools/.github/workflows/child.yml@main
     with: {flag: true}
     secrets: {named: '${{ secrets.CALLER_KEY }}'}
@@ -53,14 +60,12 @@ jobs:
     runs-on: self-hosted
     steps: [{run: echo}]
 "#;
-    let event = json!({"repo":"example/app","name":"push","sha":"a".repeat(40)});
+    let event =
+        json!({"repo":"example/app","name":"push","ref":"refs/tags/v2","sha":"a".repeat(40)});
     let wf = compile(yaml, &event, &Library).await.unwrap();
     let mut payloads = Vec::new();
     wf.prepare(&event, |data| {
-        let chunk = brokkr_engine::artifacts::Chunk {
-            sha: brando_crypto::sha256_hex(&data),
-            bytes: data.len() as u64,
-        };
+        let chunk = content_chunk(&data);
         payloads.push(data);
         std::future::ready(Ok(chunk))
     })
@@ -69,7 +74,7 @@ jobs:
     let work: JobSpec = serde_json::from_slice(&payloads[1]).unwrap();
     let verify: JobSpec = serde_json::from_slice(&payloads[2]).unwrap();
     assert_eq!(work.inputs["flag"], true);
-    assert_eq!(work.name, "Release / work");
+    assert_eq!(work.name, "Release v2 / work");
     assert_eq!(
         work.call_scope.unwrap().secrets.unwrap(),
         BTreeMap::from([("named".into(), "CALLER_KEY".into())])
@@ -117,12 +122,7 @@ async fn reusable_workflows_cannot_gain_the_callers_withheld_identity_permission
         if let Some(permitted) = expected {
             let run = compiled
                 .unwrap()
-                .prepare(&event, |body| {
-                    std::future::ready(Ok(brokkr_engine::artifacts::Chunk {
-                        sha: brando_crypto::sha256_hex(&body),
-                        bytes: body.len() as u64,
-                    }))
-                })
+                .prepare(&event, |body| std::future::ready(Ok(content_chunk(&body))))
                 .await
                 .unwrap();
             assert_eq!(run.jobs[0].header.id_token, permitted);

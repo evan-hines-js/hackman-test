@@ -16,11 +16,9 @@ rejected-valid job-if.yml
 rejected-valid job-runs-on.yml
 rejected-valid job-snapshot-mapping.yml
 rejected-valid job-snapshot-simple.yml
-rejected-valid job-timeout-minutes.yml
 rejected-valid misc-jobs.yml
 rejected-valid preserves-source-info-simple.yml
 rejected-valid reusable-workflow-job-basic.yml
-rejected-valid reusable-workflow-job-name.yml
 rejected-valid reusable-workflow-secrets.yml
 rejected-valid round-to-infinity.yml
 rejected-valid step-if.yml

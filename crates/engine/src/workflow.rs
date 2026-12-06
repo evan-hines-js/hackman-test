@@ -5,6 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Map = BTreeMap<String, Value>;
 
+/// Event fields shared by job planning and the runner's GitHub context.
+pub fn github_event_context(event: &Value, repository: &str) -> Value {
+    let reference = event["ref"].as_str().unwrap_or("refs/heads/main");
+    let short_ref = reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/tags/"));
+    json!({
+        "event": event.get("github_event").unwrap_or(event),
+        "event_name": event["name"].as_str().unwrap_or("push"),
+        "repository": repository,
+        "repository_owner": repository.split('/').next(),
+        "ref": reference, "ref_name": short_ref.unwrap_or(reference),
+        "ref_type": if reference.starts_with("refs/tags/") { "tag" } else { "branch" },
+        "sha": event["sha"], "actor": event["actor"],
+        "server_url": event["server_url"].as_str().unwrap_or("https://github.com"),
+    })
+}
+
 /// Split the next Actions interpolation, preserving braces inside quoted expression strings.
 pub fn next_interpolation(source: &str) -> Result<Option<(&str, &str, &str)>> {
     let Some((literal, rest)) = source.split_once("${{") else {
@@ -69,8 +87,24 @@ struct Job {
     env: Map,
     defaults: Option<Defaults>,
     permissions: Option<crate::permissions::Permissions>,
-    timeout_minutes: Option<f64>,
+    timeout_minutes: Option<JobTimeout>,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JobTimeout {
+    Minutes(f64),
+    Template(String),
+}
+
+impl JobTimeout {
+    fn minutes(&self, matrix: &Map, github: &Value) -> Result<f64> {
+        match self {
+            Self::Minutes(value) => Ok(*value),
+            Self::Template(template) => Ok(job_text(template, matrix, github)?.parse()?),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ContainerSpec {
@@ -352,53 +386,93 @@ fn validate_event_interfaces(on: &Value) -> Result<()> {
         let sections = configuration
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("{event} requires a mapping"))?;
-        for (section, definitions) in sections {
-            let allowed: &[&str] = match section.as_str() {
-                "inputs" if callable => &["type", "default", "description", "required"],
-                "inputs" => &["type", "default", "description", "required", "options"],
-                "secrets" if callable => &["description", "required"],
-                "outputs" if callable => &["description", "value"],
-                _ if dispatch => continue,
-                _ => anyhow::bail!("unknown {event} property {section}"),
-            };
-            if dispatch && definitions.is_null() {
+        validate_interface_sections(event, sections)?;
+    }
+    Ok(())
+}
+
+fn validate_interface_sections(
+    event: &str,
+    sections: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    let callable = event == "workflow_call";
+    let dispatch = event == "workflow_dispatch";
+    for (section, definitions) in sections {
+        let allowed: &[&str] = match section.as_str() {
+            "inputs" if callable => &["type", "default", "description", "required"],
+            "inputs" => &["type", "default", "description", "required", "options"],
+            "secrets" if callable => &["description", "required"],
+            "outputs" if callable => &["description", "value"],
+            _ if dispatch => continue,
+            _ => anyhow::bail!("unknown {event} property {section}"),
+        };
+        if dispatch && definitions.is_null() {
+            continue;
+        }
+        let definitions = definitions
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("{event}.{section} requires a mapping"))?;
+        for (name, declaration) in definitions {
+            if (dispatch || section == "secrets") && declaration.is_null() {
                 continue;
             }
-            let definitions = definitions
+            let fields = declaration
                 .as_object()
-                .ok_or_else(|| anyhow::anyhow!("{event}.{section} requires a mapping"))?;
-            for (name, declaration) in definitions {
-                if (dispatch || section == "secrets") && declaration.is_null() {
-                    continue;
-                }
-                if section == "secrets" && declaration.is_null() {
-                    continue;
-                }
-                let fields = declaration.as_object().ok_or_else(|| {
-                    anyhow::anyhow!("{event}.{section}.{name} requires a mapping")
-                })?;
-                for key in fields.keys() {
-                    ensure!(
-                        allowed.contains(&key.as_str()),
-                        "unknown {event}.{section}.{name} property {key}"
-                    );
-                }
-                if section == "inputs" {
-                    let kind = fields.get("type").and_then(Value::as_str);
-                    ensure!(
-                        matches!(kind, Some("boolean" | "number" | "string"))
-                            || (dispatch
-                                && (matches!(kind, Some("choice" | "environment"))
-                                    || !fields.contains_key("type"))),
-                        "invalid or missing type for {event} input {name}"
-                    );
-                }
-                if section == "outputs" {
-                    ensure!(
-                        fields.get("value").is_some_and(Value::is_string),
-                        "workflow_call output {name} requires a value"
-                    );
-                }
+                .ok_or_else(|| anyhow::anyhow!("{event}.{section}.{name} requires a mapping"))?;
+            for key in fields.keys() {
+                ensure!(
+                    allowed.contains(&key.as_str()),
+                    "unknown {event}.{section}.{name} property {key}"
+                );
+            }
+            if section == "inputs" {
+                let kind = fields.get("type").and_then(Value::as_str);
+                ensure!(
+                    matches!(kind, Some("boolean" | "number" | "string"))
+                        || (dispatch
+                            && (matches!(kind, Some("choice" | "environment"))
+                                || !fields.contains_key("type"))),
+                    "invalid or missing type for {event} input {name}"
+                );
+            }
+            if section == "outputs" {
+                ensure!(
+                    fields.get("value").is_some_and(Value::is_string),
+                    "workflow_call output {name} requires a value"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_steps(steps: &[Step]) -> Result<()> {
+    static REMOTE_ACTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[^/@:]+/[^/@:]+(?:/[^@]+)?@[^@]+$").unwrap()
+    });
+    let mut step_ids = BTreeSet::new();
+    for step in steps {
+        if let Some(id) = &step.id {
+            validate_id(id, &mut step_ids)?;
+        }
+        if let Some(reference) = &step.uses {
+            let local = reference.strip_prefix("./").is_some_and(|p| !p.is_empty());
+            let image = reference.strip_prefix("docker://").is_some_and(|p| {
+                !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace)
+            });
+            ensure!(
+                local || image || REMOTE_ACTION.is_match(reference),
+                "invalid action reference {reference}"
+            );
+        }
+        if let Some(script) = &step.run {
+            ensure!(
+                script.encode_utf16().count() <= 21000,
+                "step script exceeds 21000 characters"
+            );
+            let mut remaining = script.as_str();
+            while let Some((_, _, suffix)) = next_interpolation(remaining)? {
+                remaining = suffix;
             }
         }
     }
@@ -411,42 +485,18 @@ impl Workflow {
     }
 
     pub fn plan(&self) -> Result<Vec<JobSpec>> {
+        self.plan_with_context(&Value::Null)
+    }
+
+    pub(crate) fn plan_with_context(&self, github: &Value) -> Result<Vec<JobSpec>> {
         ensure!(!self.jobs.is_empty(), "workflow has no jobs");
         validate_event_interfaces(&self.on)?;
         let mut specs = Vec::new();
         let mut groups = BTreeMap::new();
         let mut job_ids = BTreeSet::new();
-        static REMOTE_ACTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^[^/@:]+/[^/@:]+(?:/[^@]+)?@[^@]+$").unwrap()
-        });
         for (key, job) in &self.jobs {
             validate_id(key, &mut job_ids)?;
-            let mut step_ids = BTreeSet::new();
-            for step in &job.steps {
-                if let Some(id) = &step.id {
-                    validate_id(id, &mut step_ids)?;
-                }
-                if let Some(reference) = &step.uses {
-                    let local = reference.strip_prefix("./").is_some_and(|p| !p.is_empty());
-                    let image = reference.strip_prefix("docker://").is_some_and(|p| {
-                        !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace)
-                    });
-                    ensure!(
-                        local || image || REMOTE_ACTION.is_match(reference),
-                        "invalid action reference {reference}"
-                    );
-                }
-                if let Some(script) = &step.run {
-                    ensure!(
-                        script.encode_utf16().count() <= 21000,
-                        "step script exceeds 21000 characters"
-                    );
-                    let mut remaining = script.as_str();
-                    while let Some((_, _, suffix)) = next_interpolation(remaining)? {
-                        remaining = suffix;
-                    }
-                }
-            }
+            validate_steps(&job.steps)?;
             if !job.is_call() && job.agent_task()?.is_none() {
                 ensure!(
                     job.runs_on.is_some() && !job.steps.is_empty(),
@@ -464,7 +514,7 @@ impl Workflow {
             ensure!(first + matrix.len() <= 256, "workflow exceeds 256 jobs");
             let total = matrix.len();
             for (index, values) in matrix.into_iter().enumerate() {
-                let mut spec = self.spec(key, job, values)?;
+                let mut spec = self.spec(key, job, values, github)?;
                 spec.strategy = job.strategy.as_ref().map(|strategy| MatrixGroup {
                     key: key.clone(),
                     index,
@@ -493,7 +543,7 @@ impl Workflow {
         Ok(specs)
     }
 
-    fn spec(&self, key: &str, job: &Job, matrix: Map) -> Result<JobSpec> {
+    fn spec(&self, key: &str, job: &Job, matrix: Map, github: &Value) -> Result<JobSpec> {
         let mut env = self.env.clone();
         env.extend(job.env.clone());
         let mut defaults = BTreeMap::new();
@@ -505,7 +555,7 @@ impl Workflow {
         }
         let base = job.name.as_deref().unwrap_or(key);
         let name = if base.contains("${{") {
-            matrix_text(base, &matrix)?
+            job_text(base, &matrix, github)?
         } else if matrix.is_empty() {
             base.into()
         } else {
@@ -515,7 +565,10 @@ impl Workflow {
             )
         };
         let perm = job.permissions.as_ref().or(self.permissions.as_ref());
-        let minutes = job.timeout_minutes.unwrap_or(360.);
+        let minutes = job
+            .timeout_minutes
+            .as_ref()
+            .map_or(Ok(360.), |timeout| timeout.minutes(&matrix, github))?;
         ensure!(
             minutes.is_finite() && minutes > 0. && minutes <= 43200.,
             "invalid timeout for {key}"
@@ -575,7 +628,7 @@ impl Workflow {
                 .as_ref()
                 .map_or(&[][..], Strings::list)
                 .iter()
-                .map(|label| matrix_text(label, &matrix))
+                .map(|label| job_text(label, &matrix, github))
                 .collect::<Result<Vec<_>>>()?,
             strategy: None,
             matrix,
@@ -670,30 +723,34 @@ fn patterns(filter: Option<&Value>) -> Result<Vec<(bool, regex::Regex)>> {
     let mut compiled = Vec::new();
     for s in filter.into_iter().flat_map(strings) {
         let pattern = s.strip_prefix('!').unwrap_or(s);
-        let mut re = String::from(r"\A");
-        let mut chars = pattern.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '*' if chars.next_if_eq(&'*').is_some() => {
-                    if chars.next_if_eq(&'/').is_some() {
-                        re.push_str("(?:.*/)?");
-                    } else {
-                        re.push_str(".*");
-                    }
-                }
-                '*' => re.push_str("[^/]*"),
-                '?' => re.push_str("[^/]"),
-                '\\' => {
-                    if let Some(next) = chars.next() {
-                        re.push_str(&regex::escape(&next.to_string()));
-                    }
-                }
-                _ => re.push_str(&regex::escape(&c.to_string())),
-            }
-        }
-        compiled.push((!s.starts_with('!'), regex::Regex::new(&(re + r"\z"))?));
+        compiled.push((!s.starts_with('!'), compile_pattern(pattern)?));
     }
     Ok(compiled)
+}
+
+fn compile_pattern(pattern: &str) -> Result<regex::Regex> {
+    let mut re = String::from(r"\A");
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.next_if_eq(&'*').is_some() => {
+                if chars.next_if_eq(&'/').is_some() {
+                    re.push_str("(?:.*/)?");
+                } else {
+                    re.push_str(".*");
+                }
+            }
+            '*' => re.push_str("[^/]*"),
+            '?' => re.push_str("[^/]"),
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    re.push_str(&regex::escape(&next.to_string()));
+                }
+            }
+            _ => re.push_str(&regex::escape(&c.to_string())),
+        }
+    }
+    Ok(regex::Regex::new(&(re + r"\z"))?)
 }
 
 pub fn scalar(v: &Value) -> String {
@@ -703,19 +760,30 @@ pub fn scalar(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
-fn matrix_text(source: &str, matrix: &Map) -> Result<String> {
-    let mut rest = source;
+fn job_text(source: &str, matrix: &Map, github: &Value) -> Result<String> {
     let mut rendered = String::new();
-    while let Some((prefix, expr)) = rest.split_once("${{") {
+    let mut rest = source;
+    while let Some((prefix, expr, suffix)) = next_interpolation(rest)? {
         rendered.push_str(prefix);
-        let (expr, suffix) = expr
-            .split_once("}}")
-            .ok_or_else(|| anyhow::anyhow!("unclosed matrix expression"))?;
-        let axis = expr
-            .trim()
-            .strip_prefix("matrix.")
-            .ok_or_else(|| anyhow::anyhow!("unsupported matrix expression {expr}"))?;
-        rendered.push_str(&matrix.get(axis).map(scalar).unwrap_or_default());
+        let value = if let Some(axis) = expr.strip_prefix("matrix.") {
+            matrix.get(axis)
+        } else if let Some(field) = expr.strip_prefix("github.") {
+            ensure!(
+                github.is_object(),
+                "job expression {expr} requires an event"
+            );
+            let mut parts = field.split('.');
+            let key = parts.next().unwrap_or_default();
+            let root = github
+                .get(key)
+                .ok_or_else(|| anyhow::anyhow!("GitHub field {key} unavailable during planning"))?;
+            parts.try_fold(root, |node, part| node.get(part))
+        } else {
+            anyhow::bail!("unsupported job expression {expr}");
+        };
+        if let Some(value) = value {
+            rendered.push_str(&scalar(value));
+        }
         rest = suffix;
     }
     rendered.push_str(rest);

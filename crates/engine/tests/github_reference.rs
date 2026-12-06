@@ -44,17 +44,18 @@ async fn upstream_workflow_admission() {
             &options,
         )
         .await;
-        if result.is_ok() != case.accept {
-            if let Err(reason) = &result {
-                eprintln!("{}: {reason:#}", case.name);
-            }
-            let kind = if case.accept {
-                "rejected-valid"
-            } else {
-                "accepted-invalid"
-            };
-            differences.insert(format!("{kind} {}", case.name));
+        if result.is_ok() == case.accept {
+            continue;
         }
+        if let Err(reason) = &result {
+            eprintln!("{}: {reason:#}", case.name);
+        }
+        let kind = if case.accept {
+            "rejected-valid"
+        } else {
+            "accepted-invalid"
+        };
+        differences.insert(format!("{kind} {}", case.name));
     }
     check_gaps(
         &differences,
