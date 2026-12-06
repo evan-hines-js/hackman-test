@@ -26,12 +26,22 @@ impl Audit {
             audit: self.clone(),
         }
     }
-    fn record(&self, job: &Job, event: &str, elapsed: Option<u64>, outcome: Option<&str>) {
+    pub(crate) fn record(
+        &self,
+        job: &Job,
+        event: &str,
+        elapsed: Option<u64>,
+        outcome: Option<&str>,
+    ) {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let line = json!({"run_id":job.instance,"task":job.task,"service":job.job,"attempt":job.attempt,"timestamp_ms":timestamp,"event":event,"elapsed_ms":elapsed,"outcome":outcome,"source":"Niro job worker"});
+        let node = job
+            .task
+            .opened(&job.instance)
+            .map(|(activity, _)| activity.node().to_string());
+        let line = json!({"node":node,"run_id":job.instance,"task":job.task,"service":job.job,"attempt":job.attempt,"timestamp_ms":timestamp,"event":event,"elapsed_ms":elapsed,"outcome":outcome,"source":"Niro job worker"});
         eprintln!("{line}");
         if let Err(e) = self.0.lock().unwrap().execute(
             "INSERT INTO calls VALUES(?1,?2)",

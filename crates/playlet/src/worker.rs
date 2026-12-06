@@ -63,12 +63,17 @@ impl Playlet {
 
 impl Worker for Playlet {
     fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
-        Box::pin(self.run(job))
+        Box::pin(self.work_with_progress(job, |_| {}))
     }
 }
 
 impl Playlet {
-    async fn run(&self, job: &Job) -> JobOutcome {
+    /// Report observed lifecycle transitions for this invocation, including teardown.
+    pub async fn work_with_progress(
+        &self,
+        job: &Job,
+        progress: impl Fn(&str) + Send + Sync + 'static,
+    ) -> JobOutcome {
         let (launch, binding, body) = match self.prepare(job) {
             Ok(ready) => ready,
             Err(e) => {
@@ -87,8 +92,9 @@ impl Playlet {
         tokio::spawn(async move {
             let result = tokio::select! {
                 _ = tx.closed() => None,
-                result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds,image.as_deref())) => Some(result),
+                result = tokio::time::timeout(Duration::from_secs(seconds.into()), gateway.execute(&name,launch,body,seconds,image.as_deref(), &progress)) => Some(result),
             };
+            progress("Releasing sandbox");
             let deletion_acknowledged = gateway.request_deletion(&name).await;
             if !deletion_acknowledged {
                 eprintln!(

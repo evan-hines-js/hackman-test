@@ -28,26 +28,21 @@ await copyFile(
   gateway,
 );
 await chmod(gateway, 0o700);
-await writeFile(
-  path.join(dir, "exec.sh"),
-  'echo \'{"status":"success","outputs":{"answer":"Test reply"}}\'\n',
-);
-const program = { program: "/opt/worker", output: "report" };
-const policy = {
-  workers: {
-    agent: {
-      labels: {},
-      sandbox: {
-        source: { template: "fixture" },
-        policy: { version: 1 },
-        tasks: { "agent-review": program, "gha-job": program },
-      },
-    },
-  },
-  policies: {},
-  exceptions: [],
-};
-await writeFile(path.join(dir, "policy"), JSON.stringify(policy));
+await copyFile(path.join(crate, "agent/builtins.py"),path.join(dir,"builtins.py"));
+await writeFile(path.join(dir,"image.sh"), `exec python3 - <<'PY'
+import json, subprocess, sys
+p = json.load(open("input"))["input"]
+command = p["task"]["command"]
+out = "Test reply"
+if command[:3] == ["/usr/local/bin/python3", "-I", "/app/builtins.py"]:
+    proc = subprocess.run([sys.executable,"-I","builtins.py",command[3]],input=json.dumps(p["variables"]),capture_output=True,text=True,check=True)
+    out = proc.stdout
+print("PLAYLET_RESULT "+json.dumps({"status":"success","outputs":{"stdout":out,"exit_code":"0","image":p["task"]["image"]}}))
+PY
+`);
+const catalog=JSON.parse(await readFile(path.join(crate,"../../deploy/lab/service-images.json"),"utf8"));
+catalog.actions={image:catalog.python,workdir:"/",env:[],command:["/app/test-actions"]};
+await writeFile(path.join(dir,"catalog"),JSON.stringify(catalog));
 function startStudio(environment) {
   const server = spawn(exe, [], {
     env: {
@@ -96,8 +91,8 @@ const configured = startStudio({
   HACKMAN_CRANE: registry,
   HACKMAN_IMAGE_GOVERNANCE: path.join(crate, "../../deploy/lab/image-governance.yaml"),
   HACKMAN_DATA: dir,
-  HACKMAN_CODE_GOVERNANCE: path.join(crate, "../../deploy/lab/code-governance.yaml"),
-  HACKMAN_GOVERNANCE: path.join(dir, "policy"),
+  HACKMAN_SERVICE_IMAGES: path.join(dir,"catalog"),
+  HACKMAN_GOVERNANCE: path.join(crate,"../../deploy/lab/governance.json"),
   HACKMAN_OPENSHELL: gateway,
 });
 const offline = startStudio({ HACKMAN_DATA: path.join(dir, "offline") });
@@ -151,18 +146,15 @@ try {
   await page.getByRole("button", { name: "Run", exact: true }).click();
   const routes = page.getByLabel("Execution path");
   assert.ok(await routes.locator('option[value="agent"]').isDisabled());
-  await page.getByText(/No worker is registered/).waitFor();
+  await page.getByText(/No worker is registered/).first().waitFor();
   await routes.selectOption("human");
   await page.getByRole("button", { name: "Start execution" }).click();
   await page.getByRole("button", { name: /Review ·/ }).waitFor();
-  await page.goto(offlineBase + "/models/triage");
-  await page.getByRole("button", { name: "Run", exact: true }).click();
-  await page.getByLabel("Request text").fill("hello world");
-  await page.getByRole("button", { name: "Start execution" }).click();
-  await page
-    .locator(".task-output")
-    .getByText("2 words · 11 characters")
-    .waitFor();
+  const offlineJob = await fetch(offlineBase+"/api/runs", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model_id:"triage",variables:{route:"native",text:"no host fallback"}})});
+  assert.ok(offlineJob.ok);
+  const unbound = (await offlineJob.json()).id;
+  await page.goto(offlineBase+"/executions/"+unbound);
+  await page.locator("#properties .status").filter({hasText:"Incident"}).waitFor();
   await page.goto(offlineBase + "/models/triage");
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.getByRole("button", { name: "Edit as JSON" }).click();
@@ -195,16 +187,18 @@ try {
     done.events.some((e) => e.node === "native"),
     "native event missing",
   );
+  assert.equal((await readFile(path.join(dir,"calls"),"utf8")).trim(),"create\ndelete");
+  await writeFile(path.join(dir,"calls"),"");
   const agent = await launch("triage", { route: "agent", text: "hello" });
   await until(agent, (r) => r.status === "Completed");
   assert.equal(
-    JSON.parse(await readFile(path.join(dir, "input"), "utf8")).input.variables
+    JSON.parse(await readFile(path.join(dir, "input"), "utf8")).input.variables.variables
       .text,
     "hello",
   );
   assert.deepEqual(
     (await readFile(path.join(dir, "calls"), "utf8")).trim().split("\n"),
-    ["create", "exec", "delete"],
+    ["create", "delete"],
   );
   const parallel = await launch("parallel-review");
   const waiting = await until(
@@ -282,8 +276,8 @@ try {
     .filter({ hasText: "Completed" })
     .waitFor();
   const sent = JSON.parse(await readFile(path.join(dir, "input"), "utf8"));
-  assert.equal(sent.input.job.key, "verify");
-  assert.deepEqual(sent.input.event, { ref: "sample" });
+  assert.equal(sent.input.variables.job.key, "verify");
+  assert.deepEqual(sent.input.variables.event, { ref: "sample" });
   assert.equal(await page.locator(".task-output").count(), 2);
   await page.getByRole("button", { name: "Import workflow" }).click();
   await page.getByLabel("GitHub Actions YAML").fill("jobs: {}");
@@ -333,7 +327,7 @@ try {
   }
   assert.deepEqual(faults, []);
   console.log(
-    "Passed native, sandbox adapter, human, CMMN, fork/join and parked waits, browser drag/undo/save, GHA import/publish/execute.",
+    "Passed sandboxed services, human, CMMN, fork/join and parked waits, browser drag/undo/save, GHA import/publish/execute.",
   );
 } finally {
   await browser?.close();

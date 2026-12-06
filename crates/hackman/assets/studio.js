@@ -1,5 +1,5 @@
 import { diagram, el, field, btn } from "./diagram.js";
-import { resultsPane } from "./results.js";
+import { executionProgress, resultsPane } from "./results.js";
 const $ = (id) => document.getElementById(id);
 const json = async (url, method = "GET", body) => {
   const r = await fetch(url, {
@@ -300,7 +300,7 @@ async function launch(draft, library) {
   const { model, input_schema } = await json(
     `/api/models/${draft.id}/versions/${draft.version}`,
   );
-  const registered = [...library.native, ...library.sandbox];
+  const registered = library.sandbox;
   const missing = publishedTasks(model)
     .map((t) => t.job)
     .filter((job) => job && !registered.includes(job));
@@ -447,14 +447,14 @@ async function execution(id, library) {
   const tasks = publishedTasks(model);
   function paint(r) {
     const p = $("properties");
-    p.replaceChildren(statusLabel(r.status));
+    p.replaceChildren(statusLabel(r.status), executionProgress(r, board.name));
     board.mark(r);
     if (r.status === "Incident") {
       for (const task of tasks.filter(
         (t) =>
           r.active.includes(t.id) &&
           t.job &&
-          ![...library.native, ...library.sandbox].includes(t.job),
+          !library.sandbox.includes(t.job),
       )) {
         p.append(
           el(

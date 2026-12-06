@@ -88,7 +88,11 @@ func execute(in input) (int, string, string, error) {
 	cmd.Stderr = &stderr
 	// A background child retaining the output pipes must not hold up the report.
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		fmt.Println("PLAYLET_STARTED")
+		err = cmd.Wait()
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

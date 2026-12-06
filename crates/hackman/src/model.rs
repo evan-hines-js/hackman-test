@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use niro::{Definition, Xml, case::CaseDefinition};
 use serde::{Deserialize, Serialize};
-pub const NATIVE: &str = "summarize-text";
 pub const AGENT: &str = "agent-review";
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -8,15 +8,15 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   const a = await register("print(1)");
   assert.equal(a.handle, "payroll/check@1");
   assert.equal(a.published, false);
-  assert.equal((await register(a.source)).id, a.id);
-  assert.equal((await api("code/" + a.id)).source, a.source);
+  assert.equal((await register("print(1)")).id, a.id);
+  assert.equal(JSON.parse((await api("code/" + a.id)).source).command.at(-1), "print(1)");
   const variables = {amount: 10, execute_input: "untrusted"};
   const sandboxInput = async runId => {
     await until(runId, r => r.status === "Completed");
     return JSON.parse(await readFile(path.join(dir, "input"), "utf8")).input;
   };
   const preview = await api("code/" + a.id + "/tests", "POST", {variables});
-  assert.deepEqual(await sandboxInput(preview.id), {handle:a.handle,source:a.source,variables});
+  assert.deepEqual(await sandboxInput(preview.id), {handle:a.handle,task:JSON.parse(a.source),variables});
   const doc = (await api("runs/" + preview.id)).model;
   const invalid = async (model) => {
     const r = await fetch(base + "/api/validate", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(model)});
@@ -26,18 +26,18 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   assert.match(await invalid(doc), /Publish payroll\/check@1/);
   await api("code/" + a.id + "/publish", "POST");
   assert.match(await invalid({...doc,xml:doc.xml.replace(a.handle,"absent@1")}), /Unknown code handle/);
-  assert.match(await invalid({...doc,xml:doc.xml.replace('niro:jobType="python-script"','niro:jobType="summarize-text"')}), /requires runtime/);
+  assert.match(await invalid({...doc,xml:doc.xml.replace('niro:jobType="oci-image"','niro:jobType="summarize-text"')}), /requires runtime/);
   const m = await api("models", "POST", {...doc,name:"Payroll code binding"});
   const pub = await api("models/" + m.id + "/publish", "POST", {edit:m.edit, model:m.model});
   const b = await register("print(2)");
   assert.equal(b.version,2);
   await api("code/" + b.id + "/publish", "POST");
   const run = await api("runs","POST",{model_id:m.id,version:pub.version,variables});
-  assert.deepEqual(await sandboxInput(run.id), {handle:a.handle,source:a.source,variables});
+  assert.deepEqual(await sandboxInput(run.id), {handle:a.handle,task:JSON.parse(a.source),variables});
   assert.deepEqual((await api("code?name=payroll%2Fcheck")).versions.map(v=>v.id),[b.id,a.id]);
   await page.goto(base + "/models/" + m.id);
   await page.locator('[data-element-id="execute"].djs-shape').click();
-  const picker = page.getByLabel("Code version",{exact:true});
+  const picker = page.getByLabel("Image to run",{exact:true});
   assert.equal(await picker.inputValue(),a.handle);
   await picker.selectOption(b.handle);
   const saved = page.waitForResponse(r=>r.url().endsWith("/publish"));
@@ -45,7 +45,7 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   const result = await saved;
   assert.ok(result.ok(), await result.text());
   const next = await api("runs","POST",{model_id:m.id,variables});
-  assert.deepEqual(await sandboxInput(next.id), {handle:b.handle,source:b.source,variables});
+  assert.deepEqual(await sandboxInput(next.id), {handle:b.handle,task:JSON.parse(b.source),variables});
   const image = await api("images","POST",{name:"image/default",image:"busybox:latest"});
   assert.deepEqual(JSON.parse(image.source).command,["/bin/busybox","cat"]);
   const previewImage = await api("code/"+image.id+"/tests","POST",{variables:{hours:7}});
@@ -60,14 +60,14 @@ export async function codeRegistryFlows({ page, base, api, until, dir }) {
   assert.equal(forged.status,422);
   await page.goto(base + "/models/" + m.id);
   await page.locator('[data-element-id="execute"].djs-shape').click();
-  await page.getByLabel("Worker to run").selectOption("oci-image");
+
   await page.getByRole("button",{name:"Register image"}).click();
   await page.getByLabel("Workload name").fill("image/ui");
   await page.getByLabel("Container image").fill("busybox:latest");
   await page.getByLabel("Command override").fill('["/bin/cat"]');
   await page.getByRole("button",{name:"Publish and select"}).click();
   await page.waitForFunction(() => !document.querySelector("dialog").open);
-  assert.equal(await page.getByLabel("Image version").inputValue(),"image/ui@1");
+  assert.equal(await page.getByLabel("Image to run").inputValue(),"image/ui@1");
   const imageModel = page.waitForResponse(r=>r.url().endsWith("/publish"));
   await page.getByRole("button",{name:"Publish",exact:true}).click();
   assert.ok((await imageModel).ok());

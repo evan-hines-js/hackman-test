@@ -40,12 +40,19 @@ impl Binding {
         }
     }
 
+    pub fn arguments(&self, variables: &Variables) -> Result<Option<Json>> {
+        match variables.find(std::slice::from_ref(&self.input)) {
+            Some(Value::Text(text)) => Ok(Some(serde_json::from_str(text)?)),
+            Some(_) => anyhow::bail!("invalid JSON task input"),
+            None => Ok(None),
+        }
+    }
+
     #[cfg(feature = "worker")]
     pub(crate) fn body(&self, job: &Job) -> Result<Vec<u8>> {
-        let Some(Value::Text(text)) = job.variables.find(std::slice::from_ref(&self.input)) else {
-            anyhow::bail!("missing JSON task input for {}", job.job.as_str())
-        };
-        let input: Json = serde_json::from_str(text)?;
+        let input = self
+            .arguments(&job.variables)?
+            .ok_or_else(|| anyhow::anyhow!("missing JSON task input for {}", job.job.as_str()))?;
         Ok(serde_json::to_vec(
             &serde_json::json!({"task_id":job.task.as_str(),"input":input}),
         )?)

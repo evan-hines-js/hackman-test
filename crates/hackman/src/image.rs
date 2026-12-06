@@ -18,11 +18,13 @@ pub struct RegisterImage {
     image: String,
     command: Option<Vec<String>>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Workload {
     pub image: String,
     pub command: Vec<String>,
-    env: Vec<String>,
+    pub env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
     pub workdir: String,
 }
 #[derive(Deserialize)]
@@ -151,6 +153,7 @@ async fn resolve(request: &RegisterImage) -> Result<Workload> {
     );
     Ok(Workload {
         image,
+        adapter: None,
         command,
         workdir,
         env: m.config.env.unwrap_or_default(),

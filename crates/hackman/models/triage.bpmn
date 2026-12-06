@@ -9,7 +9,7 @@ properties:
     type: string
     default: native
     oneOf:
-      - {const: native, title: Run native task · Summarize text}
+      - {const: native, title: Summarize text, x-worker: summarize-text}
       - {const: human, title: Send to human review}
       - {const: agent, title: Run sandboxed agent, x-worker: agent-review}
   text:

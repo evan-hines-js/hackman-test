@@ -1,5 +1,0 @@
-#!/bin/sh
-# Install as /opt/studio/review in an OpenCode image. The approved provider and
-# model come from the image's OpenCode configuration and OpenShell policy.
-set -eu
-exec opencode run

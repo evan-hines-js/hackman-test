@@ -16,7 +16,9 @@
               "/etc",
               "/opt/brokkr",
               "/proc/self",
-              "/dev/urandom"
+              "/dev/urandom",
+              "/playlet-task",
+              "/lib64"
             ],
             "read_write": [
               "/sandbox",
@@ -56,17 +58,12 @@
             }
           }
         },
-        "source": {
-          "rootfs_archive": "agent-rootfs.tar.gz"
-        },
+        "source": "registered_image",
         "approval_mode": "manual",
         "tasks": {
-          "agent-review": {
-            "program": "/usr/local/bin/opencode",
-            "args": [
-              "run"
-            ],
-            "output": "text"
+          "oci-image": {
+            "program": "/playlet-task",
+            "output": "report"
           }
         },
         "environment": {

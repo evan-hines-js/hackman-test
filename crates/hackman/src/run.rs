@@ -5,8 +5,8 @@ use niro::{
     WaitKind,
     case::run::{CaseId, CaseState, ItemStatus},
     engine::{
-        Deployment, Engine, InstanceId, InstanceState, Job, JobOutcome, Message, MessageId,
-        Published, Space, TaskAct, TaskId, TaskKind, WaitOn, Worker, Working,
+        Deployment, Engine, InstanceId, InstanceState, Message, MessageId, Published, Space,
+        TaskAct, TaskId, TaskKind, WaitOn,
     },
     model::{
         text::VariableName,
@@ -21,26 +21,6 @@ pub fn space() -> Space {
 }
 fn var(name: &str) -> VariableName {
     VariableName::new(name).expect("static variable")
-}
-pub struct Native;
-impl Worker for Native {
-    fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
-        Box::pin(async move {
-            let Some(Value::Text(text)) = job.variables.find(&[var("text")]) else {
-                return JobOutcome::Refused;
-            };
-            JobOutcome::Completed {
-                variables: Variables::new().with(
-                    var("summary"),
-                    Value::Text(format!(
-                        "{} words · {} characters",
-                        text.split_whitespace().count(),
-                        text.chars().count()
-                    )),
-                ),
-            }
-        })
-    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Run {
@@ -122,10 +102,29 @@ pub async fn start(
                 let Some(job) = node.attribute(("urn:niro:bpmn:1", "jobType")) else {
                     continue;
                 };
-                if node.attribute("id").is_some_and(|id| code.contains_key(id)) {
+                let actions_doc = node
+                    .children()
+                    .find(|n| {
+                        n.tag_name().name() == "documentation"
+                            && n.attribute("textFormat") == Some("application/vnd.hackman.actions")
+                    })
+                    .and_then(|n| n.text());
+                let prompt_doc = node
+                    .children()
+                    .find(|n| {
+                        n.tag_name().name() == "documentation"
+                            && n.attribute("textFormat") == Some("application/vnd.hackman.prompt")
+                    })
+                    .and_then(|n| n.text());
+                if node.attribute("id").is_some_and(|id| code.contains_key(id))
+                    && prompt_doc.is_none()
+                    && actions_doc.is_none()
+                {
                     continue;
                 }
-                if !sandbox.contains_key(job) && job != gha::process::JOB_TYPE {
+                if crate::builtins::JOBS.contains(&job)
+                    || (!sandbox.contains_key(job) && job != gha::process::JOB_TYPE)
+                {
                     continue;
                 }
                 let at = niro::model::text::ElementId::new(
@@ -136,13 +135,14 @@ pub async fn start(
                     .children()
                     .find(|n| n.tag_name().name() == "documentation")
                     .and_then(|n| n.text());
-                let inputs = if job == gha::process::JOB_TYPE {
-                    let plan: gha::workflow::JobSpec =
-                        serde_json::from_str(doc.context("Missing Actions job plan")?)
-                            .context("Invalid Actions job plan")?;
+                let inputs = if job == gha::process::JOB_TYPE || actions_doc.is_some() {
+                    let plan: gha::workflow::JobSpec = serde_json::from_str(
+                        actions_doc.or(doc).context("Missing Actions job plan")?,
+                    )
+                    .context("Invalid Actions job plan")?;
                     gha::runtime::job_input(&at, &plan, &source)?
                 } else {
-                    binding.input(&json!({"prompt":doc.unwrap_or_default(),"variables":source}))
+                    binding.input(&json!({"prompt":prompt_doc.or(doc).unwrap_or_default()}))
                 };
                 vars.merge(&inputs);
             }

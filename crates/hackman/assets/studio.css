@@ -254,23 +254,6 @@ h2 {
   font-size: 12px;
   cursor: grab;
 }
-#palette .sandbox-tool {
-  color: #56377e;
-  background: #f4efff;
-  border-color: #bea8d7;
-}
-.sandbox-badge {
-  color: white;
-}
-.sandbox-badge rect {
-  fill: #64458e;
-}
-.sandbox-badge text {
-  fill: white;
-  font:
-    600 10px system-ui,
-    sans-serif;
-}
 #palette button span {
   font-size: 18px;
   color: #366c59;
@@ -488,6 +471,11 @@ dialog label textarea {
 .execution-studio #properties, .results-head, #result-views, .result-downloads, .result-filter {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
 }
+.run-progress { display: grid; gap: 3px; text-align: left; }
+.run-progress:empty { display: none; }
+.run-progress small, .live-step span { color: var(--muted); }
+.live-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.live-step small { font-variant-numeric: tabular-nums; }
 .execution-studio #properties p { margin: 0; }
 #results {
   flex: 0 0 39%; min-height: 0; display: flex; flex-direction: column;

@@ -10,7 +10,7 @@ case "$2" in
             printf '%s\n' "$@" > create-argv
             cp "$6" policy.json
             printf '%s\n' "$4" > name
-            case " $* " in *" -- /playlet-task "*) cat > input; printf '%s\n' 'PLAYLET_RESULT {"status":"success","outputs":{"answer":"Test reply"}}';; esac ;;
+            case " $* " in *" -- /playlet-task "*) cat > input; if test -f image.sh; then /bin/sh image.sh; else printf '%s\n' 'PLAYLET_RESULT {"status":"success","outputs":{"answer":"Test reply"}}'; fi;; esac ;;
     exec) test "$3" = --name && test "$4" = "$(cat name)"
           printf '%s\n' "$@" > argv
           cat > input ;;

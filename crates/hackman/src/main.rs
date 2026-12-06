@@ -1,12 +1,13 @@
 mod audit;
+mod builtins;
 mod code;
 mod image;
 mod local;
 mod model;
 mod review;
 mod run;
+mod services;
 mod store;
-mod timesheets;
 use anyhow::{Context, Result};
 use askama::Template;
 use axum::{
@@ -17,10 +18,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use model::{AGENT, Kind, Model, NATIVE};
+use model::{AGENT, Kind, Model};
 use niro::engine::{Engine, Workers};
 use niro::model::text::JobType;
-use run::{Native, Release, Run};
+use run::{Release, Run};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -32,6 +33,7 @@ type Pins = HashMap<(String, i64), Release>;
 struct Host {
     store: Arc<Store>,
     code_runtimes: SandboxPrograms,
+    services: Arc<services::Services>,
     audit: Arc<audit::Audit>,
     engine: Arc<dyn Engine>,
     history: local::History,
@@ -72,72 +74,28 @@ fn workers(
     data: &std::path::Path,
     audit: &Arc<audit::Audit>,
     store: &Arc<Store>,
-) -> Result<(Workers, SandboxPrograms, SandboxPrograms)> {
-    let mut workers = Workers::new()
-        .with(JobType::new(NATIVE)?, audit.worker(Native))
-        .expect("first worker");
-    for action in timesheets::Action::ALL {
-        workers = workers
-            .with(
-                JobType::new(action.service())?,
-                audit.worker(timesheets::Timesheets(
-                    action,
-                    data.join("demo-timesheets.sqlite"),
-                )),
-            )
-            .expect("unique timesheet service");
-    }
+) -> Result<(Workers, SandboxPrograms, Arc<services::Services>)> {
+    let profile = std::env::var("HACKMAN_IMAGE_PROFILE").unwrap_or_else(|_| "images".into());
+    let Some(playlet) = services::worker("HACKMAN_IMAGE_GOVERNANCE", &profile)? else {
+        return Ok((Workers::new(), SandboxPrograms::new(), Default::default()));
+    };
+    let services = services::Services::load(store, &playlet)?;
+    let handler = code::CodeWorker {
+        audit: audit.clone(),
+        store: store.clone(),
+        playlet,
+        services: services.clone(),
+        outbox: data.join("demo-timesheets.sqlite"),
+    };
     let mut programs = SandboxPrograms::new();
-    let mut code_runtimes = SandboxPrograms::new();
-    for (file_var, profile_var, default_profile, is_code) in [
-        (
-            "HACKMAN_IMAGE_GOVERNANCE",
-            "HACKMAN_IMAGE_PROFILE",
-            "images",
-            true,
-        ),
-        ("HACKMAN_GOVERNANCE", "HACKMAN_PROFILE", "agent", false),
-        (
-            "HACKMAN_CODE_GOVERNANCE",
-            "HACKMAN_CODE_PROFILE",
-            "code",
-            true,
-        ),
-    ] {
-        let Some(file) = std::env::var_os(file_var) else {
-            continue;
-        };
-        let profile = std::env::var(profile_var).unwrap_or_else(|_| default_profile.to_owned());
-        let policy: playlet::policy::Governance =
-            serde_json::from_value(serde_yaml::from_reader(std::fs::File::open(file)?)?)?;
-        let admitted = policy.admit(&profile)?;
-        let worker = playlet::Playlet::new(
-            policy,
-            profile,
-            1800.try_into()?,
-            std::env::var_os("HACKMAN_OPENSHELL")
-                .unwrap_or_else(|| "openshell".into())
-                .into(),
-        )?;
-        for (name, program) in admitted.programs() {
-            let job = JobType::new(name)?;
-            let result = if is_code {
-                code_runtimes.insert(name.to_owned(), program.to_owned());
-                workers.with(
-                    job,
-                    audit.worker(code::CodeWorker {
-                        store: store.clone(),
-                        playlet: worker.clone(),
-                    }),
-                )
-            } else {
-                workers.with(job, audit.worker(worker.clone()))
-            };
-            workers = result.map_err(|_| anyhow::anyhow!("Duplicate job type {name}"))?;
-            programs.insert(name.to_owned(), program.to_owned());
-        }
+    let mut workers = Workers::new();
+    for name in std::iter::once(image::RUNTIME).chain(services.aliases.keys().map(String::as_str)) {
+        workers = workers
+            .with(JobType::new(name)?, audit.worker(handler.clone()))
+            .map_err(|_| anyhow::anyhow!("Duplicate image job {name}"))?;
+        programs.insert(name.to_owned(), "/playlet-task".into());
     }
-    Ok((workers, programs, code_runtimes))
+    Ok((workers, programs, services))
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -150,11 +108,16 @@ async fn main() -> Result<()> {
         .context("Another Hackman host already owns this workspace.")?;
     let store = Arc::new(Store::open(&dir.join("studio.sqlite"))?);
     let audit = audit::Audit::open(&dir.join("execution-audit.sqlite"))?;
-    let (workers, sandbox, code_runtimes) = workers(&dir, &audit, &store)?;
+    let (workers, sandbox, services) = workers(&dir, &audit, &store)?;
     let (engine, history) = local::open(workers)?;
     let app = Arc::new(Host {
         store,
-        code_runtimes,
+        code_runtimes: sandbox
+            .iter()
+            .filter(|(k, _)| matches!(k.as_str(), "python-script" | "oci-image"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        services,
         audit,
         engine: Arc::new(engine),
         history,
@@ -303,7 +266,7 @@ async fn library(State(a): State<App>) -> Reply {
         .chain([AGENT, gha::process::JOB_TYPE])
         .collect();
     Ok(Json(
-        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":std::iter::once(NATIVE).chain(timesheets::Action::ALL.map(|a|a.service())).collect::<Vec<_>>(),"sandbox_programs":a.sandbox,"agent_type":AGENT}),
+        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":Vec::<String>::new(),"image_handles":a.services.handles,"sandbox_programs":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]

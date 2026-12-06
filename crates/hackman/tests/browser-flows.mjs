@@ -92,8 +92,7 @@ export async function browserFlows({ page, base, api }) {
   const before = await page.locator(".djs-shape").count();
   for (const name of [
     "Start",
-    "Native task",
-    "Sandbox task",
+    "Service task",
     "Human review",
     "Park for message",
     "Decision",
@@ -103,12 +102,12 @@ export async function browserFlows({ page, base, api }) {
   ]) {
     await drag(name, 230, 110);
     assert.ok((await page.locator(".djs-shape").count()) > before, name);
-    if (name === "Sandbox task") {
-      await field("Worker to run").selectOption({ label: "Enter a job type…" });
-      await field("Custom job type").fill("custom");
-      await field("Custom job type").press("Tab");
-      await field("Task instructions").fill("Read the inputs");
-      await field("Task instructions").press("Tab");
+    if (name === "Service task") {
+      assert.equal(await field("Image to run").inputValue(),"");
+      await button("Register image").waitFor();
+      await field("Image to run").selectOption("studio/opencode@1");
+      await field("Prompt").fill("Read the inputs");
+      await field("Prompt").press("Tab");
     }
     if (name === "Park for message") {
       await field("Message name").fill("intake-ready");
@@ -218,13 +217,11 @@ export async function browserFlows({ page, base, api }) {
   await page.getByRole("heading", { name: "Route editor" }).waitFor();
   await button("Validate").waitFor();
   const routeId = model();
-  await shape("agent").locator(".sandbox-badge").waitFor();
-  assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
   await clickShape(shape("native"));
-  await field("Worker to run").selectOption("agent-review");
-  await shape("native").locator(".sandbox-badge").waitFor();
+  assert.equal(await field("Image to run").inputValue(),"studio/summarize-text@1");
+  await field("Image to run").selectOption("studio/opencode@1");
   await button("Undo").click();
-  assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
+  assert.equal(await field("Image to run").inputValue(),"studio/summarize-text@1");
   const line = page
     .locator('.djs-connection[data-element-id="to_human"] .djs-hit')
     .last();
@@ -331,15 +328,15 @@ export async function browserFlows({ page, base, api }) {
   console.log("Browser · validation refusal and correction");
   await open(routeId);
   await clickShape(shape("native"));
-  await field("Worker to run").selectOption("");
+  await field("Image to run").selectOption("");
   await button("Validate").click();
   await page.locator("#feedback.error").waitFor();
-  await field("Worker to run").selectOption("summarize-text");
+  await field("Image to run").selectOption("studio/opencode@1");
   await button("Validate").click();
   await status("Niro validated");
   await save();
   console.log(
-    "Browser · native and sandbox launches, incident, parked execution and history navigation",
+    "Browser · summary and agent launches, incident, parked execution and history navigation",
   );
   await launch("triage", { text: "hello modeler", route: "native" });
   await state("Completed");
@@ -351,14 +348,14 @@ export async function browserFlows({ page, base, api }) {
   await button("Start execution").click();
   await page.waitForURL("**/executions/*");
   await state("Completed");
-  await shape("agent").locator(".sandbox-badge").waitFor();
+  await shape("agent").waitFor();
   assert.match(await page.locator(".task-output").innerText(), /Test reply/);
   const [output] = await Promise.all([
     page.waitForEvent("download"),
     button("Download outputs").click(),
   ]);
   const records = JSON.parse(await readFile(await output.path(), "utf8"));
-  assert.deepEqual(records[0].outputs, { answer: "Test reply" });
+  assert.equal(records[0].outputs.stdout,"Test reply");
   await open("triage");
   await button("Run").click();
   await field("Request text").fill("");

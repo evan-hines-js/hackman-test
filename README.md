@@ -13,7 +13,7 @@ cargo run --locked -p hackman
 
 Open [the local studio](http://127.0.0.1:4178). On macOS, use `open http://127.0.0.1:4178`.
 
-- **Request triage** offers an execution path picker and a request text field. The sandboxed path shows its worker availability. Custom inputs accept a JSON object with `text` and `route`. Use `native` to count words, `human` to open a review, or `agent` to dispatch to the configured sandbox. Open an execution to see its diagram, activity, variables and pending actions.
+- **Request triage** offers an execution path picker and a request text field. The sandboxed path shows its worker availability. Custom inputs accept a JSON object with `text` and `route`. The existing route values are `native` for the word-count image, `human` for a review, and `agent` for the OpenCode image. Open an execution to see its diagram, activity, variables and pending actions.
 - **Parallel review** opens a human review and a message wait concurrently. Complete the review and deliver the message to release the join.
 - **Document review** opens a CMMN case with a human task. Case process tasks can reference a published BPMN process.
 - **Import workflow** accepts pasted GitHub Actions YAML and files in YAML, BPMN XML or CMMN XML format. You can also drop files on the canvas. Click an imported job to inspect its steps and configuration. The GHA crate expands its supported matrices and translates dependencies into Niro BPMN. Each job retains its steps and settings in the exported XML. Imported jobs run when you launch a publication and a profile admits a `gha-job` worker. Webhook triggers require an external event source. Unsupported workflow syntax produces an import error.
@@ -24,7 +24,7 @@ The local host runs Niro's Brando actors over in-memory ports. Runs, open review
 
 ### Register and run code
 
-The code API accepts source for runtimes configured by the operator. The demo exposes `python-script` in a dedicated Playlet profile. Its Python process reads workflow variables as JSON on stdin. Each invocation gets a fresh OpenShell sandbox with a 30-second script deadline and no configured outbound endpoints.
+Every executable service task runs a pinned OCI image in OpenShell. Older clients can submit Python source to the code API. Hackman binds that source to the packaged Python image and publishes an ordinary image handle. The program reads workflow variables as JSON on stdin.
 
 | Request | Result |
 | --- | --- |
@@ -48,13 +48,11 @@ curl --fail-with-body -sS -X POST "$studio_url/api/code/$revision/publish"
 
 Open `/executions/{run-id}` for results, or download `GET /api/runs/{run-id}/log`. Python task outputs include the handle, stdout, stderr and exit code. A script failure includes a failure message. Each stream retains its first 16 KiB. Niro can branch on the task’s success variable as for other Playlet reports.
 
-In a BPMN model select a service task, choose **Worker to run → python-script**, choose **Code version**, and publish the model. API clients can write the same binding as BPMN documentation with `textFormat="application/vnd.playlet.code-ref"` and the full handle as its text. The studio validates the runtime and published revision and pins them for each run it launches. Changing the selection affects later model publications. Engine-initiated child processes and timer starts do not yet establish these bindings. Code registration uses the same workspace authentication as model publication.
-
-Configure a code worker with `HACKMAN_CODE_GOVERNANCE` and optionally `HACKMAN_CODE_PROFILE` (default `code`). The [lab code profile](deploy/lab/code-governance.yaml) defines the interpreter, guest entry point, filesystem and network policy. A new script on an admitted runtime requires no host or worker restart.
+In a BPMN model select a service task, choose **Image to run**, choose the published handle, and publish the model. API clients can write the same binding as BPMN documentation with `textFormat="application/vnd.playlet.code-ref"` and the full handle as its text. The studio validates the runtime and published revision and pins them for each run it launches. Changing the selection affects later model publications. Engine-initiated child processes and timer starts do not yet establish these bindings. Code registration uses the same workspace authentication as model publication.
 
 ### Run a container image
 
-Drag a **Sandbox task** into a BPMN model, select **oci-image** under **Worker to run**, and choose **Register image**. Enter a name and image reference. Leave **Command override** blank to use the image’s ENTRYPOINT and CMD, or enter a complete argv array such as `["/bin/cat"]`. **Publish and select** binds the new immutable version to that task. Publish the diagram to use it in new runs.
+Drag a **Service task** into a BPMN model. Choose an **Image to run** or click **Register image**. Enter a name and image reference. Leave **Command override** blank to use the image’s ENTRYPOINT and CMD, or enter a complete argv array such as `["/bin/cat"]`. **Publish and select** binds the new immutable version to that task. Publish the diagram to use it in new runs.
 
 API clients can post `{"name":"timesheets/input","image":"busybox:1.37.0","command":["/bin/cat"]}` to `POST /api/images`. The returned version uses the same test, publish and model-binding endpoints as registered code. Registration resolves the Linux/amd64 manifest, reads its environment and working directory, and stores its digest. Each run reads that digest. The worker streams the flattened OCI filesystem into an archive with a static launcher at `/playlet-task`. OpenShell boots one VM with the platform kernel. The launcher runs as the sandbox user, passes variables on stdin, and reports stdout, stderr, and exit code. Job inputs cannot replace the pinned image.
 
@@ -84,11 +82,11 @@ properties:
 
 Validate and publish. **Run** builds controls for scalar fields. **Edit as JSON** supports additional variables and nested values. The studio API validates the inputs against the selected publication before submitting the top-level process to Niro. Form defaults are launch suggestions. The schema travels in BPMN process documentation on export and import. A string choice can use `x-worker` to display worker availability.
 
-**Worker requirements** lists job types referenced by service tasks. Select a task to set **Worker to run** and **Task instructions**. For a code worker, select the published **Code version**. The Playlet worker profile configures the sandbox image, executable and providers.
+**Worker requirements** lists job types referenced by service tasks. Select a task to select its published **Image to run**. OpenCode also provides a **Prompt** field. The Playlet worker profile configures the sandbox image, executable and providers.
 
 ### Sandboxed agent
 
-The example [governance file](crates/hackman/agent/governance.json) registers the `agent-review` job. Configure the OpenShell `studio-opencode` template with OpenCode, an admitted model provider, and the [review executable](crates/hackman/agent/review) at `/opt/studio/review`. Set `HACKMAN_GOVERNANCE` to the file when starting the studio. The input envelope contains the task instructions and launch variables. OpenCode uses the model configured in the image. A missing worker surfaces as a Niro incident on the execution. Additional sandbox job types come from the same operator-owned profile.
+Select the published `studio/opencode` image and enter a **Prompt**. Hackman passes the prompt and process variables to OpenCode on stdin. The lab assigns this operator-packaged image a [policy](deploy/lab/governance.json) permitting access to its inference endpoint. The [service image configuration](deploy/lab/service-images.json) pins its OCI digest. A user-registered image runs with the workspace's general image policy.
 
 ### JSON API
 
@@ -114,11 +112,11 @@ curl -sS http://127.0.0.1:4178/api/runs \
 
 ## Verification
 
-`make check` runs formatting, Clippy, Rust tests, workflow simulations and the Playwright suite. `make check-ui` runs the browser suite alone. It starts an isolated host with a temporary workspace and a scripted OpenShell gateway. Supply an installed Chrome via `CHROME=/path/to/chrome` or install Chromium with `cd crates/hackman && npx playwright-core install chromium`. The suite exercises both diagram editors, file import/export, validation and conflict recovery, as well as native, sandboxed, case, human and parked execution paths.
+`make check` runs formatting, Clippy, Rust tests, workflow simulations and the Playwright suite. `make check-ui` runs the browser suite alone. It starts an isolated host with a temporary workspace and a scripted OpenShell gateway. Supply an installed Chrome via `CHROME=/path/to/chrome` or install Chromium with `cd crates/hackman && npx playwright-core install chromium`. The suite exercises both diagram editors, file import/export, validation and conflict recovery, along with sandboxed image tasks, case handling, human decisions and parked execution paths.
 
 ## Playlet
 
-Any BPMN service task can select an admitted OpenShell worker under **Worker to run**. The lab offers ordinary Python code through `python-script` and an OpenCode agent through `agent-review`. A native Rust handler runs in the host. To run its logic in OpenShell, package it as a guest executable and register the corresponding Playlet job type. Human reviews and parked waits are Niro state transitions.
+Hackman registers one image worker implementation. Older job names resolve to packaged images so previously published models use the same execution path. The guest performs the work and the host persists delivery receipts in the demo outbox. Niro owns human reviews and parked waits.
 
 Playlet is a Rust library for executing Niro service tasks in OpenShell sandboxes. Niro owns scheduling, workflow state, incidents and replay. Playlet admits each task against an operator-owned worker profile, runs its executable, collects the guest report and requests sandbox deletion.
 
@@ -130,7 +128,7 @@ Place the Pledge checkout at `../pledge` at the revision in `pledge.rev`. The ho
 2. Bind each service node’s input with `playlet::Binding::new(&node)?.input(&value)`. The guest receives `task_id` and `input` as JSON on stdin. The admitted profile selects the image, executable, arguments, environment and providers.
 3. A text workload publishes stdout as its result. A structured workload writes a report such as `{"status":"success","outputs":{"result":"done"}}`. A failure report can retain partial outputs. A BPMN gateway can route the result to a success or failure branch.
 
-The [document review workflow](examples/document-review.bpmn) combines a native Niro task, a Playlet conversion task and human review. Its [integration test](crates/playlet/tests/mixed_workflow.rs) shows registration, dispatch and replay.
+The standalone Niro interoperability example [document review workflow](examples/document-review.bpmn) combines a native Niro task, a Playlet conversion task and human review. Its [integration test](crates/playlet/tests/mixed_workflow.rs) shows registration, dispatch and replay.
 
 ## Failure and recovery
 
@@ -153,4 +151,4 @@ The cluster checks the current and previous payroll months daily at 9 a.m. Detro
 
 The fixture projects submissions as of the reporting cutoff. Niro dispatches the actual workers. A transaction records each notification in the persistent demo outbox. Repeating a reconciliation returns the original receipt. The worker never initiates a payment.
 
-Open **Executions**, select a run, and choose **Download execution log**. The authenticated endpoint `GET /api/runs/{id}/log` returns JSON Lines containing Niro facts and worker service, task, attempt, duration and outcome. Task output includes each eligibility decision. Finished execution views saved in the audit database survive restarts. The active engine is an in-memory Niro host. Choose **Request triage → Run → Run sandboxed agent** to run an actual OpenCode workload in a VM.
+Open **Executions**, select a run, and choose **Download execution log**. During execution, the diagram header shows the active task, worker phase, and elapsed time. **Worker calls** records each image preparation, sandbox startup, command start, and cleanup with its timestamp. The authenticated endpoint `GET /api/runs/{id}/log` returns those transitions and workflow events as JSON Lines. Task output includes each eligibility decision. Finished execution views saved in the audit database survive restarts. The active engine is an in-memory Niro host. Choose **Request triage → Run → Run sandboxed agent** to run an actual OpenCode workload in a VM.

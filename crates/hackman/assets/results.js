@@ -3,6 +3,36 @@ import { el, btn } from "./diagram.js";
 const title = (key) => key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 const time = (ms) => ms == null ? "" : new Date(ms).toLocaleTimeString();
 
+function duration(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+}
+
+export function executionProgress(run, name) {
+  const calls = run.worker_calls || [];
+  const open = new Map();
+  let completed = 0;
+  for (const call of calls) {
+    const key = JSON.stringify([call.task, call.attempt]);
+    if (call.event === "Worker started") open.set(key, {start: call, latest: call});
+    else if (call.event === "Worker finished") {
+      open.delete(key);
+      if (call.outcome === "completed") completed++;
+    } else if (open.has(key)) open.get(key).latest = call;
+  }
+  const strip = el("div", null, {className:"run-progress"});
+  const terminal = ["Completed", "Failed", "Ended", "Incident"].includes(run.status);
+  if (!terminal) for (const {start, latest} of open.values()) {
+    const line = el("div", null, {className:"live-step"});
+    line.append(el("strong", start.node ? name(start.node) : start.service),
+      el("span", latest.event === "Worker started" ? "Worker accepted task" : latest.event),
+      el("small", duration(Date.now() - start.timestamp_ms) + " elapsed"));
+    strip.append(line);
+  }
+  if (completed) strip.append(el("small", completed + (completed === 1 ? " worker call completed" : " worker calls completed")));
+  return strip;
+}
+
 function valueView(value) {
   if (value === null) return el("span", "null");
   if (Array.isArray(value)) {
@@ -64,6 +94,16 @@ export function resultsPane(board, run, download) {
     if (view === "Output") {
       for (const result of outcomes)
         if (!step.value || result.node === step.value) items.push(outputCard(result, board.name));
+      const active = current.active.filter(id => !step.value || id === step.value);
+      for (const id of active) {
+        const review = current.reviews.find(wait => wait.node === id);
+        const signal = current.signals.find(wait => wait.node === id);
+        let note;
+        if (review) note = "Awaiting human review. Use the Review button above the diagram to record a decision.";
+        else if (signal) note = "Awaiting a message. Use the Resume button above the diagram to deliver it.";
+        else if (current.status === "Running") note = "In progress. Output will appear here when this step finishes.";
+        if (note) items.push(el("p", board.name(id) + " · " + note, {className: "worker-note"}));
+      }
       if (!items.length) {
         const entered = current.events.some(e => e.node === step.value);
         items.push(el("p", step.value && !entered ? "This step has not run." :

@@ -30,7 +30,8 @@ impl Registration {
             "Choose an admitted code runtime."
         );
         ensure!(
-            !self.name.is_empty()
+            !self.name.starts_with("studio/")
+                && !self.name.is_empty()
                 && self.name.len() <= 128
                 && self.name.split('/').all(|s| !s.is_empty()
                     && s.bytes()
@@ -52,7 +53,7 @@ pub struct Filter {
 }
 pub async fn list(State(a): State<App>, Query(f): Query<Filter>) -> Reply {
     Ok(Json(
-        json!({"binding_format":BINDING_FORMAT,"runtimes":a.code_runtimes,"versions":a.store.code_versions(f.name.as_deref())?}),
+        json!({"binding_format":BINDING_FORMAT,"runtimes":a.code_runtimes.iter().filter(|(k,_)|k.as_str()==crate::image::RUNTIME).collect::<BTreeMap<_,_>>(),"versions":a.store.code_versions(f.name.as_deref())?}),
     ))
 }
 pub async fn register(State(a): State<App>, Json(p): Json<Registration>) -> Reply {
@@ -60,7 +61,19 @@ pub async fn register(State(a): State<App>, Json(p): Json<Registration>) -> Repl
         return Err(anyhow::anyhow!("Register an OCI image through /api/images").into());
     }
     p.validate(&a.code_runtimes)?;
-    Ok(Json(json!(a.store.register_code(&p)?)))
+    let mut task = a
+        .services
+        .aliases
+        .get("python-script")
+        .context("Python image is unavailable")?
+        .clone();
+    task.adapter = None;
+    task.command.push(p.source);
+    Ok(Json(json!(a.store.register_code(&Registration {
+        name: p.name,
+        runtime: crate::image::RUNTIME.into(),
+        source: serde_json::to_string(&task).context("Encoding image specification")?
+    })?)))
 }
 pub async fn version(State(a): State<App>, Path(id): Path<i64>) -> Reply {
     Ok(Json(json!(a.store.code_version(id)?)))
@@ -192,7 +205,7 @@ fn input_value(value: &niro::model::value::Value) -> Result<Value> {
         other => Ok(serde_json::to_value(other)?),
     }
 }
-fn input_variables(vars: &niro::model::value::Variables) -> Result<Value> {
+pub(crate) fn input_variables(vars: &niro::model::value::Variables) -> Result<Value> {
     Ok(Value::Object(
         vars.iter()
             .map(|(key, val)| Ok((key.as_str().to_owned(), input_value(val)?)))
@@ -200,53 +213,117 @@ fn input_variables(vars: &niro::model::value::Variables) -> Result<Value> {
     ))
 }
 
+#[derive(Clone)]
 pub struct CodeWorker {
+    pub audit: Arc<crate::audit::Audit>,
     pub store: Arc<Store>,
     pub playlet: Playlet,
+    pub services: Arc<crate::services::Services>,
+    pub outbox: std::path::PathBuf,
 }
 impl CodeWorker {
-    fn pinned_job(&self, job: &Job) -> Result<(Playlet, Job)> {
+    fn workload(&self, job: &Job, node: &str) -> Result<(crate::image::Workload, String)> {
+        let name = job.job.as_str();
+        if name == crate::image::RUNTIME || name == "python-script" {
+            let (source, handle) = self.store.pinned_code(job.instance.as_str(), node, name)?;
+            if name == crate::image::RUNTIME {
+                return Ok((serde_json::from_str(&source)?, handle));
+            }
+            let mut task = self
+                .services
+                .aliases
+                .get(name)
+                .context("Missing Python image")?
+                .clone();
+            task.command.push(source);
+            return Ok((task, handle));
+        }
+        Ok((
+            self.services
+                .aliases
+                .get(name)
+                .context("Missing service image")?
+                .clone(),
+            self.services
+                .handles
+                .get(name)
+                .context("Missing image handle")?
+                .clone(),
+        ))
+    }
+    async fn execute(&self, job: &Job) -> Result<JobOutcome> {
         let (activity, _) = job
             .task
             .opened(&job.instance)
             .context("Invalid task instance")?;
-        let (source, handle) = self.store.pinned_code(
-            job.instance.as_str(),
-            activity.node().as_str(),
-            job.job.as_str(),
-        )?;
         let binding = Binding::new(activity.node())?;
-        let mut work = job.clone();
-        let variables = input_variables(&job.variables)?;
-        let (worker, payload) = if job.job.as_str() == crate::image::RUNTIME {
-            let task: crate::image::Workload = serde_json::from_str(&source)?;
-            let worker = self
-                .playlet
-                .with_image(&task.image, &[&task.command[0], &task.workdir])?;
-            (
-                worker,
-                json!({"task":task,"handle":handle,"variables":variables}),
-            )
+        let (task, handle) = self.workload(job, activity.node().as_str())?;
+        let adapter = task.adapter.as_deref().unwrap_or_default();
+        let worker = if adapter == crate::model::AGENT {
+            self.services
+                .agent
+                .as_ref()
+                .context("OpenCode image policy is unavailable")?
         } else {
-            (
-                self.playlet.clone(),
-                json!({"source":source,"handle":handle,"variables":variables}),
-            )
+            &self.playlet
         };
-        work.variables = binding.input(&payload);
-        Ok((worker, work))
+        let worker = worker.with_image(
+            &task.image,
+            &[
+                task.command.first().context("Missing image command")?,
+                &task.workdir,
+            ],
+        )?;
+        let variables = match adapter {
+            crate::model::AGENT => {
+                let prompt = binding
+                    .arguments(&job.variables)?
+                    .and_then(|v| v.get("prompt").cloned())
+                    .unwrap_or_default();
+                let mut vars = input_variables(&job.variables)?;
+                if let Some(obj) = vars.as_object_mut() {
+                    obj.remove(&format!("{}_input", activity.node().as_str()));
+                }
+                json!({"prompt":prompt,"variables":vars})
+            }
+            gha::process::JOB_TYPE => binding
+                .arguments(&job.variables)?
+                .context("Missing Actions plan")?,
+            _ => input_variables(&job.variables)?,
+        };
+        let mut request = job.clone();
+        request.job = niro::model::text::JobType::new(crate::image::RUNTIME)?;
+        request.variables =
+            binding.input(&json!({"task":task,"handle":handle,"variables":variables}));
+        let audit = self.audit.clone();
+        let original = job.clone();
+        let outcome = worker
+            .work_with_progress(&request, move |phase| {
+                audit.record(&original, phase, None, None);
+            })
+            .await;
+        if crate::builtins::JOBS.contains(&adapter)
+            && let JobOutcome::Completed { variables } = &outcome
+        {
+            return crate::builtins::complete(
+                adapter,
+                &self.outbox,
+                binding.report(variables)?.context("Missing image report")?,
+            );
+        }
+        Ok(outcome)
     }
 }
 impl Worker for CodeWorker {
     fn work<'a>(&'a self, job: &'a Job) -> Working<'a> {
         Box::pin(async move {
-            match self.pinned_job(job) {
-                Ok((worker, work)) => worker.work(&work).await,
-                Err(e) => {
-                    eprintln!("Code binding refused for {}: {e:#}", job.task.as_str());
-                    JobOutcome::Refused
+            self.execute(job).await.unwrap_or_else(|e| {
+                eprintln!("Image task {} failed: {e:#}", job.task.as_str());
+                JobOutcome::Failed {
+                    code: niro::model::text::ErrorCode::new("STUDIO_IMAGE_TASK_FAILED")
+                        .expect("static code"),
                 }
-            }
+            })
         })
     }
 }

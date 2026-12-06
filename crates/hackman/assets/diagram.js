@@ -14,8 +14,7 @@ const bindings = {
 const bpmn = [
   ["Start", "○", "StartEvent"],
   ["End", "◉", "EndEvent"],
-  ["Native task", "⚙", "ServiceTask", "native"],
-  ["Sandbox task", null, "ServiceTask", "sandbox"],
+  ["Service task", "⚙", "ServiceTask"],
   ["Human review", "♙", "UserTask"],
   ["Park for message", "✉", "ReceiveTask"],
   ["Decision", "◇", "ExclusiveGateway"],
@@ -69,61 +68,6 @@ async function viewer(kind) {
   }
   return viewers[kind];
 }
-const svg = (tag, attrs) => {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attrs))
-    node.setAttribute(key, value);
-  return node;
-};
-function sandboxIcon(size) {
-  const icon = svg("svg", {
-    width: size,
-    height: size,
-    viewBox: "0 0 20 20",
-    "aria-hidden": "true",
-  });
-  icon.append(
-    svg("path", {
-      d: "M10 2 17 5v5c0 4-3 6.5-7 8-4-1.5-7-4-7-8V5Z M7 8l2 2-2 2m4 0h2",
-      fill: "none",
-      stroke: "currentColor",
-      "stroke-width": 1.6,
-      "stroke-linejoin": "round",
-      "stroke-linecap": "round",
-    }),
-  );
-  return icon;
-}
-function renderSandboxTasks(editor, jobTypes) {
-  const renderer = editor.get("bpmnRenderer");
-  editor.on("render.shape", 1500, ({ element, gfx, attrs }) => {
-    if (
-      element.type !== "bpmn:ServiceTask" ||
-      !jobTypes.includes(element.businessObject.get("niro:jobType"))
-    )
-      return;
-    // Keep BPMN task geometry, labels and activity markers. Supply the worker-specific icon.
-    const task = Object.create(element, { type: { value: "bpmn:Task" } });
-    const body = renderer.drawShape(gfx, task, {
-      ...attrs,
-      fill: "#f4efff",
-      stroke: "#64458e",
-    });
-    const badge = svg("g", {
-      class: "sandbox-badge",
-      transform: "translate(5,-9)",
-      "pointer-events": "none",
-    });
-    const icon = sandboxIcon(13);
-    icon.setAttribute("x", 4);
-    icon.setAttribute("y", 2);
-    const label = svg("text", { x: 20, y: 12 });
-    label.textContent = "Sandbox";
-    badge.append(svg("rect", { width: 64, height: 17, rx: 5 }), icon, label);
-    gfx.append(badge);
-    return body;
-  });
-}
 export async function diagram({ model, library, readonly, changed, error, inspect, chooseImage }) {
   const kind = model.kind,
     process = kind === "bpmn";
@@ -146,7 +90,6 @@ export async function diagram({ model, library, readonly, changed, error, inspec
             err ? reject(err) : resolve(result),
           ),
         );
-  if (process) renderSandboxTasks(editor, library.sandbox_types);
   let xml = model.xml;
   if (process) {
     const doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -225,16 +168,11 @@ export async function diagram({ model, library, readonly, changed, error, inspec
   }
   const modeling = get("modeling"),
     factory = get("elementFactory");
-  function shape([name, , type, worker]) {
+  function shape([name, , type]) {
     if (!process) return factory.createPlanItemShape("cmmn:" + type);
     const bo = get("bpmnFactory").create("bpmn:" + type, { name });
-    if (worker)
-      bo.set(
-        "niro:jobType",
-        worker === "native"
-          ? library.native[0]
-          : (library.sandbox.includes("oci-image") ? "oci-image" : library.sandbox[0] || library.agent_type),
-      );
+    if (type === "ServiceTask" && library.sandbox.includes("oci-image"))
+      bo.set("niro:jobType", "oci-image");
     return factory.createShape({
       type: bo.$type,
       businessObject: bo,
@@ -308,11 +246,8 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       draggable: true,
       title: "Place " + spec[0],
     });
-    if (spec[3] === "sandbox") button.classList.add("sandbox-tool");
     button.append(
-      spec[3] === "sandbox"
-        ? sandboxIcon(19)
-        : el("span", spec[1], { ariaHidden: "true" }),
+      el("span", spec[1], { ariaHidden: "true" }),
       document.createTextNode(spec[0]),
     );
     const begin = (e) => {
@@ -335,7 +270,6 @@ export async function diagram({ model, library, readonly, changed, error, inspec
   btn(tools, "Connect", (e) => get("globalConnect").toggle(e));
   const panel = document.querySelector("#properties");
   const codeRef = bo => bo.documentation?.find(d => d.textFormat === library.code.binding_format)?.text || "";
-  const withoutCodeRef = bo => (bo.documentation || []).filter(d => d.textFormat !== library.code.binding_format);
   function properties(element) {
     panel.replaceChildren();
     document.querySelector("#inspector").classList.toggle("editing-step", Boolean(element?.parent));
@@ -396,7 +330,7 @@ export async function diagram({ model, library, readonly, changed, error, inspec
               el(
                 "li",
                 job +
-                  ([...library.native, ...library.sandbox].includes(job)
+                  (library.sandbox.includes(job)
                     ? " · Registered"
                     : " · Unavailable"),
               ),
@@ -457,90 +391,59 @@ export async function diagram({ model, library, readonly, changed, error, inspec
       const current = bo.get("niro:jobType") || "";
       panel.dataset.binding = current;
       panel.dataset.codeRef = codeRef(bo);
-      const binding = field(panel, "Worker to run", el("select"));
-      binding.append(el("option", "Choose a worker", { value: "" }));
-      const registered = [...library.native, ...library.sandbox];
-      for (const [label, jobs] of [
-        ["Native workers", library.native],
-        ["Sandbox workers", library.sandbox],
-        ["Unavailable workers", [...new Set([...library.sandbox_types, current])].filter(job => job && !registered.includes(job))],
-      ]) {
-        if (!jobs.length) continue;
-        const group = el("optgroup", null, { label });
-        for (const job of jobs) group.append(el("option", job, { value: job }));
-        binding.append(group);
+      const pinned = codeRef(bo);
+      const selected = pinned || library.image_handles[current] || "";
+      const documents = bo.documentation || [];
+      const promptFormat = "application/vnd.hackman.prompt";
+      const planFormat = "application/vnd.hackman.actions";
+      const instructions = documents.find(d => d.textFormat !== library.code.binding_format);
+      const versions = field(panel, "Image to run", el("select"));
+      versions.append(new Option("Choose a published image", ""));
+      for (const version of library.code.versions.filter(v => v.published && (
+        v.handle === selected || (v.runtime === "oci-image" && (!v.handle.startsWith("studio/") || v.handle.startsWith("studio/opencode@")))
+      ))) {
+        versions.add(new Option(version.handle, version.handle));
       }
-      const custom = el("option", "Enter a job type…");
-      binding.append(custom);
-      binding.value = current;
-      const setJob = (job) => {
-        modeling.updateProperties(s, { "niro:jobType": job, documentation: withoutCodeRef(bo) });
+      if (selected && !Array.from(versions.options).some(o => o.value === selected))
+        versions.add(new Option(selected + " · unavailable", selected));
+      versions.value = selected;
+      const agent = handle => handle.startsWith("studio/opencode@");
+      const actions = handle => handle.startsWith("studio/gha-job@");
+      const bindVersion = handle => {
+        const docs = [];
+        if (handle) docs.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:handle}));
+        if (instructions && ((agent(selected) && agent(handle)) || (actions(selected) && actions(handle))))
+          docs.push(get("moddle").create("bpmn:Documentation", {textFormat:agent(handle) ? promptFormat : planFormat,text:instructions.text}));
+        modeling.updateProperties(s, {"niro:jobType":"oci-image",documentation:docs});
       };
-      binding.onchange = () => {
-        if (binding.selectedOptions[0] !== custom) return setJob(binding.value);
-        const input = field(panel, "Custom job type", el("input", null, { value: current }));
-        binding.after(input.labels[0], input);
-        input.focus();
-        input.select();
-        input.onchange = () => setJob(input.value.trim());
-      };
-      if (current) panel.append(el("p",
-        library.native.includes(current) ? "Runs the registered native handler." :
-        current === "oci-image" ? "Runs the selected image in an OpenShell VM." :
-        library.sandbox.includes(current) ? "Sandbox executable · " + library.sandbox_programs[current] :
-        "This job type has no registered worker in this workspace."));
-      const isCode = Object.hasOwn(library.code.runtimes, current);
-      if (isCode) {
-        const imageTask = current === "oci-image";
-        const versions = field(panel,imageTask ? "Image version" : "Code version",el("select"));
-        versions.append(new Option("Choose a published version",""));
-        const pinned = codeRef(bo);
-        for (const version of library.code.versions.filter(v => v.published && v.runtime === current))
-          versions.add(new Option(version.handle,version.handle));
-        if (pinned && !Array.from(versions.options).some(o => o.value === pinned))
-          versions.add(new Option(pinned + " · unavailable",pinned));
-        versions.value = pinned;
-        const bindVersion = handle => {
-          const documentation = withoutCodeRef(bo);
-          if (handle) documentation.push(get("moddle").create("bpmn:Documentation", {textFormat:library.code.binding_format,text:handle}));
-          modeling.updateProperties(s,{documentation});
-        };
-        versions.onchange = () => bindVersion(versions.value);
-        if (imageTask) btn(panel, "Register image", () => chooseImage(version => {
-          if (!library.code.versions.some(v => v.id === version.id)) library.code.versions.push(version);
-          bindVersion(version.handle);
-        }));
-      }
-      const isActions = bo.get("niro:jobType") === library.gha_type;
-      const instructions = bo.documentation?.[0]?.text || "";
-      let docParent = panel;
-      if (isActions) {
-        try {
-          const job = JSON.parse(instructions);
-          if (Array.isArray(job.steps)) {
+      versions.onchange = () => bindVersion(versions.value);
+      if (library.sandbox.includes("oci-image")) btn(panel, "Register image", () => chooseImage(version => {
+        if (!library.code.versions.some(v => v.id === version.id)) library.code.versions.push(version);
+        bindVersion(version.handle);
+      }));
+      panel.append(el("small", current && !library.sandbox.includes(current)
+        ? "The image worker for this task is unavailable."
+        : "The selected image runs in an isolated OpenShell sandbox."));
+      const isActions = current === library.gha_type || actions(selected);
+      if (agent(selected) || current === library.agent_type || isActions) {
+        let docParent = panel;
+        if (isActions) {
+          try {
+            const plan = JSON.parse(instructions?.text || "");
             panel.append(el("h3", "Job steps"));
             const steps = el("ol");
-            for (const step of job.steps)
-              steps.append(el("li", step.name || step.run || step.uses));
+            for (const step of plan.steps) steps.append(el("li", step.name || step.run || step.uses));
             panel.append(steps);
-          }
-        } catch {}
-        docParent = el("details");
-        docParent.append(el("summary", "Job configuration"));
-        panel.append(docParent);
-      }
-      if (!isCode && !library.native.includes(current)) {
-        const docs = field(
-          docParent,
-          isActions ? "Job plan (JSON)" : "Task instructions",
-          el("textarea", null, { value: instructions }),
-        );
-        docs.onchange = () =>
-          modeling.updateProperties(s, {
-            documentation: [
-              get("moddle").create("bpmn:Documentation", { text: docs.value }),
-            ],
-          });
+          } catch {}
+          docParent = el("details");
+          docParent.append(el("summary", "Job configuration"));
+          panel.append(docParent);
+        }
+        const input = field(docParent, isActions ? "Job plan (JSON)" : "Prompt", el("textarea", null, {value:instructions?.text || ""}));
+        input.onchange = () => modeling.updateProperties(s, {documentation:[
+          ...documents.filter(d => d !== instructions),
+          get("moddle").create("bpmn:Documentation", {textFormat:isActions ? planFormat : promptFormat,text:input.value}),
+        ]});
       }
     }
     if (process && bo.$type === "bpmn:UserTask") {

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -126,6 +126,7 @@ impl OpenShell {
         body: Vec<u8>,
         seconds: u32,
         image: Option<&str>,
+        progress: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<Report, Fault> {
         let dir = tempfile::tempdir().map_err(|e| Fault::Provision(e.into()))?;
         let policy = dir.path().join("policy.json");
@@ -133,6 +134,7 @@ impl OpenShell {
             serde_json::to_vec(&launch.settings.policy).map_err(|e| Fault::Provision(e.into()))?;
         std::fs::write(&policy, bytes).map_err(|e| Fault::Provision(e.into()))?;
         if let Some(reference) = image {
+            progress("Preparing image filesystem");
             let archive = dir.path().join("workload.tar.gz");
             crate::image::stage(reference, &archive)
                 .await
@@ -143,7 +145,8 @@ impl OpenShell {
             .create(name, &policy, &launch, seconds)
             .map_err(Fault::Provision)?;
         if image.is_some() {
-            let output = exchange(create, body).await?;
+            progress("Starting sandbox");
+            let output = exchange(create, body, Some(progress)).await?;
             let report = output
                 .split(|b| *b == b'\n')
                 .filter_map(|line| line.strip_prefix(b"PLAYLET_RESULT "))
@@ -176,7 +179,7 @@ impl OpenShell {
         ])
         .arg(&launch.entry.program)
         .args(&launch.entry.args);
-        let bytes = exchange(cmd, body).await?;
+        let bytes = exchange(cmd, body, None).await?;
         result(launch.entry.output, bytes).map_err(Fault::Output)
     }
 
@@ -191,7 +194,12 @@ impl OpenShell {
     }
 }
 
-async fn exchange(mut cmd: Command, body: Vec<u8>) -> Result<Vec<u8>, Fault> {
+type Progress<'a> = &'a (dyn Fn(&str) + Send + Sync);
+async fn exchange(
+    mut cmd: Command,
+    body: Vec<u8>,
+    progress: Option<Progress<'_>>,
+) -> Result<Vec<u8>, Fault> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -209,7 +217,18 @@ async fn exchange(mut cmd: Command, body: Vec<u8>) -> Result<Vec<u8>, Fault> {
             }
         },
         async {
-            (&mut stdout).take(MAX + 1).read_to_end(&mut output).await?;
+            let mut stream = BufReader::new((&mut stdout).take(MAX + 1));
+            loop {
+                let offset = output.len();
+                if stream.read_until(b'\n', &mut output).await? == 0 {
+                    break;
+                }
+                if output[offset..].trim_ascii() == b"PLAYLET_STARTED"
+                    && let Some(notify) = progress
+                {
+                    notify("Running image command");
+                }
+            }
             if output.len() > MAX as usize {
                 // Keep draining so that a full pipe cannot hide the terminal exit.
                 tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await?;
