@@ -156,6 +156,7 @@ fn routes(app: App) -> Router {
         .route("/api/import/gha", post(import_gha))
         .route("/api/models/{id}", get(draft).put(save))
         .route("/api/models/{id}/publish", post(publish))
+        .route("/api/models/{id}/versions/{version}", get(publication))
         .route("/api/validate", post(validate))
         .route("/api/runs", get(runs).post(start))
         .route("/api/runs/{id}", get(inspect))
@@ -223,8 +224,14 @@ async fn library(State(a): State<App>) -> Reply {
             _ => None,
         })
         .collect();
+    let sandbox_types: std::collections::BTreeSet<_> = a
+        .sandbox
+        .iter()
+        .map(String::as_str)
+        .chain([AGENT, gha::process::JOB_TYPE])
+        .collect();
     Ok(Json(
-        json!({"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
+        json!({"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]
@@ -268,6 +275,12 @@ async fn import_gha(State(a): State<App>, Json(p): Json<Import>) -> Reply {
 }
 async fn draft(State(a): State<App>, Path(id): Path<String>) -> Reply {
     Ok(Json(a.store.draft(&id)?))
+}
+async fn publication(State(a): State<App>, Path((id, version)): Path<(String, i64)>) -> Reply {
+    let model = a.store.release(&id, version)?;
+    Ok(Json(
+        json!({"model":model,"triage_example":id == "triage" && model.xml == BPMN}),
+    ))
 }
 #[derive(Deserialize)]
 struct Edit {

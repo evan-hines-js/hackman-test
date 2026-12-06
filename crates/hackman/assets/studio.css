@@ -254,6 +254,23 @@ h2 {
   font-size: 12px;
   cursor: grab;
 }
+#palette .sandbox-tool {
+  color: #56377e;
+  background: #f4efff;
+  border-color: #bea8d7;
+}
+.sandbox-badge {
+  color: white;
+}
+.sandbox-badge rect {
+  fill: #64458e;
+}
+.sandbox-badge text {
+  fill: white;
+  font:
+    600 10px system-ui,
+    sans-serif;
+}
 #palette button span {
   font-size: 18px;
   color: #366c59;
@@ -433,4 +450,26 @@ dialog label textarea {
   display: block;
   margin-top: 5px;
   font-weight: 400;
+}
+
+.task-output {
+  border-left: 3px solid #277563;
+  padding: 4px 12px;
+  margin: 12px 0;
+}
+.task-output small {
+  display: block;
+  margin-top: 8px;
+}
+.task-output pre {
+  margin: 3px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#properties details {
+  margin: 16px 0;
+}
+.worker-note {
+  border-left: 3px solid #bb7f19;
+  padding-left: 10px;
 }

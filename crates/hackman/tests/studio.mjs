@@ -47,35 +47,49 @@ const policy = {
   exceptions: [],
 };
 await writeFile(path.join(dir, "policy"), JSON.stringify(policy));
-const server = spawn(exe, [], {
-  env: {
-    ...process.env,
-    HACKMAN_PORT: "0",
-    HACKMAN_DATA: dir,
-    HACKMAN_OPENSHELL: gateway,
-    HACKMAN_GOVERNANCE: path.join(dir, "policy"),
-  },
-  stdio: ["ignore", "ignore", "pipe"],
-});
-let errors = "";
-const listening = new Promise((resolve, reject) => {
-  server.stderr.on("data", (b) => {
-    errors += b;
-    const m = errors.match(/listening at (http:\/\/127\.0\.0\.1:\d+)/);
-    if (m) resolve(m[1]);
+function startStudio(environment) {
+  const server = spawn(exe, [], {
+    env: {
+      ...process.env,
+      HACKMAN_PORT: "0",
+      ...environment,
+      HACKMAN_GOVERNANCE: environment.HACKMAN_GOVERNANCE,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
   });
-  server.once("error", reject);
-  server.once("exit", (code) =>
-    reject(Error("Server exited " + code + " " + errors)),
-  );
+  let errors = "";
+  const listening = new Promise((resolve, reject) => {
+    server.stderr.on("data", (b) => {
+      errors += b;
+      const m = errors.match(/listening at (http:\/\/127\.0\.0\.1:\d+)/);
+      if (m) resolve(m[1]);
+    });
+    server.once("error", reject);
+    server.once("exit", (code) =>
+      reject(Error("Server exited " + code + " " + errors)),
+    );
+  });
+  return {
+    server,
+    ready: Promise.race([
+      listening,
+      delay(18000, null, { ref: false }).then(() => {
+        throw Error("Startup timeout " + errors);
+      }),
+    ]),
+  };
+}
+const configured = startStudio({
+  HACKMAN_DATA: dir,
+  HACKMAN_GOVERNANCE: path.join(dir, "policy"),
+  HACKMAN_OPENSHELL: gateway,
 });
+const offline = startStudio({ HACKMAN_DATA: path.join(dir, "offline") });
 let browser;
 try {
-  const base = await Promise.race([
-    listening,
-    delay(18000, null, { ref: false }).then(() => {
-      throw Error("Startup timeout " + errors);
-    }),
+  const [base, offlineBase] = await Promise.all([
+    configured.ready,
+    offline.ready,
   ]);
   async function api(p, method = "GET", body) {
     const res = await fetch(base + "/api/" + p, {
@@ -117,15 +131,41 @@ try {
   await page
     .getByText("Start a published model to see its executions here.")
     .waitFor();
+  await page.goto(offlineBase);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const routes = page.getByLabel("Execution path");
+  assert.ok(await routes.locator('option[value="agent"]').isDisabled());
+  await page.getByText(/No worker is registered/).waitFor();
+  await routes.selectOption("human");
+  await page.getByRole("button", { name: "Start execution" }).click();
+  await page.getByRole("button", { name: /Review ·/ }).waitFor();
+  await page.goto(offlineBase);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.getByLabel("Request text").fill("hello world");
+  await page.getByRole("button", { name: "Start execution" }).click();
+  await page
+    .locator(".task-output")
+    .getByText("2 words · 11 characters")
+    .waitFor();
+  await page.goto(offlineBase);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await routes.selectOption("custom");
+  await page.getByLabel("Input variables (JSON)").fill('{"route":"agent"}');
+  await page.getByRole("button", { name: "Start execution" }).click();
+  await page
+    .locator("#dialog-error")
+    .getByText(/Choose native execution or human review/)
+    .waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
   const direct = await launch("triage", {
       route: "native",
       text: "hello world",
     }),
     done = await until(direct, (r) => r.status === "Completed");
-  assert.equal(done.outputs.summary, "2 words · 11 characters");
+  assert.equal(done.variables.summary, "2 words · 11 characters");
   assert.ok(
     done.events.some((e) => e.node === "native"),
-    "native event missing: " + errors,
+    "native event missing",
   );
   const agent = await launch("triage", { route: "agent", text: "hello" });
   await until(agent, (r) => r.status === "Completed");
@@ -185,8 +225,9 @@ try {
   assert.match((await api("models/case-review")).model.xml, /Edited review/);
   const source =
     "name: Ship sample\njobs:\n  build:\n    runs-on: test\n    steps: [{run: echo build}]\n  verify:\n    needs: build\n    runs-on: test\n    steps: [{run: echo verify}]\n";
-  const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Import workflow" }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByLabel("Workflow file").click();
   await (
     await chooser
   ).setFiles({
@@ -194,6 +235,7 @@ try {
     mimeType: "text/yaml",
     buffer: Buffer.from(source),
   });
+  await page.getByRole("button", { name: "Import as BPMN" }).click();
   await page.getByRole("heading", { name: "Ship sample" }).waitFor();
   await page.getByRole("button", { name: "Publish", exact: true }).click();
   await page.getByText("Published version 1.").waitFor();
@@ -214,6 +256,32 @@ try {
   const sent = JSON.parse(await readFile(path.join(dir, "input"), "utf8"));
   assert.equal(sent.input.job.key, "verify");
   assert.deepEqual(sent.input.event, { ref: "sample" });
+  assert.equal(await page.locator(".task-output").count(), 2);
+  await page.getByRole("button", { name: "Import workflow" }).click();
+  await page.getByLabel("GitHub Actions YAML").fill("jobs: {}");
+  await page.getByRole("button", { name: "Import as BPMN" }).click();
+  await page
+    .locator("#dialog-error")
+    .getByText(/no jobs/)
+    .waitFor();
+  await page.getByLabel("Workflow file").setInputFiles({
+    name: "paste.yml",
+    mimeType: "text/yaml",
+    buffer: Buffer.from(source),
+  });
+  await page.waitForFunction(
+    (expected) =>
+      document.querySelector("#fields textarea")?.value === expected,
+    source,
+  );
+  await page
+    .getByLabel("GitHub Actions YAML")
+    .fill(source.replace("Ship sample", "Paste sample"));
+  await page.getByRole("button", { name: "Import as BPMN" }).click();
+  await page.getByRole("heading", { name: "Paste sample" }).waitFor();
+  await page.locator('.djs-shape[data-element-id="job0"] .djs-hit-all').click();
+  await page.getByRole("heading", { name: "Job steps" }).waitFor();
+  await page.getByText("echo build", { exact: true }).waitFor();
   const manual = await launch("triage", { route: "human" });
   await page.goto(base + "/executions/" + manual);
   await page.getByRole("button", { name: /Review ·/ }).click();
@@ -240,10 +308,13 @@ try {
   );
 } finally {
   await browser?.close();
-  if (server.exitCode === null) {
-    const exited = once(server, "exit");
-    server.kill();
-    await exited;
-  }
+  await Promise.all(
+    [configured, offline].map(async ({ server }) => {
+      if (server.exitCode !== null || server.signalCode) return;
+      const exited = once(server, "exit");
+      server.kill();
+      await exited;
+    }),
+  );
   await rm(dir, { force: true, recursive: true });
 }

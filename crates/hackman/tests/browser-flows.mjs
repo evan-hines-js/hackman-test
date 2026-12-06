@@ -44,8 +44,10 @@ export async function browserFlows({ page, base, api }) {
   async function launch(id, variables) {
     await open(id);
     await button("Run").click();
-    if (variables !== undefined)
+    if (variables !== undefined) {
+      if (id === "triage") await field("Execution path").selectOption("custom");
       await field("Input variables (JSON)").fill(JSON.stringify(variables));
+    }
     await button("Start execution").click();
     await page.waitForURL("**/executions/*");
     return model();
@@ -183,6 +185,14 @@ export async function browserFlows({ page, base, api }) {
   await page.getByRole("heading", { name: "Route editor" }).waitFor();
   await button("Validate").waitFor();
   const routeId = model();
+  await shape("agent").locator(".sandbox-badge").waitFor();
+  assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
+  await clickShape(shape("native"));
+  await field("Worker job type").fill("agent-review");
+  await field("Worker job type").press("Tab");
+  await shape("native").locator(".sandbox-badge").waitFor();
+  await button("Undo").click();
+  assert.equal(await shape("native").locator(".sandbox-badge").count(), 0);
   const line = page
     .locator('.djs-connection[data-element-id="to_human"] .djs-hit')
     .last();
@@ -281,6 +291,7 @@ export async function browserFlows({ page, base, api }) {
   await state("Completed");
   await open("triage");
   await button("Run").click();
+  await field("Execution path").selectOption("custom");
   await field("Input variables (JSON)").fill("{");
   await button("Start execution").click();
   await page.locator("#dialog-error").waitFor();
@@ -303,9 +314,21 @@ export async function browserFlows({ page, base, api }) {
   await launch("triage", { text: "hello modeler", route: "native" });
   await state("Completed");
   assert.match(await page.locator("#properties").innerText(), /2 words/);
-  await launch("triage", { text: "analyze", route: "agent" });
+  await open("triage");
+  await button("Run").click();
+  await field("Execution path").selectOption("agent");
+  await field("Request text").fill("analyze");
+  await button("Start execution").click();
+  await page.waitForURL("**/executions/*");
   await state("Completed");
-  assert.match(await page.locator("#properties").innerText(), /Test reply/);
+  await shape("agent").locator(".sandbox-badge").waitFor();
+  assert.match(await page.locator(".task-output").innerText(), /Test reply/);
+  const [output] = await Promise.all([
+    page.waitForEvent("download"),
+    button("Download outputs").click(),
+  ]);
+  const records = JSON.parse(await readFile(await output.path(), "utf8"));
+  assert.deepEqual(records[0].outputs, { answer: "Test reply" });
   await launch("triage", { route: "native" });
   await state("Incident");
   assert.match(await page.locator("#properties").innerText(), /inputs/);

@@ -120,34 +120,122 @@ async function historyPage() {
   await refresh();
   setInterval(safely(refresh), 3000);
 }
-function launch(draft) {
+function publishedTasks(model) {
+  const xml = new DOMParser().parseFromString(model.xml, "application/xml");
+  return [
+    ...xml.getElementsByTagNameNS(
+      "http://www.omg.org/spec/BPMN/20100524/MODEL",
+      "serviceTask",
+    ),
+  ].map((task) => ({
+    id: task.getAttribute("id"),
+    name: task.getAttribute("name") || task.getAttribute("id"),
+    job: task.getAttributeNS("urn:niro:bpmn:1", "jobType"),
+  }));
+}
+const unavailable = (job) =>
+  `No worker is registered for “${job}” in this workspace.`;
+async function launch(draft, library) {
+  const { model, triage_example } = await json(
+    `/api/models/${draft.id}/versions/${draft.version}`,
+  );
+  const jobs = publishedTasks(model);
+  const missing = jobs.filter(
+    (t) => t.job && ![...library.native, ...library.sandbox].includes(t.job),
+  );
+  const agentAvailable = library.sandbox.includes(library.agent_type);
   modal(
-    "Run " + draft.model.name,
+    "Run " + model.name,
     (p) => {
-      if (draft.model.kind === "cmmn") {
-        p.append(
-          el("p", "Open a case on published version " + draft.version + "."),
-        );
-        return {};
-      }
-      return {
-        vars: field(
+      p.append(el("small", "Published version " + draft.version));
+      if (model.kind === "cmmn") return {};
+      let path;
+      if (triage_example) {
+        path = field(
           p,
-          "Input variables (JSON)",
-          el("textarea", null, {
-            value: JSON.stringify(
-              draft.id === "triage"
-                ? { route: "human", text: "Review the submitted request." }
-                : {},
+          "Execution path",
+          select([
+            ["native", "Run native task · Summarize text"],
+            ["human", "Send to human review"],
+            [
+              "agent",
+              agentAvailable
+                ? "Run sandboxed agent"
+                : "Run sandboxed agent · Worker unavailable",
+            ],
+            ["custom", "Custom variables"],
+          ]),
+        );
+      }
+      const request = path
+        ? field(
+            p,
+            "Request text",
+            el("textarea", null, { value: "Review the submitted request." }),
+          )
+        : null;
+      const advanced = el("div");
+      p.append(advanced);
+      const vars = field(
+        advanced,
+        "Input variables (JSON)",
+        el("textarea", null, { value: "{}" }),
+      );
+      if (path) {
+        let previous = path.value;
+        advanced.hidden = true;
+        path.onchange = () => {
+          if (previous !== "custom")
+            vars.value = JSON.stringify(
+              { route: previous, text: request.value },
               null,
               2,
-            ),
-          }),
-        ),
-      };
+            );
+          if (previous === "custom" && path.value !== "custom") {
+            try {
+              const data = JSON.parse(vars.value);
+              if (typeof data?.text === "string") request.value = data.text;
+            } catch {}
+          }
+          previous = path.value;
+          advanced.hidden = path.value !== "custom";
+          request.hidden = !advanced.hidden;
+          request.labels[0].hidden = request.hidden;
+        };
+        path.querySelector('option[value="agent"]').disabled = !agentAvailable;
+      }
+      for (const job of new Set(missing.map((t) => t.job))) {
+        p.append(
+          el(
+            "p",
+            unavailable(job) +
+              (triage_example
+                ? " Native execution and human review are available."
+                : " A path reaching this task needs that worker."),
+            { className: "worker-note" },
+          ),
+        );
+      }
+      return { vars, path, request };
     },
     async (f) => {
-      const variables = f.vars ? JSON.parse(f.vars.value) : {};
+      const variables =
+        f.path && f.path.value !== "custom"
+          ? { route: f.path.value, text: f.request.value }
+          : f.vars
+            ? JSON.parse(f.vars.value)
+            : {};
+      if (
+        !variables ||
+        Array.isArray(variables) ||
+        typeof variables !== "object"
+      )
+        throw Error("Enter a JSON object for the input variables.");
+      if (triage_example && variables.route === "agent" && !agentAvailable)
+        throw Error(
+          unavailable(library.agent_type) +
+            " Choose native execution or human review.",
+        );
       const r = await json("/api/runs", "POST", {
         model_id: draft.id,
         version: draft.version,
@@ -205,7 +293,7 @@ async function editPage(id, library) {
   });
   command("Save draft", () => save(false));
   command("Publish", () => save(true));
-  const run = command("Run", () => launch(draft), {
+  const run = command("Run", () => launch(draft, library), {
     className: "primary",
     disabled: !draft.version,
   });
@@ -214,17 +302,14 @@ async function editPage(id, library) {
     "Export",
     safely(async () => {
       const xml = await board.xml();
-      const url = URL.createObjectURL(
-        new Blob([xml], { type: "application/xml" }),
-      );
-      const a = el("a", null, {
-        download: model.name + "." + model.kind,
-        href: url,
-      });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      download(model.name + "." + model.kind, xml, "application/xml");
     }),
   );
+}
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  el("a", null, { download: name, href: url }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 async function execution(id, library) {
   $("elements").hidden = true;
@@ -263,11 +348,74 @@ async function execution(id, library) {
       action === "review" ? "Complete" : "Deliver",
     );
   }
+  const tasks = publishedTasks(model);
   function paint(r) {
     const p = $("properties");
     p.replaceChildren(el("strong", r.status, { className: "status" }));
     board.mark(r);
+    if (r.status === "Incident") {
+      for (const task of tasks.filter(
+        (t) =>
+          r.active.includes(t.id) &&
+          t.job &&
+          ![...library.native, ...library.sandbox].includes(t.job),
+      )) {
+        p.append(
+          el(
+            "p",
+            task.name +
+              ": " +
+              unavailable(task.job) +
+              " Configure its worker profile before starting this path again.",
+            { className: "worker-note" },
+          ),
+        );
+      }
+    }
     if (r.detail) p.append(el("p", r.detail));
+    const outcomes = r.events.filter(
+      (e) => e.outputs && (Object.keys(e.outputs).length || e.failure),
+    );
+    if (outcomes.length) {
+      p.append(el("h3", "Task output"));
+      for (const e of outcomes) {
+        const block = el("section", null, { className: "task-output" });
+        block.append(el("strong", board.name(e.node)));
+        if (e.failure) block.append(el("p", e.failure));
+        for (const [key, val] of Object.entries(e.outputs)) {
+          block.append(
+            el("small", key),
+            el(
+              "pre",
+              typeof val === "string" ? val : JSON.stringify(val, null, 2),
+            ),
+          );
+        }
+        p.append(block);
+      }
+      btn(p, "Download outputs", () =>
+        download(
+          r.id + "-outputs.json",
+          JSON.stringify(
+            outcomes.map(({ node, outputs, failure }) => ({
+              node,
+              outputs,
+              ...(failure ? { failure } : {}),
+            })),
+            null,
+            2,
+          ),
+          "application/json",
+        ),
+      );
+    } else if (
+      ["Completed", "Incident", "Failed", "Ended"].includes(r.status)
+    ) {
+      p.append(
+        el("h3", "Task output"),
+        el("p", "No task returned output for this execution."),
+      );
+    }
     for (const [action, group] of [
       ["review", r.reviews],
       ["signal", r.signals],
@@ -281,11 +429,14 @@ async function execution(id, library) {
         ),
       );
     }
-    if (Object.keys(r.outputs).length)
-      p.append(
-        el("h3", "Process variables"),
-        el("pre", JSON.stringify(r.outputs, null, 2)),
+    if (Object.keys(r.variables).length) {
+      const vars = el("details");
+      vars.append(
+        el("summary", "Process variables"),
+        el("pre", JSON.stringify(r.variables, null, 2)),
       );
+      p.append(vars);
+    }
     if (r.events.length) {
       const list = el("ol", null, { className: "timeline" });
       r.events.forEach((e) =>
@@ -329,12 +480,61 @@ async function main() {
 }
 main().catch(failed);
 
+async function importActions(yaml) {
+  return json("/api/import/gha", "POST", { yaml });
+}
+$("import").onclick = () =>
+  modal(
+    "Import workflow",
+    (p) => {
+      const file = field(
+        p,
+        "Workflow file",
+        el("input", null, {
+          type: "file",
+          accept: ".yml,.yaml,.bpmn,.cmmn,.xml",
+        }),
+      );
+      const yaml = field(
+        p,
+        "GitHub Actions YAML",
+        el("textarea", null, {
+          required: true,
+          placeholder: "Paste a GitHub Actions workflow or choose a file.",
+        }),
+      );
+      file.onchange = safely(async () => {
+        if (!file.files[0]) return;
+        if (/\.ya?ml$/i.test(file.files[0].name))
+          yaml.value = await file.files[0].text();
+        else {
+          try {
+            await importFile(file.files[0]);
+          } catch (err) {
+            $("dialog-error").hidden = false;
+            $("dialog-error").textContent = err.message;
+          }
+        }
+      });
+      p.append(
+        el(
+          "p",
+          "Jobs and dependencies become an editable BPMN draft. Publish the model to run it.",
+        ),
+      );
+      return yaml;
+    },
+    async (yaml) => {
+      const draft = await importActions(yaml.value);
+      location.href = "/models/" + draft.id;
+    },
+    "Import as BPMN",
+  );
 async function importFile(file) {
   if (!file) return;
   const text = await file.text();
   let draft;
-  if (/\.ya?ml$/i.test(file.name))
-    draft = await json("/api/import/gha", "POST", { yaml: text });
+  if (/\.ya?ml$/i.test(file.name)) draft = await importActions(text);
   else {
     const xml = new DOMParser().parseFromString(text, "application/xml");
     const ns = xml.documentElement.namespaceURI;
@@ -353,8 +553,6 @@ async function importFile(file) {
   }
   location.href = "/models/" + draft.id;
 }
-$("import").onclick = () => $("source-file").click();
-$("source-file").onchange = safely((e) => importFile(e.target.files[0]));
 document.addEventListener("dragover", (e) => {
   if (e.dataTransfer.types.includes("Files")) e.preventDefault();
 });

@@ -255,7 +255,7 @@ fn process_view(instance: niro::engine::InstanceView) -> Result<Json> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(
-        json!({"status":status,"active":active,"reviews":reviews,"signals":signals,"outputs":instance.variables,"events":[],"detail":detail}),
+        json!({"status":status,"active":active,"reviews":reviews,"signals":signals,"variables":instance.variables,"events":[],"detail":detail}),
     )
 }
 fn case_view(case: niro::case::run::CaseView) -> Json {
@@ -281,5 +281,5 @@ fn case_view(case: niro::case::run::CaseView) -> Json {
         CaseState::Active if !reviews.is_empty() => "Awaiting review",
         _ => "Running",
     };
-    json!({"status":status,"active":active,"reviews":reviews,"signals":[],"outputs":{},"events":events,"detail":null})
+    json!({"status":status,"active":active,"reviews":reviews,"signals":[],"variables":{},"events":events,"detail":null})
 }

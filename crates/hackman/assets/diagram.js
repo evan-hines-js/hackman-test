@@ -15,7 +15,7 @@ const bpmn = [
   ["Start", "○", "StartEvent"],
   ["End", "◉", "EndEvent"],
   ["Native task", "⚙", "ServiceTask", "native"],
-  ["Sandbox task", "▣", "ServiceTask", "sandbox"],
+  ["Sandbox task", null, "ServiceTask", "sandbox"],
   ["Human review", "♙", "UserTask"],
   ["Park for message", "✉", "ReceiveTask"],
   ["Decision", "◇", "ExclusiveGateway"],
@@ -69,6 +69,61 @@ async function viewer(kind) {
   }
   return viewers[kind];
 }
+const svg = (tag, attrs) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs))
+    node.setAttribute(key, value);
+  return node;
+};
+function sandboxIcon(size) {
+  const icon = svg("svg", {
+    width: size,
+    height: size,
+    viewBox: "0 0 20 20",
+    "aria-hidden": "true",
+  });
+  icon.append(
+    svg("path", {
+      d: "M10 2 17 5v5c0 4-3 6.5-7 8-4-1.5-7-4-7-8V5Z M7 8l2 2-2 2m4 0h2",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.6,
+      "stroke-linejoin": "round",
+      "stroke-linecap": "round",
+    }),
+  );
+  return icon;
+}
+function renderSandboxTasks(editor, jobTypes) {
+  const renderer = editor.get("bpmnRenderer");
+  editor.on("render.shape", 1500, ({ element, gfx, attrs }) => {
+    if (
+      element.type !== "bpmn:ServiceTask" ||
+      !jobTypes.includes(element.businessObject.get("niro:jobType"))
+    )
+      return;
+    // Keep BPMN task geometry, labels and activity markers. Supply the worker-specific icon.
+    const task = Object.create(element, { type: { value: "bpmn:Task" } });
+    const body = renderer.drawShape(gfx, task, {
+      ...attrs,
+      fill: "#f4efff",
+      stroke: "#64458e",
+    });
+    const badge = svg("g", {
+      class: "sandbox-badge",
+      transform: "translate(5,-9)",
+      "pointer-events": "none",
+    });
+    const icon = sandboxIcon(13);
+    icon.setAttribute("x", 4);
+    icon.setAttribute("y", 2);
+    const label = svg("text", { x: 20, y: 12 });
+    label.textContent = "Sandbox";
+    badge.append(svg("rect", { width: 64, height: 17, rx: 5 }), icon, label);
+    gfx.append(badge);
+    return body;
+  });
+}
 export async function diagram({ model, library, readonly, changed, error }) {
   const kind = model.kind,
     process = kind === "bpmn";
@@ -91,6 +146,7 @@ export async function diagram({ model, library, readonly, changed, error }) {
             err ? reject(err) : resolve(result),
           ),
         );
+  if (process) renderSandboxTasks(editor, library.sandbox_types);
   let xml = model.xml;
   if (
     process &&
@@ -228,8 +284,11 @@ export async function diagram({ model, library, readonly, changed, error }) {
       draggable: true,
       title: "Place " + spec[0],
     });
+    if (spec[3] === "sandbox") button.classList.add("sandbox-tool");
     button.append(
-      el("span", spec[1], { ariaHidden: "true" }),
+      spec[3] === "sandbox"
+        ? sandboxIcon(19)
+        : el("span", spec[1], { ariaHidden: "true" }),
       document.createTextNode(spec[0]),
     );
     const begin = (e) => {
@@ -320,10 +379,28 @@ export async function diagram({ model, library, readonly, changed, error }) {
       );
       binding.onchange = () =>
         modeling.updateProperties(s, { "niro:jobType": binding.value });
+      const isActions = bo.get("niro:jobType") === library.gha_type;
+      const instructions = bo.documentation?.[0]?.text || "";
+      let docParent = panel;
+      if (isActions) {
+        try {
+          const job = JSON.parse(instructions);
+          if (Array.isArray(job.steps)) {
+            panel.append(el("h3", "Job steps"));
+            const steps = el("ol");
+            for (const step of job.steps)
+              steps.append(el("li", step.name || step.run || step.uses));
+            panel.append(steps);
+          }
+        } catch {}
+        docParent = el("details");
+        docParent.append(el("summary", "Job configuration"));
+        panel.append(docParent);
+      }
       const docs = field(
-        panel,
-        "Task instructions",
-        el("textarea", null, { value: bo.documentation?.[0]?.text || "" }),
+        docParent,
+        isActions ? "Job plan (JSON)" : "Task instructions",
+        el("textarea", null, { value: instructions }),
       );
       docs.onchange = () =>
         modeling.updateProperties(s, {

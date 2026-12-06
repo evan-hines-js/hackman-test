@@ -13,10 +13,12 @@ cargo run --locked -p hackman
 
 Open [the local studio](http://127.0.0.1:4178). On macOS, use `open http://127.0.0.1:4178`.
 
-- **Request triage** accepts a JSON object with `text` and `route`. Use `native` to count words, `human` to open a review, or `agent` to dispatch to the configured sandbox. Open an execution to see its diagram, activity, variables and pending actions.
+- **Request triage** offers an execution path picker and a request text field. The sandboxed path shows its worker availability. Custom inputs accept a JSON object with `text` and `route`. Use `native` to count words, `human` to open a review, or `agent` to dispatch to the configured sandbox. Open an execution to see its diagram, activity, variables and pending actions.
 - **Parallel review** opens a human review and a message wait concurrently. Complete the review and deliver the message to release the join.
 - **Document review** opens a CMMN case with a human task. Case process tasks can reference a published BPMN process.
-- **Import workflow** accepts GitHub Actions YAML, BPMN XML and CMMN XML by file picker or drop. The GHA crate expands its supported matrices and translates dependencies into Niro BPMN. Each job retains its steps and settings in the exported XML. Imported jobs run when you launch a publication and a profile admits a `gha-job` worker. Webhook triggers require an external event source. Unsupported workflow syntax produces an import error.
+- **Import workflow** accepts pasted GitHub Actions YAML and files in YAML, BPMN XML or CMMN XML format. You can also drop files on the canvas. Click an imported job to inspect its steps and configuration. The GHA crate expands its supported matrices and translates dependencies into Niro BPMN. Each job retains its steps and settings in the exported XML. Imported jobs run when you launch a publication and a profile admits a `gha-job` worker. Webhook triggers require an external event source. Unsupported workflow syntax produces an import error.
+
+In **Executions**, open a run to read **Task output** or download it as JSON. Each result is associated with its task. The API exposes those writes as `run.events[].outputs` and the current process state as `run.variables` on `GET /api/runs/{id}`.
 
 The local host runs Niro's Brando actors over in-memory ports. Runs, open reviews and timers last for the lifetime of that host. SQLite keeps drafts and published diagrams across restarts in `.hackman/`. Execution views use the diagram revision that was launched. Set `HACKMAN_DATA` to choose the directory and `HACKMAN_PORT` to choose the loopback port.
 

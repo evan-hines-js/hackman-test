@@ -384,12 +384,24 @@ fn record_events(record: brando_memory::log::Delivered<bytes::Bytes>) -> Result<
     else {
         return Ok(None);
     };
+    let mut written = niro::model::value::Variables::new();
+    for change in &changes {
+        if let niro::instance::Change::Set(vars) = change {
+            written.merge(vars);
+        }
+    }
     Ok(Some((
         route.text().into(),
-        changes.into_iter().filter_map(event).collect(),
+        changes
+            .into_iter()
+            .filter_map(|change| event(change, &written))
+            .collect(),
     )))
 }
-fn event(change: niro::instance::Change) -> Option<serde_json::Value> {
+fn event(
+    change: niro::instance::Change,
+    written: &niro::model::value::Variables,
+) -> Option<serde_json::Value> {
     use niro::{engine::Fact, instance::Change};
     use serde_json::json;
     let Change::Fact(fact) = change else {
@@ -400,7 +412,19 @@ fn event(change: niro::instance::Change) -> Option<serde_json::Value> {
         Fact::GatewayDecided { gateway, flow } => {
             json!({"node":gateway,"flow":flow,"event":"Routed"})
         }
-        Fact::TaskCompleted(task) => json!({"node":task.node(),"event":"Completed"}),
+        Fact::TaskCompleted(task) => {
+            let report = playlet::Binding::new(task.node())
+                .ok()
+                .and_then(|b| b.report(written).ok().flatten());
+            let (outputs, failure) = match report {
+                Some(r) => (json!(r.outputs()), r.failure_message().map(str::to_owned)),
+                None => (json!(written), None),
+            };
+            json!({"node":task.node(),"event":"Completed","outputs":outputs,"failure":failure})
+        }
+        Fact::MessageCorrelated(wait) | Fact::MessageReceived(wait) => {
+            json!({"node":wait.node(),"event":"Received","outputs":written})
+        }
         _ => return None,
     })
 }
