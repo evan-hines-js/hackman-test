@@ -1,0 +1,87 @@
+{
+  "workers": {
+    "agent": {
+      "labels": {
+        "env": "lab"
+      },
+      "sandbox": {
+        "policy": {
+          "version": 1,
+          "filesystem_policy": {
+            "include_workdir": true,
+            "read_only": [
+              "/bin",
+              "/usr",
+              "/lib",
+              "/etc",
+              "/opt/brokkr",
+              "/proc/self",
+              "/dev/urandom"
+            ],
+            "read_write": [
+              "/sandbox",
+              "/tmp",
+              "/dev/null"
+            ]
+          },
+          "landlock": {
+            "compatibility": "hard_requirement"
+          },
+          "network_policies": {
+            "model": {
+              "endpoints": [
+                {
+                  "host": "review-model.playlet-lab.svc.cluster.local",
+                  "port": 11434,
+                  "protocol": "rest",
+                  "enforcement": "enforce",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "POST",
+                        "path": "/v1/chat/completions"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "binaries": [
+                {
+                  "path": "/opt/brokkr/opencode"
+                },
+                {
+                  "path": "/usr/local/bin/opencode"
+                }
+              ]
+            }
+          }
+        },
+        "source": {
+          "rootfs_archive": "agent-rootfs.tar.gz"
+        },
+        "approval_mode": "manual",
+        "tasks": {
+          "agent-review": {
+            "program": "/usr/local/bin/opencode",
+            "args": [
+              "run"
+            ],
+            "output": "text"
+          }
+        },
+        "environment": {
+          "HOME": "/sandbox",
+          "XDG_DATA_HOME": "/sandbox/.local/share",
+          "XDG_CONFIG_HOME": "/sandbox/.config",
+          "XDG_CACHE_HOME": "/sandbox/.cache",
+          "XDG_STATE_HOME": "/sandbox/.local/state",
+          "OPENCODE_DISABLE_MODELS_FETCH": "1",
+          "OPENCODE_DISABLE_AUTOUPDATE": "1",
+          "OPENCODE_CONFIG_CONTENT": "{\"model\":\"lab/qwen3:4b-instruct-2507-q4_K_M\",\"enabled_providers\":[\"lab\"],\"provider\":{\"lab\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Lab inference\",\"options\":{\"baseURL\":\"http://review-model.playlet-lab.svc.cluster.local:11434/v1\",\"apiKey\":\"unused\"},\"models\":{\"qwen3:4b-instruct-2507-q4_K_M\":{}}}},\"default_agent\":\"analyst\",\"agent\":{\"analyst\":{\"mode\":\"primary\",\"description\":\"Analyze supplied evidence\",\"prompt\":\"Answer the assigned task using the supplied evidence. Cite specific records or code when supporting a conclusion. State any gaps.\",\"permission\":{\"*\":\"deny\"}}}}"
+        }
+      }
+    }
+  },
+  "policies": {},
+  "exceptions": []
+}

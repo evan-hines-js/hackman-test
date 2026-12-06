@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hackman
+  namespace: playlet-lab
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-faultdomain
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [hacksman.demo.faultdomain.io]
+      secretName: hackman-public-tls
+  rules:
+    - host: hacksman.demo.faultdomain.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: hackman, port: {number: 8080}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: hackman, namespace: playlet-lab}
+spec:
+  selector: {app: hackman}
+  ports: [{port: 8080, targetPort: 8080}]
