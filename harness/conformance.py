@@ -407,8 +407,9 @@ def main():
         if os.getenv("BROKKR_KUBERNETES") == "1":
             from lab_report import Report
             from lab_run import kubectl
-            report = Report(specs, backend, batch)
-            if args.cases:
+            archive = os.getenv("BROKKR_REPORT_DIR")
+            report = Report(selected if archive else specs, backend, batch)
+            if args.cases and not archive:
                 found = kubectl("get","configmap",report.map_name,"--ignore-not-found","-o","json",capture_output=True).stdout
                 if found:
                     old = json.loads(json.loads(found)["data"]["status.json"])

@@ -70,7 +70,7 @@ class Comparison:
                 report = json.loads((target / (pool + ".json")).read_text())
                 rows = report["cases"]
                 if (report["backend"] != pool or sorted(row["name"] for row in rows) != CASES
-                        or any(row["state"] not in ("Passed", "Failed") for row in rows)):
+                        or any(row.get("batch") != state["id"] or row["state"] not in ("Passed", "Failed") for row in rows)):
                     return
                 results.extend(row["state"] for row in rows)
             if results:

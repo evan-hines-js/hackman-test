@@ -25,6 +25,21 @@ class ComparisonTests(unittest.TestCase):
             self.assertNotEqual(reopened.snapshot()["id"], first["id"])
             self.assertEqual(reopened.snapshot()["pools"], {})
 
+    def test_archived_results_from_another_batch_cannot_qualify_a_release(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            cfg = target / "config.json"
+            cfg.write_text(json.dumps({"organizations": {key: {"admin_token": "test"} for key in ("acme", "octo")}}))
+            service = Comparison(target)
+            for pool, batch in [("stock", "previous"), ("playlet", "current")]:
+                rows = [{"name": name, "batch": batch, "state": "Passed"} for name in CASES]
+                write_report(target / (pool + ".json"), {"backend": pool, "cases": rows})
+            with patch.dict("os.environ", BROKKR_CONFIG=str(cfg)), patch("qualification.subprocess.run") as run:
+                run.return_value.returncode = 0
+                service.execute({"id": "current"}, target)
+            self.assertEqual(service.read()["status"], "Interrupted")
+
 
 class PlayletRunnerTests(unittest.TestCase):
     def test_only_the_gateway_receives_kvm_and_only_listener_receives_identity(self):
