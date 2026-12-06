@@ -446,6 +446,20 @@ fn validate_interface_sections(
     Ok(())
 }
 
+fn validate_step_expressions(source: &str, bare_condition: bool) -> Result<()> {
+    use github_actions_expressions::Expr;
+    if bare_condition && !source.contains("${{") && !source.trim().is_empty() {
+        Expr::parse(source.trim())?;
+        return Ok(());
+    }
+    let mut remaining = source;
+    while let Some((_, expression, suffix)) = next_interpolation(remaining)? {
+        Expr::parse(expression)?;
+        remaining = suffix;
+    }
+    Ok(())
+}
+
 fn validate_steps(steps: &[Step]) -> Result<()> {
     static REMOTE_ACTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^[^/@:]+/[^/@:]+(?:/[^@]+)?@[^@]+$").unwrap()
@@ -465,15 +479,15 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
                 "invalid action reference {reference}"
             );
         }
+        if let Some(condition) = step.condition.as_ref().and_then(Value::as_str) {
+            validate_step_expressions(condition, true)?;
+        }
         if let Some(script) = &step.run {
             ensure!(
                 script.encode_utf16().count() <= 21000,
                 "step script exceeds 21000 characters"
             );
-            let mut remaining = script.as_str();
-            while let Some((_, _, suffix)) = next_interpolation(remaining)? {
-                remaining = suffix;
-            }
+            validate_step_expressions(script, false)?;
         }
     }
     Ok(())

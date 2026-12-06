@@ -618,6 +618,7 @@ dependencies = [
  "brando-sim",
  "brokkr-agent",
  "ford",
+ "github-actions-expressions",
  "held-size",
  "niro",
  "regex",
@@ -1451,6 +1452,17 @@ name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+
+[[package]]
+name = "github-actions-expressions"
+version = "1.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "477b9df66a59613cf925c556a6dc406b6a3c74f2effafa5a24c8a25ccd38ddde"
+dependencies = [
+ "serde_json",
+ "subfeature",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "hashbrown"
@@ -3758,6 +3770,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "subfeature"
+version = "1.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "814d68b91393720fbd278cf00d5942972ccce4a0e6b8f54824b11a3518c1f67f"
+dependencies = [
+ "memchr",
+ "regex",
+ "serde",
+ "tracing",
 ]
 
 [[package]]

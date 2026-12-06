@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
 regex = "1"
+github-actions-expressions = "1.33.1"
 [lints]
 workspace = true
 [dependencies.niro]
