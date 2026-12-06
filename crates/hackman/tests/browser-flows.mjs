@@ -386,7 +386,39 @@ export async function browserFlows({ page, base, api }) {
   await page.getByRole("link", { name: "Open model" }).click();
   await page.waitForURL("**/models/parallel-review");
   await page.getByRole("link", { name: "Model studio" }).click();
-  await page.getByRole("heading", { name: "Request triage" }).waitFor();
+  await page.getByRole("heading", { name: "Month's End" }).waitFor();
+  console.log("Browser · Month's End weekly and month-close reminders, escalation, duplicate suppression and logs");
+  for (const [date, key, names] of [
+    ["2026-12-25", "member_messages", ["Morgan Lee", "Sam Rivera"]],
+    ["2026-12-27", "member_messages", ["Morgan Lee", "Sam Rivera"]],
+    ["2026-12-29", "hr_messages", ["Casey Park (HR)"]],
+    ["2026-12-29", "hr_messages", ["Casey Park (HR)"]],
+    ["2026-12-30", null, []],
+  ]) {
+    await open("months-end");
+    await button("Run").click();
+    await field("Reporting date").fill(date);
+    await button("Start execution").click();
+    await state("Completed");
+    const id = page.url().split("/").pop();
+    const run = (await api("runs/" + id)).run;
+    if (key) {
+      assert.deepEqual(run.variables[key].map(m => m.recipient), names);
+      if (key === "hr_messages") {
+        assert.match(run.variables[key][0].message, /Morgan Lee/);
+        assert.doesNotMatch(run.variables[key][0].message, /Sam Rivera/);
+      }
+    } else {
+      assert.ok(!run.variables.hr_messages && !run.variables.member_messages);
+    }
+    const [log] = await Promise.all([page.waitForEvent("download"), button("Download execution log").click()]);
+    const lines = (await (await import("node:fs/promises")).readFile(await log.path(), "utf8")).trim().split("\n").map(JSON.parse);
+    assert.ok(lines.every(e => e.run_id === id && Number.isInteger(e.timestamp_ms)));
+    assert.ok(lines.some(e => e.event === "Completed" && e.node === "timesheets"));
+  }
+  const hrRuns = (await api("runs")).filter(r => r.name === "Month's End");
+  const outcomes = await Promise.all(hrRuns.map(async r => (await api("runs/" + r.id)).run.variables.hr_messages));
+  assert.equal(outcomes.filter(ms => ms?.[0].delivery === "Already recorded").length, 1);
   await page.setViewportSize({ width: 390, height: 844 });
   await open("case-review");
   await page.getByTitle("Place Human task").scrollIntoViewIfNeeded();

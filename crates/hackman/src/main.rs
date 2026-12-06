@@ -2,6 +2,7 @@ mod local;
 mod model;
 mod run;
 mod store;
+mod timesheets;
 use anyhow::{Context, Result};
 use askama::Template;
 use axum::{
@@ -60,10 +61,18 @@ impl IntoResponse for Error {
 type Reply = std::result::Result<Json<Value>, Error>;
 const BPMN: &str = include_str!("../models/triage.bpmn");
 const CMMN: &str = include_str!("../models/case.cmmn");
-fn workers() -> Result<(Workers, Vec<String>)> {
+fn workers(data: &std::path::Path) -> Result<(Workers, Vec<String>)> {
     let mut workers = Workers::new()
         .with(JobType::new(NATIVE)?, Native)
         .expect("first worker");
+    for action in timesheets::Action::ALL {
+        workers = workers
+            .with(
+                JobType::new(action.service())?,
+                timesheets::Timesheets(action, data.join("demo-timesheets.sqlite")),
+            )
+            .expect("unique timesheet service");
+    }
     let mut names = vec![];
     if let Some(file) = std::env::var_os("HACKMAN_GOVERNANCE") {
         let profile = std::env::var("HACKMAN_PROFILE").unwrap_or_else(|_| "agent".into());
@@ -100,7 +109,7 @@ async fn main() -> Result<()> {
     fs2::FileExt::try_lock_exclusive(&lock)
         .context("Another Hackman host already owns this workspace.")?;
     let store = Store::open(&dir.join("studio.sqlite"))?;
-    let (workers, sandbox) = workers()?;
+    let (workers, sandbox) = workers(&dir)?;
     let (engine, history) = local::open(workers)?;
     let app = Arc::new(Host {
         store,
@@ -110,6 +119,12 @@ async fn main() -> Result<()> {
         sandbox,
     });
     for (id, kind, name, xml) in [
+        (
+            "months-end",
+            Kind::Bpmn,
+            "Month's End",
+            include_str!("../models/months-end.bpmn"),
+        ),
         ("triage", Kind::Bpmn, "Request triage", BPMN),
         (
             "parallel-review",
@@ -231,7 +246,7 @@ async fn library(State(a): State<App>) -> Reply {
         .chain([AGENT, gha::process::JOB_TYPE])
         .collect();
     Ok(Json(
-        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":[NATIVE],"sandbox":a.sandbox,"agent_type":AGENT}),
+        json!({"input_format":model::INPUT_FORMAT,"gha_type":gha::process::JOB_TYPE,"sandbox_types":sandbox_types,"processes":processes,"models":a.store.list()?,"native":std::iter::once(NATIVE).chain(timesheets::Action::ALL.map(|a|a.service())).collect::<Vec<_>>(),"sandbox":a.sandbox,"agent_type":AGENT}),
     ))
 }
 #[derive(Deserialize)]

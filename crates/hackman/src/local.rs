@@ -395,6 +395,10 @@ fn record_events(record: brando_memory::log::Delivered<bytes::Bytes>) -> Result<
         changes
             .into_iter()
             .filter_map(|change| event(change, &written))
+            .map(|mut item| {
+                item["timestamp_ms"] = r.timestamp_ms.into();
+                item
+            })
             .collect(),
     )))
 }

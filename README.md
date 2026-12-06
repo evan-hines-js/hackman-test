@@ -87,3 +87,16 @@ The [document review workflow](examples/document-review.bpmn) combines a native 
 Playlet rechecks admission on every delivery. Admission denial refuses the job. Provisioning failures and malformed output after a confirmed exit return BPMN errors. When the execution outcome or deletion acknowledgement is uncertain, Playlet reports that uncertainty to Niro. Use the task ID and sandbox name in the worker log to reconcile external effects before resolving the incident.
 
 Dropping an in-flight worker future requests deletion. The sandbox also has a deadline. OpenShell owns physical cleanup after accepting deletion.
+
+## Month's End
+
+The HR demo runs an executable BPMN model against a synthetic weekly timesheet roster. Open **Month's End**, choose **Run**, and set the reporting date. The cluster starts the published model at 9 a.m. Detroit time daily. The gateways select Fridays and the two calendar offsets from the last day of the month. A Friday that falls two days before close can trigger both paths.
+
+| Demo reporting date | Expected result |
+| --- | --- |
+| December 25, 2026 | Friday reminders to Morgan Lee and Sam Rivera |
+| December 27, 2026 | Four-day reminders to both members |
+| December 29, 2026 | One HR message naming Morgan. Sam has filed by this date. |
+| December 30, 2026 | Timesheets checked, no messages due |
+
+The demo Slack outbox persists on the data volume. Repeating a date shows the existing delivery. Activity uses Niro fact timestamps. Open an execution to download its event log as JSON Lines or its task outputs as JSON. The timesheet tasks run as native workers. Choose **Request triage → Run → Run sandboxed agent** to exercise Playlet and OpenCode in a VM.

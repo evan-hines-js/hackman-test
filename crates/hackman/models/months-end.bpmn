@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions id="MonthsEndDefinitions" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:niro="urn:niro:bpmn:1" targetNamespace="urn:hackman:hr">
+  <bpmn:process id="months_end" name="Month's End" isExecutable="true">
+    <bpmn:documentation textFormat="application/schema+yaml">type: object
+required: [as_of]
+additionalProperties: false
+properties:
+  as_of:
+    type: string
+    title: Reporting date
+    description: Fridays remind members. Four days before month end, remind members again. Two days before, send HR the outstanding list. Messages go to the demo Slack outbox.
+    format: date
+    pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    default: '2026-12-27'
+</bpmn:documentation>
+    <bpmn:startEvent id="start" name="Daily check"/>
+    <bpmn:serviceTask id="timesheets" name="Find outstanding timesheets" niro:jobType="timesheets-check"/>
+    <bpmn:exclusiveGateway id="member_due" name="Member reminder due?" default="skip_members"/>
+    <bpmn:serviceTask id="remind" name="DM each outstanding member" niro:jobType="timesheets-remind"/>
+    <bpmn:exclusiveGateway id="to_hr" name="Check HR schedule"/>
+    <bpmn:exclusiveGateway id="hr_due" name="HR escalation due?" default="skip_hr"/>
+    <bpmn:serviceTask id="escalate" name="Send outstanding list to HR" niro:jobType="timesheets-escalate"/>
+    <bpmn:endEvent id="done" name="Check complete"/>
+    <bpmn:sequenceFlow id="read" sourceRef="start" targetRef="timesheets"/>
+    <bpmn:sequenceFlow id="check_members" sourceRef="timesheets" targetRef="member_due"/>
+    <bpmn:sequenceFlow id="send_members" sourceRef="member_due" targetRef="remind"><bpmn:conditionExpression>send_reminders = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="skip_members" sourceRef="member_due" targetRef="to_hr"/>
+    <bpmn:sequenceFlow id="after_reminders" sourceRef="remind" targetRef="to_hr"/>
+    <bpmn:sequenceFlow id="check_hr" sourceRef="to_hr" targetRef="hr_due"/>
+    <bpmn:sequenceFlow id="send_hr" sourceRef="hr_due" targetRef="escalate"><bpmn:conditionExpression>notify_hr = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="skip_hr" sourceRef="hr_due" targetRef="done"/>
+    <bpmn:sequenceFlow id="after_hr" sourceRef="escalate" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>

@@ -131,7 +131,7 @@ try {
   await page
     .getByText("Start a published model to see its executions here.")
     .waitFor();
-  await page.goto(offlineBase);
+  await page.goto(offlineBase + "/models/triage");
   await page.getByRole("button", { name: "Run", exact: true }).click();
   const routes = page.getByLabel("Execution path");
   assert.ok(await routes.locator('option[value="agent"]').isDisabled());
@@ -139,7 +139,7 @@ try {
   await routes.selectOption("human");
   await page.getByRole("button", { name: "Start execution" }).click();
   await page.getByRole("button", { name: /Review ·/ }).waitFor();
-  await page.goto(offlineBase);
+  await page.goto(offlineBase + "/models/triage");
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.getByLabel("Request text").fill("hello world");
   await page.getByRole("button", { name: "Start execution" }).click();
@@ -147,7 +147,7 @@ try {
     .locator(".task-output")
     .getByText("2 words · 11 characters")
     .waitFor();
-  await page.goto(offlineBase);
+  await page.goto(offlineBase + "/models/triage");
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.getByRole("button", { name: "Edit as JSON" }).click();
   await page.getByLabel("Input variables (JSON)").fill('{"route":"agent"}');
@@ -213,7 +213,7 @@ try {
     note: "",
   });
   await until(caseId, (r) => r.status === "Completed");
-  await page.goto(base);
+  await page.goto(base + "/models/triage");
   await page.getByRole("button", { name: "Validate", exact: true }).click();
   await page.getByText("Niro validated this model.").waitFor();
   const tile = page.getByTitle("Place Parallel fork");

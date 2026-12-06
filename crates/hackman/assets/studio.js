@@ -503,9 +503,14 @@ async function execution(id, library) {
     if (r.events.length) {
       const list = el("ol", null, { className: "timeline" });
       r.events.forEach((e) =>
-        list.append(el("li", e.event + " · " + board.name(e.node))),
+        list.append(el("li", (e.timestamp_ms ? new Date(e.timestamp_ms).toLocaleTimeString() + " · " : "") + e.event + " · " + board.name(e.node))),
       );
       p.append(el("h3", "Activity"), list);
+      btn(p, "Download execution log", () =>
+        download(r.id + "-events.jsonl", r.events.map((event) =>
+          JSON.stringify({ run_id: r.id, ...event })
+        ).join("\n") + "\n", "application/x-ndjson"),
+      );
     }
     return !["Completed", "Failed", "Ended", "Incident"].includes(r.status);
   }
@@ -527,7 +532,7 @@ async function execution(id, library) {
 async function main() {
   const data = await json("/api/library");
   const [, page, id] = location.pathname.split("/");
-  const current = page === "models" ? id : page ? "" : "triage";
+  const current = page === "models" ? id : page ? "" : "months-end";
   for (const m of data.models) {
     const a = el("a", m.name, {
       href: "/models/" + m.id,
