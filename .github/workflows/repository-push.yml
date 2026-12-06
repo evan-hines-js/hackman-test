@@ -1,0 +1,13 @@
+name: Repository push qualification
+on:
+  push:
+    branches: ['qualification/repository-push-v[0-9]+']
+    paths: ['sample-ui/**/*.jsx?']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm selected commit
+        run: echo "$GITHUB_SHA"
