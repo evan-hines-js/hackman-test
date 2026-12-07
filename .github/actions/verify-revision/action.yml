@@ -1,0 +1,9 @@
+name: Verify revision
+description: Check that the working tree is at the commit selected for this run
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        git log -1 --format='%h %s'
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

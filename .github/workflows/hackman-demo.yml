@@ -1,4 +1,4 @@
-name: Check repository revision
+name: Verify public repository revision
 on: workflow_dispatch
 permissions:
   contents: read
@@ -6,11 +6,10 @@ jobs:
   verify:
     runs-on: [self-hosted, playlet, linux]
     steps:
-      - name: Check out the repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Verify the dispatched revision
+      - name: Fetch the selected commit
         run: |
-          git log -1 --format='%h %s'
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git init --quiet .
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Verify the dispatched revision
+        uses: ./.github/actions/verify-revision

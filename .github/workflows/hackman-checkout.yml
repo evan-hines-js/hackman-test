@@ -1,0 +1,16 @@
+name: Verify credentialed checkout
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: [self-hosted, playlet, linux]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the dispatched revision
+        run: |
+          git log -1 --format='%h %s'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
