@@ -10,6 +10,7 @@ check:
 	node --check crates/worker/guest/job.mjs
 	$(MAKE) expression-conformance
 	node --test crates/worker/guest/agent.test.mjs crates/worker/guest/job.test.mjs
+	cargo test --locked -p brokkr-worker job::guest_tests -- --ignored
 	go test deploy/lab/construction/main.go deploy/lab/construction/main_test.go
 	node --check crates/server/assets/policies.js
 	node --check crates/server/assets/search.js

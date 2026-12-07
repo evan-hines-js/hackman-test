@@ -2,6 +2,7 @@
 mod action_lookup_test;
 mod assignment;
 mod client;
+mod job;
 #[cfg(test)]
 mod lease_test;
 mod progress;

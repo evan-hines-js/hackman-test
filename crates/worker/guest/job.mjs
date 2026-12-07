@@ -46,12 +46,22 @@ ctx.steps = Object.assign(Object.create(null), continuation?.steps);
 const masks = new Set(Object.values(ctx.secrets).filter(Boolean));
 for (const secret of continuation?.masks || []) masks.add(secret);
 const maskJournal = path.join(runnerTemp, "step-masks.jsonl");
-if (managed && state) {
-  for (const line of fs.readFileSync(maskJournal, "utf8").split("\n").filter(Boolean))
-    masks.add(JSON.parse(line));
-} else if (managed) {
-  fs.writeFileSync(maskJournal, "", {flag:"wx", mode:0o600});
+let maskOffset = 0;
+function refreshMasks() {
+  if (!managed) return;
+  const fd = fs.openSync(maskJournal, "r");
+  try {
+    const length = fs.fstatSync(fd).size - maskOffset;
+    if (!length) return;
+    const bytes = Buffer.alloc(length);
+    fs.readSync(fd, bytes, 0, length, maskOffset);
+    for (const line of bytes.toString("utf8").trimEnd().split("\n"))
+      masks.add(JSON.parse(line));
+    maskOffset += length;
+  } finally { fs.closeSync(fd); }
 }
+if (managed && !state) fs.writeFileSync(maskJournal, "", {flag:"wx", mode:0o600});
+refreshMasks();
 function registerMask(text) {
   if (!text || masks.has(text)) return;
   if (managed) fs.appendFileSync(maskJournal, JSON.stringify(text) + "\n");
@@ -101,7 +111,7 @@ for (const key of [
   if (ctx.github[key] != null)
     environment["GITHUB_" + key.toUpperCase()] = String(ctx.github[key]);
 }
-fs.writeFileSync(
+if (!state) fs.writeFileSync(
   environment.GITHUB_EVENT_PATH,
   JSON.stringify(ctx.github.event),
 );
@@ -203,6 +213,7 @@ function template(s) {
   );
 }
 function mask(log) {
+  refreshMasks();
   for (const secret of masks) log = log.replaceAll(secret, "***");
   return log;
 }
@@ -487,27 +498,24 @@ async function actionMetadata(ref) {
       base = "/opt/actions/repositories/" + info.resolvedSha;
     if (!fs.existsSync(base)) {
       if (!info.tarballUrl) throw Error("Action was not installed in the CI image: " + key);
-      fs.mkdirSync(base);
-      const archive = base + ".tgz";
-      for (const args of [
-        [
-          "curl",
-          "--fail",
-          "--silent",
-          "--show-error",
-          "--location",
-          "--max-time",
-          "60",
-          "--output",
-          archive,
-          info.tarballUrl,
-        ],
-        ["tar", "-xzf", archive, "--strip-components=1", "-C", base],
-      ]) {
-        const r = await execute(args, "/tmp", environment);
-        if (r.status !== 0)
-          throw Error("Could not prepare pinned action " + key + ": " + r.log);
-      }
+      const staging = fs.mkdtempSync(path.join(runnerTemp, "fetch-"));
+      const archive = path.join(staging, "action.tgz");
+      const tree = path.join(staging, "tree");
+      try {
+        fs.mkdirSync(tree);
+        for (const args of [
+          ["curl", "--fail", "--silent", "--show-error", "--location", "--max-time", "60", "--output", archive, info.tarballUrl],
+          ["tar", "-xzf", archive, "--strip-components=1", "-C", tree],
+        ]) {
+          const r = await execute(args, "/tmp", environment);
+          if (r.status !== 0) throw Error("Could not prepare pinned action " + key + ": " + r.log);
+        }
+        try { fs.renameSync(tree, base); }
+        catch (error) {
+          // A concurrent step may already have installed this immutable revision.
+          if (!["EEXIST","ENOTEMPTY"].includes(error.code)) throw error;
+        }
+      } finally { fs.rmSync(staging, {recursive:true, force:true}); }
     }
     repository = base;
     dir = ref.path ? contained(base, ref.path) : base;
@@ -655,7 +663,7 @@ async function prepareJob() {
     catch (error) { setupError = mask(error.message); failed = true; }
   }
   for (const step of job.steps) {
-    if (setupError || step.reference.repositoryType !== "GitHub") continue;
+    if (setupError || step.reference?.repositoryType !== "GitHub") continue;
     try {
       const {metadata, entrypoint} = await actionMetadata(step.reference);
       const {runs} = metadata;
@@ -681,16 +689,24 @@ async function prepareJob() {
     }
   }
 }
-async function runStep(step, timedOut = false) {
+async function runStep(step, interrupted) {
+  const index = job.steps.indexOf(step);
+  const changes = {index, env:{}, paths:[]};
+  const postStart = posts.length;
   const pre = setup.get(step.id);
   const record = { id: step.id, result: "Skipped", log: mask(pre?.result.log || "") };
-  records.push(record);
+  records[index] = record;
   try {
     ctx.env = { ...jobEnv, ...environment };
-    if (timedOut) throw Error("Step timed out");
+    if (interrupted === "cancel") {
+      record.result = "Canceled";
+      ctx.steps[step.contextName] = {outcome:"cancelled", conclusion:"cancelled", outputs:{}};
+      return changes;
+    }
+    if (interrupted === "timeout") throw Error("Step timed out");
     if (setupError) throw Error(setupError);
     if (pre && pre.result.status !== 0) throw Error(pre.result.log);
-    if (!truthy(evaluate(step.condition))) return;
+    if (!truthy(evaluate(step.condition))) return changes;
     // Managed calls carry their deadline in the Playlet command scope.
     stepDeadline = !managed && step.timeoutInMinutes ? Date.now() + Number(value(step.timeoutInMinutes)) * 60000 : undefined;
     event({type:"started"});
@@ -731,10 +747,14 @@ async function runStep(step, timedOut = false) {
       outcome: ok ? "success" : "failure",
       conclusion: record.result === "Succeeded" ? "success" : "failure",
     };
-    Object.assign(jobEnv, fileCommands(files.GITHUB_ENV));
+    changes.env = fileCommands(files.GITHUB_ENV);
+    Object.assign(jobEnv, changes.env);
     const extra = fs.readFileSync(files.GITHUB_PATH, "utf8").trim();
-    if (extra)
-      jobEnv.PATH = extra.split("\n").reverse().join(":") + ":" + env.PATH;
+    if (extra) {
+      changes.paths = extra.split("\n").reverse();
+      changes.basePath = env.PATH;
+      jobEnv.PATH = [...changes.paths, env.PATH].join(":");
+    }
     if (record.result === "Failed") failed = true;
   } catch (e) {
     record.result = step.continueOnError === true ? "Succeeded" : "Failed";
@@ -743,11 +763,48 @@ async function runStep(step, timedOut = false) {
     record.log = mask(String(e.message));
     logLine("stderr", record.log + "\n");
   } finally {
+    Object.assign(changes, {record, context:ctx.steps[step.contextName], posts:posts.slice(postStart), unsupported});
     event({type:"finished", state:record.result});
   }
+  return changes;
+}
+
+function joinBackground(changes) {
+  const step = job.steps[changes.index];
+  if (!step?.background || records[changes.index] || changes.record.id !== step.id)
+    throw Error("Unexpected background step result");
+  records[changes.index] = changes.record;
+  if (changes.context) ctx.steps[step.contextName] = changes.context;
+  Object.assign(jobEnv, changes.env);
+  if (changes.paths.length)
+    jobEnv.PATH = [...changes.paths, jobEnv.PATH ?? changes.basePath].join(":");
+  posts.push(...changes.posts);
+  unsupported ||= changes.unsupported;
+}
+
+function controlStep(index) {
+  const step = job.steps[index];
+  const waited = job.steps.flatMap((prior, i) => {
+    if (i >= index || !prior.background) return [];
+    if (step.controlType === "wait-all")
+      return (request.joined ?? []).some(result => result.index === i) ? [records[i]] : [];
+    return step.stepIds.includes(prior.contextName) && records[i] ? [records[i]] : [];
+  });
+  let result = "Succeeded";
+  if (step.controlType !== "cancel") {
+    if (waited.some(record => record.result === "Canceled")) result = "Canceled";
+    else if (waited.some(record => record.result === "Failed")) result = "Failed";
+  }
+  const outcome = {Failed:"failure", Succeeded:"success", Canceled:"cancelled"}[result];
+  if (result === "Failed" && step.continueOnError) result = "Succeeded";
+  records[index] = {id:step.id, result, log:""};
+  ctx.steps[step.contextName] = {outcome, conclusion:result === "Succeeded" ? "success" : outcome, outputs:{}};
+  failed ||= result === "Failed";
+  event({type:"finished", state:result});
 }
 async function finishJob() {
   stepDeadline = undefined;
+  failed ||= records.some(record => record.result === "Failed");
   for (const post of posts.reverse()) {
     if (!truthy(evaluate(post.condition))) continue;
     const env = { ...post.env };
@@ -771,7 +828,7 @@ async function finishJob() {
       ...(job.saveContinuation ? {continuation:{failed,steps:ctx.steps,env:jobEnv,masks:[...masks]}} : {}),
       outputs,
       unsupported,
-      result: failed ? "Failed" : "Succeeded",
+      result: records.some(record => record.result === "Canceled") ? "Canceled" : failed ? "Failed" : "Succeeded",
   };
 }
 
@@ -789,21 +846,29 @@ async function dispatch() {
     for (const step of job.steps) await runStep(step);
     return finishJob();
   }
+  for (const changes of request.joined ?? []) joinBackground(changes);
   switch (request.command.kind) {
     case "prepare":
       if (state) throw Error("Unexpected state on job preparation");
       await prepareJob();
       break;
     case "timeout":
+    case "cancel":
     case "step": {
       const index = request.command.index;
-      if (!state || !Number.isInteger(index) || index !== records.length || !job.steps[index])
+      if (!state || !Number.isInteger(index) || !job.steps[index] || records[index] ||
+          job.steps.slice(0,index).some((step,i) => !step.background && !records[i]))
         throw Error("Step does not follow the completed job prefix");
-      await runStep(job.steps[index], request.command.kind === "timeout");
+      const step = job.steps[index];
+      if (step.type === "backgroundStepControl") controlStep(index);
+      else {
+        const changes = await runStep(step, request.command.kind);
+        if (step.background) return {completion:changes};
+      }
       break;
     }
     case "finish":
-      if (!state || records.length !== job.steps.length) throw Error("Job still has outstanding steps");
+      if (!state || job.steps.some((_, i) => !records[i])) throw Error("Job still has outstanding steps");
       return finishJob();
     default: throw Error("Unknown job command");
   }

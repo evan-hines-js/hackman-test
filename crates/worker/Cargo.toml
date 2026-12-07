@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 playlet.workspace = true
+futures-util = "0.3"
 brokkr-agent = { path = "../agent" }
 anyhow.workspace = true
 serde.workspace = true

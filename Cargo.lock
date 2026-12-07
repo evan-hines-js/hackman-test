@@ -738,6 +738,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "brokkr-agent",
+ "futures-util",
  "playlet",
  "reqwest",
  "serde",

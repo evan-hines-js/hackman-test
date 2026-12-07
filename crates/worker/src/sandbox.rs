@@ -1,4 +1,5 @@
 //! Execute one workload in an operator-configured OpenShell sandbox.
+use crate::job::CommandHost;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -97,8 +98,8 @@ pub async fn run(
             },
             move |session| Box::pin(async move {
                 let response = match &workload {
-                    Workload::Workflow(job) => run_steps(session, &task_id, job, timeout).await?,
-                    Workload::Agent(input) => command(session, &task_id, &json!(input), timeout).await?,
+                    Workload::Workflow(job) => crate::job::run_steps(session, &task_id, job, timeout).await?,
+                    Workload::Agent(input) => session.call(&task_id, &json!(input), timeout, std::future::pending()).await?,
                 };
                 workload.complete(response).map_err(playlet::RunError::Output)
             }),
@@ -110,92 +111,6 @@ pub async fn run(
             }
             anyhow::Error::new(error)
         })
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum JobCommand {
-    Prepare,
-    Step { index: usize },
-    Timeout { index: usize },
-    Finish,
-}
-
-impl JobCommand {
-    fn timeout(
-        &self,
-        steps: &[Value],
-        job_timeout: std::num::NonZeroU32,
-    ) -> Result<std::num::NonZeroU32> {
-        let Self::Step { index } = self else {
-            return Ok(job_timeout);
-        };
-        let Some(value) = steps[*index].get("timeoutInMinutes") else {
-            return Ok(job_timeout);
-        };
-        let minutes: std::num::NonZeroU32 =
-            serde_json::from_value(value.clone()).context("invalid step timeout")?;
-        Ok(minutes
-            .saturating_mul(std::num::NonZeroU32::new(60).unwrap())
-            .min(job_timeout))
-    }
-}
-
-async fn run_steps(
-    session: &mut playlet::ServiceSession,
-    id: &str,
-    job: &Value,
-    timeout: std::num::NonZeroU32,
-) -> Result<Value, playlet::RunError> {
-    let steps = job["steps"]
-        .as_array()
-        .context("missing job steps")
-        .map_err(playlet::RunError::Dispatch)?;
-    let mut state = Value::Null;
-    let commands = std::iter::once(JobCommand::Prepare)
-        .chain((0..steps.len()).map(|index| JobCommand::Step { index }));
-    for (sequence, phase) in commands.enumerate() {
-        let limit = phase
-            .timeout(steps, timeout)
-            .map_err(playlet::RunError::Dispatch)?;
-        let request = json!({"job":job, "command":phase, "state":state});
-        let call_id = format!("{id}/{sequence}");
-        let mut reply = match (command(session, &call_id, &request, limit).await, phase) {
-            (Err(playlet::RunError::CommandTimedOut), JobCommand::Step { index }) => {
-                let record =
-                    json!({"job":job, "command":JobCommand::Timeout { index }, "state":state});
-                command(session, &format!("{call_id}/timeout"), &record, timeout).await?
-            }
-            (result, _) => result?,
-        };
-        state = reply
-            .get_mut("state")
-            .filter(|s| s.is_object())
-            .map(Value::take)
-            .context("missing job command state")
-            .map_err(playlet::RunError::Output)?;
-    }
-    let finish = json!({"job":job, "command":JobCommand::Finish, "state":state});
-    command(session, &format!("{id}/finish"), &finish, timeout).await
-}
-
-async fn command(
-    session: &mut playlet::ServiceSession,
-    id: &str,
-    input: &Value,
-    timeout: std::num::NonZeroU32,
-) -> Result<Value, playlet::RunError> {
-    let report = session.execute(id, input, timeout).await?.report;
-    if report.failure_message().is_some() {
-        return Err(playlet::RunError::Output(anyhow::anyhow!(
-            "sandbox task failed"
-        )));
-    }
-    report
-        .data()
-        .cloned()
-        .context("missing sandbox result")
-        .map_err(playlet::RunError::Output)
 }
 
 fn workflow_progress(payload: &str) -> Option<String> {
@@ -248,30 +163,6 @@ fn activity_message(line: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_caps_each_step_at_the_shorter_of_its_budget_and_the_job_lifetime() {
-        let job = std::num::NonZeroU32::new(180).unwrap();
-        for (step, seconds) in [
-            (json!({}), 180),
-            (json!({"timeoutInMinutes":1}), 60),
-            (json!({"timeoutInMinutes":4294967295u32}), 180),
-        ] {
-            let steps = [step];
-            assert_eq!(
-                JobCommand::Step { index: 0 }
-                    .timeout(&steps, job)
-                    .unwrap()
-                    .get(),
-                seconds
-            );
-        }
-        assert!(
-            JobCommand::Step { index: 0 }
-                .timeout(&[json!({"timeoutInMinutes":0})], job)
-                .is_err()
-        );
-    }
 
     #[test]
     fn activity_only_accepts_tool_identifiers_and_known_events() {

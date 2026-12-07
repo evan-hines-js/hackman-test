@@ -249,3 +249,13 @@ Case 100 starts a background producer and a foreground consumer that must each o
 The broker transmits background actions and script steps and emits native wait, wait-all and cancel records. GitHub run 47747973209 rejected `wait-all: false` before issuing a job. Run 47747975028 joined the producer with `wait-all: true`. Run 47747975006 accepted an uppercase reference to a lowercase ID, but the subsequent output check failed. The broker preserves the authored reference spelling.
 
 The workspace check passes. The strict reader has two remaining discrepancies among 195 workflows, both runner-image snapshots. Playlet reports a background-step capability error before opening a sandbox until its coordinator supports the full command lifecycle. The paired runner gate remains open. Receipts and check logs are in `background-steps/` under the qualification evidence directory.
+
+### Concurrent Playlet commands and background-step qualification
+
+Hackman schedules separate commands in the job's admitted Playlet session. Background steps keep their private step results until an explicit join or job cleanup. Playlet confirms a cancellation on the affected SSH channel. The worker treats an unconfirmed exit as a session failure. Playlet revision 617a314 includes the supervisor and cancellation tests.
+
+The regular workspace check runs the coordinator against the guest executable on disk. The tests cover a producer/consumer barrier, visibility of outputs and environment changes, conflicting writes, preservation of foreground PATH entries, implicit failure and explicit cancellation. A deterministic scheduler test fills ten slots and cancels a queued eleventh command before dispatch.
+
+The separate protocol simulation compiled the original YAML of cases 98, 99 and 100 with Hackman's planner and stock-message renderer. The production coordinator ran one real guest process per command through Playlet's authenticated SSH client. A local supervisor fixture executed each command in a shared temporary workspace. All eight jobs succeeded. Case 100 passed the complete inventory assertion. The seven environment jobs matched their expected target metadata, logs and step outcomes; their broker-side review state was covered by the earlier stock run. This simulation does not exercise Kubernetes or live OpenShell provisioning.
+
+The check logs and job receipts are in `step-coordinator/` in the qualification evidence directory. The two image-snapshot reader fixtures were also submitted unchanged at ea88a505 in the disposable GitHub repository. Both returned startup_failure with zero jobs and no diagnostic annotations. These observations do not establish image-generation behavior on an eligible pool.
