@@ -28,7 +28,7 @@ The pinned reader marks a scalar anchor as invalid in `errors-anchor-tag.yml`. H
 - [Workflow acceptance differences](admission-gaps.txt) identify valid cases the planner rejects and invalid cases it accepts. The reader comparison checks its verdict for the supplied workflow sources. It does not compare the complete expanded workflow or diagnostics.
 - [Filter differences](filter-gaps.txt) identify event payloads that currently select the wrong workflow.
 - The workflow admission test requires every runtime fixture to compile. Paired runner qualification then checks the resulting job and step behavior.
-- The stock and playlet comparisons both use the Brokkr broker. The hosted workflow exercises additional platform and token behavior. Real webhook and cron delivery, protected-environment approvals and private cross-repository reusable workflow access still need dedicated service-level tests.
+- The stock and playlet comparisons both use the Brokkr broker. The hosted workflow exercises additional platform and token behavior. The Gitea push check registers a disposable repository, installs a signed webhook and verifies the resulting job log against the pushed commit. Hosted GitHub webhook delivery, cron delivery, protected-environment approvals and private cross-repository reusable workflow access still need dedicated service-level tests.
 
 ## Updating the reference
 

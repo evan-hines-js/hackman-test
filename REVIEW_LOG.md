@@ -193,3 +193,9 @@ The pinned upstream admission comparison agrees on 181 of 195 fixtures. Concurre
 Case 95 passed on GitHub-hosted Ubuntu, stock (run `28c645f2-32b4-700e-a282-d4dfe80c649f`) and Playlet (run `a592164b-7d28-96af-0c19-017d81b3aecc`). Each executed two jobs, distinguished YAML null from the string `null`, and checked seven environment values including rounded numbers, infinities and NaN. Both Hackman submission paths now use the same bounded YAML reader.
 
 The pinned workspace check passed. Two upstream admission differences closed, bringing agreement to 183 of 195. The qualification receipts, image digests and workspace log are under `workflow-scalars/` in the private evidence bundle. [GitHub-hosted run](https://github.com/evan-hines-js/hackman-test/actions/runs/47737665735)
+
+### Signed push from a live forge
+
+The staging Gitea server pushed commit `f06bbe12e2732577388c6de638aafdf12df5f0ce` in `octo/push-check-d4edc8660a1e`. Hackman read the workflow at that SHA and ran it on the stock runner in run `6d0c36db-12a0-77f2-6297-bbb27fd0d539`. The workflow checked that the push payload matched the runner's commit. The harness independently matched the repository and commit in the step log. The receipt is in `repository-push/gitea.json`.
+
+Enabling internal webhook delivery restarted the disposable staging forge and exposed its ephemeral storage configuration. The checkout fixture was reseeded on a persistent claim and the staging manifest's fixture SHA and read credential were refreshed. The webhook test removed its own repository and broker connection after execution.
