@@ -263,3 +263,16 @@ The check logs and job receipts are in `step-coordinator/` in the qualification 
 ### Runner image snapshot requests
 
 All 195 workflow reader fixtures agree with the pinned upstream reader. The workspace check passes. On the unmodified stock runner, cases 101 and 102 failed the image-generation pool check before authored steps on a standard host. With the runner-side capability enabled, both jobs passed. Case 101 wrote a request for custom-image version 1.* after a successful job. Case 102 skipped the request when its condition evaluated false. These tests cover the runner handoff. Publishing a reusable VM image still requires an image-generation provider, and Playlet refuses those jobs before opening a sandbox. The four stock run receipts and snapshot request records are in the qualification bundle under image-snapshots/.
+
+### Single-VM qualification on December 7, 2026
+
+The paired suite runs one general listener and one Docker listener per backend on the four-vCPU demo VM. Batch `7ea73ae4f33841b681993a6c3a4fd4ba` used the previous scheduler. It could start two fixture timers for a single general listener. The current scheduler admits parallel fixtures according to their eligible pool's capacity. Timers measure wall time from the start of a fixture check through the last assertion and include waits between dependent jobs.
+
+| Playlet fixture | Paired sweep | Focused run on the same VM | Focused broker run |
+| --- | ---: | ---: | --- |
+| Echo | 90.4 s | 21.8 s | `f983a975-f01e-3b31-b279-e44e9e867512` |
+| Reusable workflow | 118.9 s | 36.5 s | `8f49a198-cf9b-3ff0-4719-69f8c6cfe2fc` |
+
+The original echo spent 73.6 s preparing the base disk after download. The focused echo started on a new listener seeded from prepared images. Seeding took 13 s before fixture admission. The VM driver resolved its disk plan in 3.6 s. Sites can set `BROKKR_QUALIFICATION_IMAGE_CACHE_CLAIM` to an operator-provisioned claim containing the gateway's published bootstrap and prepared rootfs directories. The init container copies the sparse images into private ephemeral state. OpenShell publishes overlay disks by atomic rename and requires staging and destination to share a filesystem. The seed volume is read-only and only mounted during initialization.
+
+The failed Playlet Docker rows 62, 63, 76 and 82 still require a job-scoped engine. The registry action and job-container receipts both report that the Docker client could not connect to its Unix socket. The official rootless Docker probe on this VM terminated at startup. The kernel recorded an AppArmor denial for RootlessKit in the `unprivileged_userns` profile at 06:08:24 UTC. Stock fixture 82 completed successfully in broker run `49c24cc2-8353-6bc9-eab2-66bef294fd5c` after the harness lost a status read. A fresh stock run `61fb29a8-ec6b-b5d2-d6fc-b729c43ebcd9` passed the original service DNS and content assertions in 21.1 s.
