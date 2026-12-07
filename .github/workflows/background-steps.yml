@@ -1,0 +1,16 @@
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - id: server
+        run: npm start
+        background: true
+      - id: checkout
+        uses: actions/checkout@v4
+        background: true
+      - wait:
+          - server
+          - checkout
+      - wait-all:
+      - cancel: server
