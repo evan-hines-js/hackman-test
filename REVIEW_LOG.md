@@ -159,3 +159,9 @@ The first staging rollout encountered an older persisted concurrency record duri
 ### Reusable workflow secret inheritance
 
 A repository submission test serves reusable workflows from two independent HTTP forges. The broker accepted same-organization and configured same-enterprise calls. It rejected an unlisted organization, a different enterprise, two cross-forge calls, and an unauthorized nested call. The local pinned workspace check passed. The test output is under `reusable-secret-inheritance/` in the private qualification bundle. The upstream reader corpus supplies no enterprise membership for the caller and target, so those two cross-organization differences remain in the 180/195 baseline.
+
+### Foreground command termination
+
+Case 85 now holds a file lock in the timed foreground shell. The following step must acquire the same lock, which verifies that the first shell has exited even if its delayed write is still pending. Stock passed in run `64979f24-eb9f-bf6d-656b-aafd560c23a9`. Playlet failed in run `b0ecd9fa-d7d4-7989-9a5e-fd9e4d8a295c`.
+
+An in-guest diagnostic received EPERM when signaling its process group. A separate 68-second silent command completed. On the same lab runtime, OpenShell CLI exec returned 124 at its three-second timeout, then the command wrote its delayed marker. Through the authenticated OpenShell supervisor channel, signaling the foreground command returned terminal status 137 and a follow-up command in the same sandbox verified the marker was absent after its scheduled write time. Playlet needs to confirm command termination before reporting a recoverable step timeout. Receipts and diagnostic output are under `step-scope/supervisor-boundary/` in the private qualification bundle.
