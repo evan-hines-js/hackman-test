@@ -1,0 +1,25 @@
+name: Named predecessor status
+on: push
+permissions: {}
+jobs:
+  built:
+    runs-on: self-hosted
+    steps:
+      - run: echo built
+  skipped:
+    if: ${{ false }}
+    runs-on: self-hosted
+    steps:
+      - run: exit 1
+  selected:
+    needs: [built, skipped]
+    if: ${{ success('built') }}
+    runs-on: self-hosted
+    steps:
+      - run: echo selected
+  both:
+    needs: [built, skipped]
+    if: ${{ success('built', 'skipped') }}
+    runs-on: self-hosted
+    steps:
+      - run: echo both

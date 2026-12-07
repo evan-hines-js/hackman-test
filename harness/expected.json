@@ -1806,5 +1806,54 @@
                 "status": "completed"
             }
         }
+    },
+    "00092_yaml_anchors": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Verified scalar and mapping aliases"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00093_named_job_status": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "name": "built",
+                    "conclusion": "success"
+                },
+                {
+                    "name": "skipped",
+                    "conclusion": "skipped"
+                },
+                {
+                    "name": "selected",
+                    "conclusion": "success"
+                },
+                {
+                    "name": "both",
+                    "conclusion": "skipped"
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
     }
 }

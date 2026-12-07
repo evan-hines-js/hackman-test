@@ -137,3 +137,11 @@ A dedicated Linux VM started a private Docker daemon as UID 501. Docker reported
 ### Actions mapping insertion
 
 At `0ea552e`, admission agreed with the pinned upstream corpus on 179 of 195 workflows. Staging case 91 passed on stock 2.335.0 (run `4921843e-7850-a268-d132-ca17782ceebd`) and Playlet (run `646efc9b-5003-074e-414b-a21730d1810d`). A producer wrote JSON to a job output. A dependent consumer inserted that mapping into its environment, read a workflow-level variable and overrode one value for a single step. Each pool passed both consumer assertions. The receipts and image digests are in `mapping-insert-0ea552e/` in the private qualification bundle.
+
+### Job status functions and YAML anchors
+
+The broker at `2bd2135` passed case 80 on stock (run `23a3971f-b215-f62b-dd77-dab1223f9bdc`) and Playlet (run `850d37ff-7139-d410-0248-94281c4c3b50`). Each run failed the build, skipped its dependent deploy job and ran the inspection job guarded by `fromJSON(toJSON(always()))`. The inspection verified both predecessor conclusions. Receipts are under `nested-guard-2bd2135/`.
+
+Case 92 wrote a file using an unused scalar anchor, appended to it using an anchored command and environment mapping, then repeated the append through aliases. GitHub-hosted Ubuntu, stock (run `a986291e-830f-2107-e3cb-77a4c10be005`) and Playlet (run `8803f4b6-e954-5f52-0eda-b66428de59f0`) all verified the exact file contents. Receipts are under `yaml-anchors/`. [Hosted run](https://github.com/evan-hines-js/hackman-test/actions/runs/47726568800)
+
+Case 93 records a separate scheduler requirement. With one successful predecessor and one skipped predecessor, GitHub ran the job guarded by `success('built')` and skipped the job guarded by `success('built', 'skipped')`. Hackman's job expression parser rejects named arguments before either runner receives the job. The hosted checks, workflow and broker admission result are under `named-job-status/`. [Hosted run](https://github.com/evan-hines-js/hackman-test/actions/runs/47726779065)

@@ -23,6 +23,8 @@ The [workflow fixtures](../../conformance/) cover published JavaScript actions o
 
 The default Rust regression tests require an exact match with the checked-in discrepancy lists. A newly fixed case also changes the list and must be reviewed. Use `make reference-conformance` for strict comparison to the upstream reference. The command exits unsuccessfully while any discrepancies remain.
 
+The pinned reader marks a scalar anchor as invalid in `errors-anchor-tag.yml`. Hosted GitHub Actions accepted the same syntax, including an unused scalar anchor, and executed both scalar and mapping aliases. Case 92 checks the resulting workspace contents on the lab runners. The raw reader comparison continues to report this difference. [Hosted execution](https://github.com/evan-hines-js/hackman-test/actions/runs/47726568800) · [GitHub documentation on YAML anchors](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases)
+
 - [Workflow acceptance differences](admission-gaps.txt) identify valid cases the planner rejects and invalid cases it accepts. The reader comparison checks its verdict for the supplied workflow sources. It does not compare the complete expanded workflow or diagnostics.
 - [Filter differences](filter-gaps.txt) identify event payloads that currently select the wrong workflow.
 - [Runtime fixtures rejected before dispatch](runtime-admission-gaps.txt) identify workflows that cannot yet reach either runner. The paired qualification still requires the GitHub Actions behavior for these cases.
