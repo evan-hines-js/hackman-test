@@ -128,7 +128,7 @@ function conformance() {
   content.removeAttribute("aria-live");
   table.className = "qualification";
   const head = table.createTHead().insertRow();
-  for (const title of ["Fixture", "GitHub stock runner", "Time", "Playlet runner", "Time"]) {
+  for (const title of ["Fixture", "GitHub stock runner", "Elapsed", "Playlet runner", "Elapsed"]) {
     const th = el("th", title);
     th.scope = "col";
     head.append(th);
@@ -172,7 +172,8 @@ function conformance() {
     empty.hidden = !failuresOnly.checked || visible > 0;
   }
   failuresOnly.onchange = filterRows;
-  content.replaceChildren(info, error, filter, table, empty);
+  const timingNote = el("p", "Fixture times include waiting for a runner, sandbox setup, and job execution.");
+  content.replaceChildren(info, error, timingNote, filter, table, empty);
   let timer;
   async function load(start = false) {
     clearTimeout(timer);
@@ -196,7 +197,7 @@ function conformance() {
         totals[i].count.textContent = done + " / " + run.inventory.length + " finished";
         totals[i].time.textContent = duration(started.length ? end - Math.min(...started) : NaN);
         return (i ? "Playlet " : "Stock ") + passed + " passed, " + failed + " failed" +
-          (running && !started.length ? ", " + (pools[i].ready || 0) + "/10 runners ready" : "");
+          (running && !started.length ? ", " + (pools[i].ready || 0) + " ready" : "");
       });
       const allFinished = cases.every(m => m.size === run.inventory.length &&
         [...m.values()].every(c => c.finished));
@@ -204,7 +205,7 @@ function conformance() {
       const phase = running ? (allFinished ? "Releasing runners" : begun ? "Running fixtures" : "Starting runners") : run.status;
       info.textContent = run.id ? [phase, "Started " + new Date(run.started * 1000).toLocaleTimeString(),
         duration(now - run.started), ...summaries, run.message].filter(Boolean).join(" · ") :
-        run.inventory.length + " fixtures · 10 runners per pool";
+        run.inventory.length + " fixtures";
       error.textContent = "";
       body.replaceChildren();
       for (const name of run.inventory) {

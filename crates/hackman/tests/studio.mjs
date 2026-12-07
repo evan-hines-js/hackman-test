@@ -167,6 +167,8 @@ try {
     pools:{stock:{cases:fixtureTimes(20)},playlet:{cases:fixtureTimes(10)}}
   }}));
   await page.getByRole("link", { name: "Runner conformance" }).click();
+  await page.getByText("Fixture times include waiting for a runner, sandbox setup, and job execution.").waitFor();
+  assert.equal(await page.getByRole("columnheader", {name:"Elapsed", exact:true}).count(), 2);
   const footer = page.locator("tfoot");
   await footer.getByText("Parallel fixtures").waitFor();
   const times = async label => footer.getByRole("row", {name:new RegExp(label)}).locator("td:nth-child(odd)").allTextContents();
