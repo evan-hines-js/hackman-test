@@ -15,7 +15,7 @@ jobs:
   inspect:
     runs-on: self-hosted
     needs: [build, deploy]
-    if: always()
+    if: fromJSON(toJSON(always()))
     steps:
       - name: Check dependency results
         env:

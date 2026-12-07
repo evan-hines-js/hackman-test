@@ -17,19 +17,16 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
         return Ok(None);
     }
     let mut expr = Expr::parse(inner)?;
-    if let Expr::Call(call) = &expr.inner {
-        match call.func {
-            Function::Always => return Ok(Some(true)),
-            Function::Success => return Ok(None),
-            _ => {}
-        }
+    if matches!(&expr.inner, Expr::Call(call) if call.func == Function::Success) {
+        return Ok(None);
     }
-    bind_context(&mut expr, &[("github", github)])?;
+    let has_status_check = bind_context(&mut expr, &[("github", github)])?;
     let value = expr
         .consteval()
         .ok_or_else(|| anyhow::anyhow!("unsupported job condition {text}"))?;
-    // A true event predicate still depends on the success of upstream jobs.
-    Ok((!value.as_boolean()).then_some(false))
+    // An explicit status check suppresses the implicit success() dependency gate.
+    let run = value.as_boolean();
+    Ok((has_status_check || !run).then_some(run))
 }
 
 pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> Result<bool> {
@@ -42,14 +39,17 @@ pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> 
         .and_then(|text| text.strip_suffix("}}"))
         .ok_or_else(|| anyhow::anyhow!("expected a boolean or an Actions expression"))?;
     let mut expr = Expr::parse(expression.trim())?;
-    bind_context(&mut expr, &[("github", github), ("matrix", matrix)])?;
+    let has_status_check = bind_context(&mut expr, &[("github", github), ("matrix", matrix)])?;
+    ensure!(!has_status_check, "job settings cannot use status checks");
     match expr.consteval() {
         Some(github_actions_expressions::Evaluation::Boolean(b)) => Ok(b),
         _ => bail!("job setting requires a boolean result"),
     }
 }
 
-fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Result<()> {
+/// Bind values and report any explicit status check in the authored syntax tree.
+fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Result<bool> {
+    let mut has_status_check = false;
     match &mut expr.inner {
         Expr::Context(context) => {
             let (head, path) = context
@@ -91,10 +91,14 @@ fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Resu
             });
         }
         Expr::BinExpr(op) => {
-            bind_context(&mut op.lhs, contexts)?;
-            bind_context(&mut op.rhs, contexts)?;
+            has_status_check = bind_context(&mut op.lhs, contexts)?;
+            has_status_check |= bind_context(&mut op.rhs, contexts)?;
         }
-        Expr::UnExpr { expr, .. } => bind_context(expr, contexts)?,
+        Expr::UnExpr { expr, .. } => has_status_check = bind_context(expr, contexts)?,
+        Expr::Call(call) if call.func == Function::Always => {
+            expr.inner = Expr::Literal(Literal::Boolean(true));
+            has_status_check = true;
+        }
         Expr::Call(call) => {
             ensure!(
                 matches!(
@@ -103,16 +107,18 @@ fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Resu
                         | Function::EndsWith
                         | Function::Contains
                         | Function::Format
+                        | Function::ToJSON
+                        | Function::FromJSON
                 ),
                 "unsupported function in job condition"
             );
             for arg in &mut call.args {
-                bind_context(arg, contexts)?;
+                has_status_check |= bind_context(arg, contexts)?;
             }
         }
         _ => {}
     }
-    Ok(())
+    Ok(has_status_check)
 }
 
 #[cfg(test)]
@@ -138,5 +144,6 @@ mod tests {
             assert_eq!(condition(Some(&json!(expr)), &event).unwrap(), expected);
         }
         assert!(condition(Some(&json!("needs.previous.result")), &event).is_err());
+        assert!(boolean_setting(&json!("${{ !always() }}"), &event, &json!({})).is_err());
     }
 }

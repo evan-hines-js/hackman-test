@@ -289,12 +289,27 @@ jobs:
         ("github.repository == 'octo/app'", "octo/app", true, true),
         ("github.repository == 'octo/app'", "octo/app", false, false),
         ("github.repository == 'octo/app'", "octo/fork", true, false),
+        (
+            "always() && github.repository == 'octo/app'",
+            "octo/app",
+            false,
+            true,
+        ),
+        (
+            "always() && github.repository == 'octo/app'",
+            "octo/fork",
+            true,
+            false,
+        ),
+        ("fromJSON(toJSON(always()))", "octo/app", false, true),
+        ("'always()' == 'always()'", "octo/app", false, false),
+        ("fromJSON(toJSON(true))", "octo/app", false, false),
         ("release ${{ false }}", "octo/app", true, true),
         ("release ${{ false }}", "octo/app", false, false),
         ("${{ false }}", "octo/app", true, false),
     ] {
         let compiled = brokkr_engine::calls::compile(
-            &workflow.replace("CONDITION", guard),
+            &workflow.replace("CONDITION", &serde_json::to_string(guard).unwrap()),
             &serde_json::json!({"repo":repo,"name":"push"}),
             &FixtureRepo,
         )
