@@ -15,6 +15,27 @@ use ford::seed::{ChaCha20Rng, RngCore, Seed};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+async fn prepare(source: &str, event: &serde_json::Value) -> PreparedWorkflow {
+    use brokkr_engine::calls::{Location, Resolver, compile};
+    struct Repository;
+    impl Resolver for Repository {
+        async fn read(&self, file: &Location) -> anyhow::Result<(String, String)> {
+            anyhow::bail!("unknown simulation workflow {file:?}")
+        }
+    }
+    compile(source, event, &Repository)
+        .await
+        .unwrap()
+        .prepare(|data| async move {
+            Ok(brokkr_engine::artifacts::Chunk {
+                sha: brando_crypto::sha256_hex(&data),
+                bytes: data.len() as u64,
+            })
+        })
+        .await
+        .unwrap()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Action {
     Start(u8),
@@ -231,21 +252,11 @@ impl World for QueueWorld {
                 Operation::Start {
                     run: "run".into(),
                     plan: Box::new(
-                        brokkr_engine::process::CompiledWorkflow::parse(include_str!(
-                            "../../../conformance/00020_needs.yaml"
-                        ))
-                        .unwrap()
-                        .prepare(
+                        prepare(
+                            include_str!("../../../conformance/00020_needs.yaml"),
                             &serde_json::json!({"repo":format!("{org}/demo")}),
-                            |bytes| async move {
-                                Ok(brokkr_engine::artifacts::Chunk {
-                                    sha: brando_crypto::sha256_hex(&bytes),
-                                    bytes: bytes.len() as u64,
-                                })
-                            },
                         )
-                        .await
-                        .unwrap(),
+                        .await,
                     ),
                 },
             ),
@@ -373,16 +384,7 @@ async fn workflow_concurrency_keeps_the_documented_pending_set_across_replay() {
         let source = format!(
             "on: push\nconcurrency:\n  group: ci-${{{{ github.ref_name }}}}\n  {options}\njobs: {{task: {{runs-on: self-hosted, steps: [{{run: echo}}]}}}}"
         );
-        let plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
-            .unwrap()
-            .prepare(&event, |data| async move {
-                Ok(brokkr_engine::artifacts::Chunk {
-                    sha: brando_crypto::sha256_hex(&data),
-                    bytes: data.len() as u64,
-                })
-            })
-            .await
-            .unwrap();
+        let plan = prepare(&source, &event).await;
         assert_eq!(plan.group.as_ref().unwrap().name, "ci-main");
         let mut world = QueueWorld::default();
         // Reverse lexical order so the next claim must follow admission order.
@@ -488,16 +490,7 @@ async fn sandbox_admission_is_atomic_with_the_lease_across_replay() {
 async fn simulate_sandbox(job: &str) {
     let rule = serde_json::json!({"selector":{"env":"prod"},"requires":{"/providers":[]}});
     let source = format!("on: push\njobs:\n  task:\n    {job}");
-    let mut plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
-        .unwrap()
-        .prepare(&serde_json::json!({"repo":"0/demo"}), |bytes| async move {
-            Ok(brokkr_engine::artifacts::Chunk {
-                sha: brando_crypto::sha256_hex(&bytes),
-                bytes: bytes.len() as u64,
-            })
-        })
-        .await
-        .unwrap();
+    let mut plan = prepare(&source, &serde_json::json!({"repo":"0/demo"})).await;
     plan.pool = Some("playlet-ci".into());
     let mut world = QueueWorld::default();
     let runner = "sandbox";
@@ -590,19 +583,7 @@ fn check_sandbox_decisions(rows: &Rows<State>, exception: bool) {
 #[tokio::test]
 async fn allowed_matrix_failure_preserves_job_result_and_advances_dependents_after_replay() {
     let source = include_str!("../../../conformance/00090_job_continue_on_error.yaml");
-    let plan = brokkr_engine::process::CompiledWorkflow::parse(source)
-        .unwrap()
-        .prepare(
-            &serde_json::json!({"repo":"octo/demo"}),
-            |bytes| async move {
-                Ok(brokkr_engine::artifacts::Chunk {
-                    sha: brando_crypto::sha256_hex(&bytes),
-                    bytes: bytes.len() as u64,
-                })
-            },
-        )
-        .await
-        .unwrap();
+    let plan = prepare(source, &serde_json::json!({"repo":"octo/demo"})).await;
     for (second_succeeds, expected) in [(true, Outcome::Success), (false, Outcome::Failure)] {
         let mut world = QueueWorld::default();
         world
@@ -657,16 +638,7 @@ async fn check_runner_group(request: &str, with_enterprise: bool, permitted: &[&
     let source = format!(
         "on: push\njobs:\n  build:\n    runs-on: {{group: '{request}', labels: linux}}\n    steps: [{{run: echo}}]"
     );
-    let plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
-        .unwrap()
-        .prepare(&serde_json::json!({"repo":"0/demo"}), |bytes| async move {
-            Ok(brokkr_engine::artifacts::Chunk {
-                sha: brando_crypto::sha256_hex(&bytes),
-                bytes: bytes.len() as u64,
-            })
-        })
-        .await
-        .unwrap();
+    let plan = prepare(&source, &serde_json::json!({"repo":"0/demo"})).await;
     world
         .issue(
             0,

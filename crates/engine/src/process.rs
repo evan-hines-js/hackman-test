@@ -196,33 +196,40 @@ pub struct CompiledWorkflow {
     name: String,
     xml: String,
     source_sha: String,
-    dispatch_inputs: serde_json::Value,
-    concurrency: Option<crate::workflow::Concurrency>,
+    event: serde_json::Value,
+    group: Option<crate::queue::RunGroup>,
     jobs: Vec<JobSpec>,
 }
 impl CompiledWorkflow {
     pub fn process_xml(&self) -> &str {
         &self.xml
     }
-    pub fn parse(yaml: &str) -> Result<Self> {
-        let workflow = crate::workflow::Workflow::parse(yaml)?;
-        let jobs = workflow.plan()?;
-        Self::with_jobs(yaml, workflow, jobs)
-    }
     pub(crate) fn with_jobs(
         yaml: &str,
         workflow: crate::workflow::Workflow,
-        jobs: Vec<JobSpec>,
+        mut jobs: Vec<JobSpec>,
+        event: &serde_json::Value,
+        inputs: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<Self> {
         ensure!(
             jobs.iter().all(|job| job.call.is_none()),
             "reusable workflow sources are required"
         );
+        let name = workflow.name.unwrap_or_default();
+        let group = workflow
+            .concurrency
+            .as_ref()
+            .map(|c| c.resolve(event, &name, inputs))
+            .transpose()?;
+        let xml = Process::compile(&jobs)?.xml;
+        for job in jobs.iter_mut().filter(|job| job.call_scope.is_none()) {
+            job.inputs.clone_from(inputs);
+        }
         Ok(Self {
-            xml: Process::compile(&jobs)?.xml,
-            concurrency: workflow.concurrency,
-            dispatch_inputs: workflow.on["workflow_dispatch"]["inputs"].clone(),
-            name: workflow.name.unwrap_or_default(),
+            xml,
+            group,
+            event: event.clone(),
+            name,
             source_sha: brando_crypto::sha256_hex(yaml.as_bytes()),
             jobs,
         })
@@ -230,13 +237,13 @@ impl CompiledWorkflow {
 
     pub async fn prepare<Fut>(
         self,
-        event: &serde_json::Value,
         mut store: impl FnMut(Vec<u8>) -> Fut,
     ) -> Result<crate::queue::PreparedWorkflow>
     where
         Fut: Future<Output = Result<crate::artifacts::Chunk>> + Send,
     {
         use crate::queue::{JobHeader, PreparedJob, PreparedWorkflow, StoredPayload};
+        let event = &self.event;
         let event_ref = store(serde_json::to_vec(event)?).await?;
         let mut metadata = serde_json::Map::new();
         for key in ["repo", "ref", "sha", "actor", "name", "workflow_path"] {
@@ -248,16 +255,7 @@ impl CompiledWorkflow {
             metadata.insert("default_branch".into(), branch.into());
         }
         let mut jobs = Vec::with_capacity(self.jobs.len());
-        let inputs = dispatch_values(&self.dispatch_inputs, event)?;
-        let group = self
-            .concurrency
-            .as_ref()
-            .map(|c| c.resolve(event, &self.name, &inputs))
-            .transpose()?;
-        for mut spec in self.jobs {
-            if spec.call_scope.is_none() {
-                spec.inputs.clone_from(&inputs);
-            }
+        for spec in self.jobs {
             let body = store(serde_json::to_vec(&spec)?).await?;
             jobs.push(PreparedJob {
                 continue_on_error: spec.continue_on_error,
@@ -280,7 +278,7 @@ impl CompiledWorkflow {
             });
         }
         Ok(PreparedWorkflow {
-            group,
+            group: self.group,
             pool: None,
             name: self.name,
             xml: self.xml,

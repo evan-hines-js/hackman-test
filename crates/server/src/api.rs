@@ -373,7 +373,7 @@ async fn prepare(
         .await
         .map_err(|e| bad(&e.to_string()))?;
     workflow
-        .prepare(event, |bytes| s.chunks.put(org, bytes.into()))
+        .prepare(|bytes| s.chunks.put(org, bytes.into()))
         .await
         .map_err(unavailable)
 }

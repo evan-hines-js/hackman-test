@@ -1511,6 +1511,39 @@ async fn workspace_and_suite_runners_only_claim_work_from_their_own_pool() {
 }
 
 #[tokio::test]
+async fn conflicting_concurrency_policy_is_a_workflow_validation_error() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let source = r#"
+on: push
+concurrency:
+  group: release
+  queue: max
+  cancel-in-progress: ${{ github.ref_name == 'main' }}
+jobs:
+  build:
+    runs-on: linux
+    steps: [{run: echo}]
+"#;
+    let body = json!({"event":{"name":"push","repo":"octo/demo","ref":"refs/heads/main"}, "workflow":source});
+    let (status, error) = http(
+        &app,
+        "POST",
+        "/api/orgs/octo/runs",
+        &format!("Bearer {ADMIN}"),
+        body.to_string(),
+    )
+    .await;
+    assert_eq!(status, 422, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("queue: max cannot cancel in-progress runs"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn busy_listener_does_not_lease_the_next_job_while_its_worker_exits() {
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();

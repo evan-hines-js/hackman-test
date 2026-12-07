@@ -64,7 +64,7 @@ jobs:
         json!({"repo":"example/app","name":"push","ref":"refs/tags/v2","sha":"a".repeat(40)});
     let wf = compile(yaml, &event, &Library).await.unwrap();
     let mut payloads = Vec::new();
-    wf.prepare(&event, |data| {
+    wf.prepare(|data| {
         let chunk = content_chunk(&data);
         payloads.push(data);
         std::future::ready(Ok(chunk))
@@ -122,7 +122,7 @@ async fn reusable_workflows_cannot_gain_the_callers_withheld_identity_permission
         if let Some(permitted) = expected {
             let run = compiled
                 .unwrap()
-                .prepare(&event, |body| std::future::ready(Ok(content_chunk(&body))))
+                .prepare(|body| std::future::ready(Ok(content_chunk(&body))))
                 .await
                 .unwrap();
             assert_eq!(run.jobs[0].header.id_token, permitted);

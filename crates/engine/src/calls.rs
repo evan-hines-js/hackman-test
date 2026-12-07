@@ -299,7 +299,7 @@ pub async fn compile_with_options(
     let inputs =
         crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
     if jobs.iter().all(|job| job.call.is_none()) {
-        return CompiledWorkflow::with_jobs(yaml, workflow, jobs);
+        return CompiledWorkflow::with_jobs(yaml, workflow, jobs, event, &inputs);
     }
     let mut compiler = Compiler {
         resolver,
@@ -333,7 +333,7 @@ pub async fn compile_with_options(
             &crate::job_condition::JobGate::always(),
         )
         .await?;
-    CompiledWorkflow::with_jobs(yaml, workflow, compiler.jobs)
+    CompiledWorkflow::with_jobs(yaml, workflow, compiler.jobs, event, &inputs)
 }
 
 impl<R: Resolver> Compiler<'_, R> {
