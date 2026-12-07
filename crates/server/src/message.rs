@@ -119,12 +119,25 @@ fn reference(uses: &str) -> Value {
 }
 fn step(id: &JobId, index: usize, s: &Step) -> Result<Value> {
     let number = index + 1;
-    let (reference, inputs) = match &s.operation {
-        StepOperation::Uses { uses, with } => (reference(uses), json!(with)),
+    let name = s.display_name();
+    let display = if s.name.is_some() {
+        token(&name)?
+    } else {
+        // A generated title can end in the middle of a multiline expression.
+        token(&name).unwrap_or_else(|_| json!(name))
+    };
+    let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"continueOnError":s.continue_on_error,"displayNameToken":display});
+    let (reference, inputs, background) = match &s.operation {
+        StepOperation::Uses {
+            uses,
+            with,
+            background,
+        } => (reference(uses), json!(with), background),
         StepOperation::Run {
             run,
             working_directory,
             shell,
+            background,
         } => {
             let mut inputs = json!({"script":run});
             if let Some(shell) = shell {
@@ -133,17 +146,23 @@ fn step(id: &JobId, index: usize, s: &Step) -> Result<Value> {
             if let Some(directory) = working_directory {
                 inputs["workingDirectory"] = json!(directory);
             }
-            (json!({"type":"script"}), inputs)
+            (json!({"type":"script"}), inputs, background)
+        }
+        StepOperation::Control(control) => {
+            v["type"] = json!("backgroundStepControl");
+            v["controlType"] = json!(control.keyword());
+            v["stepIds"] = json!(control.targets());
+            v["condition"] = json!("always()");
+            return Ok(v);
         }
     };
-    let name = s.display_name();
-    let display_name = if s.name.is_some() {
-        token(&name)?
-    } else {
-        // The generated title can end in the middle of a multiline expression.
-        token(&name).unwrap_or_else(|_| json!(name))
-    };
-    let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"type":"action","name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"condition":condition(s.condition.as_ref())?,"continueOnError":s.continue_on_error,"displayNameToken":display_name,"reference":reference,"inputs":mapping(&inputs)?});
+    v["type"] = json!("action");
+    v["reference"] = reference;
+    v["inputs"] = mapping(&inputs)?;
+    v["condition"] = json!(condition(s.condition.as_ref())?);
+    if *background {
+        v["background"] = json!(true);
+    }
     if let Some(minutes) = s.timeout_minutes {
         v["timeoutInMinutes"] = json!(minutes);
     }

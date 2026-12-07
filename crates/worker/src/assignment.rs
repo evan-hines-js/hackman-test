@@ -2,6 +2,16 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 pub fn prepare(job: &Value, actions: Value) -> Result<Value> {
+    if job["steps"]
+        .as_array()
+        .context("missing workflow steps")?
+        .iter()
+        .any(|step| step["background"] == true || step["type"] == "backgroundStepControl")
+    {
+        return Err(crate::sandbox::StageError(
+            "This Playlet runner cannot execute background steps yet. Select the stock runner pool for this job.",
+        ).into());
+    }
     let mut input = job.clone();
     let ep = &job["resources"]["endpoints"][0];
     let access = &ep["authorization"]["parameters"]["AccessToken"];

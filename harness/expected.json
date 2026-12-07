@@ -2250,5 +2250,47 @@
                 }
             ]
         }
+    },
+    "00100_background_handoff": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "handoff",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Start producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Release producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Join producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Check joined output",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "BACKGROUND_JOIN_OK"
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
     }
 }

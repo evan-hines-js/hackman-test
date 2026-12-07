@@ -15,6 +15,12 @@ fn step_operation_survives_storage_and_rejects_mixed_fields() {
             "actions/checkout@v4",
         ),
         (json!({"name":"Greeting", "run":"echo hello"}), "Greeting"),
+        (json!({"background": true, "run":"serve"}), "Run serve"),
+        (json!({"wait":"producer"}), "Wait"),
+        (json!({"wait":["first", "second"]}), "Wait"),
+        (json!({"wait-all":null}), "Wait for all"),
+        (json!({"wait-all":true}), "Wait for all"),
+        (json!({"cancel":"server"}), "Cancel"),
     ] {
         let step: Step = serde_json::from_value(value).unwrap();
         let stored = serde_json::to_vec(&step).unwrap();
@@ -28,10 +34,40 @@ fn step_operation_survives_storage_and_rejects_mixed_fields() {
         json!({"uses":"actions/checkout@v4","shell":"bash"}),
         json!({"run":"echo hello","with":{"path":"repo"}}),
         json!({"run":"echo hello","unknown-field":true}),
+        json!({"wait":"server","cancel":"server"}),
+        json!({"wait-all":null,"run":"echo hello"}),
+        json!({"cancel":"server","background":true}),
+        json!({"wait-all":false}),
     ] {
         assert!(
             serde_json::from_value::<Step>(value.clone()).is_err(),
             "{value}"
+        );
+    }
+}
+
+#[test]
+fn background_controls_can_only_name_preceding_steps() {
+    let source = |control: &str| {
+        format!(
+            "on: push\njobs:\n  test:\n    runs-on: local\n    steps:\n      - {{id: producer, run: build, background: true}}\n      - {control}\n      - {{id: later, run: finish}}"
+        )
+    };
+    for valid in ["{wait: producer}", "{cancel: producer}", "{wait-all: null}"] {
+        Workflow::parse(&source(valid)).unwrap().plan().unwrap();
+    }
+    for invalid in [
+        "{wait: [producer, missing]}",
+        "{cancel: later}",
+        "{wait: producer, if: 'true'}",
+        "{wait-all: null, timeout-minutes: 1}",
+        "{cancel: producer, env: {A: value}}",
+    ] {
+        assert!(
+            Workflow::parse(&source(invalid))
+                .and_then(|w| w.plan())
+                .is_err(),
+            "{invalid}"
         );
     }
 }

@@ -49,15 +49,68 @@ pub struct Step {
 #[serde(untagged, rename_all_fields = "kebab-case", deny_unknown_fields)]
 pub enum StepOperation {
     Run {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
         run: String,
         working_directory: Option<String>,
         shell: Option<String>,
     },
     Uses {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
         uses: String,
         #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
         with: Map,
     },
+    Control(BackgroundControl),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum BackgroundControl {
+    Wait {
+        #[serde(deserialize_with = "wait_targets")]
+        wait: Vec<String>,
+    },
+    WaitAll {
+        #[serde(rename = "wait-all", deserialize_with = "wait_all_marker")]
+        wait_all: (),
+    },
+    Cancel {
+        cancel: String,
+    },
+}
+
+impl BackgroundControl {
+    pub fn targets(&self) -> &[String] {
+        match self {
+            Self::Wait { wait } => wait,
+            Self::Cancel { cancel } => std::slice::from_ref(cancel),
+            Self::WaitAll { .. } => &[],
+        }
+    }
+
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            Self::Wait { .. } => "wait",
+            Self::WaitAll { .. } => "wait-all",
+            Self::Cancel { .. } => "cancel",
+        }
+    }
+}
+
+fn wait_targets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(match Strings::deserialize(d)? {
+        Strings::One(target) => vec![target],
+        Strings::Many(targets) => targets,
+    })
+}
+
+fn wait_all_marker<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    match Option::<bool>::deserialize(d)? {
+        None | Some(true) => Ok(()),
+        Some(false) => Err(serde::de::Error::custom("wait-all requires true or null")),
+    }
 }
 
 impl Step {
@@ -66,6 +119,9 @@ impl Step {
             return name.as_str().into();
         }
         match &self.operation {
+            StepOperation::Control(BackgroundControl::Wait { .. }) => "Wait".into(),
+            StepOperation::Control(BackgroundControl::WaitAll { .. }) => "Wait for all".into(),
+            StepOperation::Control(BackgroundControl::Cancel { .. }) => "Cancel".into(),
             StepOperation::Uses { uses, .. } => uses.as_str().into(),
             StepOperation::Run { run, .. } => {
                 format!("Run {}", run.lines().next().unwrap_or_default()).into()
@@ -702,6 +758,18 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
     });
     let mut step_ids = BTreeSet::new();
     for step in steps {
+        if let StepOperation::Control(control) = &step.operation {
+            ensure!(
+                step.condition.is_none() && step.env.is_empty() && step.timeout_minutes.is_none(),
+                "a background control step cannot declare if, env or timeout-minutes"
+            );
+            for name in control.targets() {
+                ensure!(
+                    step_ids.contains(&name.to_ascii_lowercase()),
+                    "unknown preceding step {name}"
+                );
+            }
+        }
         validate_map(&step.env)?;
         if let Some(id) = &step.id {
             validate_id(id, &mut step_ids)?;
@@ -709,6 +777,7 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
         if let StepOperation::Uses {
             uses: reference,
             with,
+            ..
         } = &step.operation
         {
             validate_map(with)?;
