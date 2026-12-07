@@ -79,18 +79,14 @@ async fn upstream_workflow_admission() {
             );
             verdict.accept
         });
-        let expected = if std::env::var_os("GHA_STRICT_REFERENCE").is_some() {
-            current.unwrap_or(case.accept)
-        } else {
-            case.accept
-        };
+        let expected = current.unwrap_or(case.accept);
         if result.is_ok() == expected {
             continue;
         }
         if let Err(reason) = &result {
             eprintln!("{}: {reason:#}", case.name);
         }
-        let kind = if case.accept {
+        let kind = if expected {
             "rejected-valid"
         } else {
             "accepted-invalid"

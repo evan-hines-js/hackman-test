@@ -353,8 +353,10 @@ def run_suite(selected, specs, report, backend="stock", *, start_gate=None, rest
     with ExitStack() as cleanup:
         ready = 0
         for kind, maximum in [("general", int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))), ("docker", 1)]:
-            eligible = sum(pool_kind(specs[n]) == kind and not specs[n].get("expect_unauthorized_wire")
-                           for n in selected)
+            # One workflow can fan out into several runnable jobs.
+            eligible = sum(max(1, len(specs[n].get("expect", {}).get("jobs", [])))
+                           for n in selected if pool_kind(specs[n]) == kind
+                           and not specs[n].get("expect_unauthorized_wire"))
             tenant = Tenant("octo", token, pool=suite + "-" + kind)
             for _ in range(min(maximum, eligible)):
                 worker = cleanup.enter_context(tenant.runner(dind=kind == "docker"))

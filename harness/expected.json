@@ -1967,5 +1967,126 @@
                 }
             ]
         }
+    },
+    "00097_numeric_timeouts": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "positive-infinity-numeric",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "negative-infinity-numeric",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "positive-infinity-decimal",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "NaN",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "integer-regular",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "positive-infinity-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "negative-infinity-numeric-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "integer-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
     }
 }

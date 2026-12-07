@@ -429,6 +429,43 @@ fn runner_label_expressions_preserve_the_entire_selection() {
 }
 
 #[test]
+fn numeric_overflow_inherits_the_enclosing_deadline() {
+    let jobs = Workflow::parse(include_str!(
+        "../../../conformance/00097_numeric_timeouts.yaml"
+    ))
+    .unwrap()
+    .plan()
+    .unwrap();
+    assert_eq!(jobs.len(), 8);
+    for job in &jobs {
+        let expected_job_seconds = if job.key == "integer-regular" {
+            600
+        } else {
+            21600
+        };
+        assert_eq!(
+            job.timing.limits().unwrap().timeout_seconds.get(),
+            expected_job_seconds,
+            "{}",
+            job.key
+        );
+        let expected_step_minutes = (job.key == "integer-verbose-serialzation").then_some(100);
+        assert_eq!(
+            job.steps[0].timeout_minutes.map(|n| n.get()),
+            expected_step_minutes,
+            "{}",
+            job.key
+        );
+    }
+    for invalid in ["0", "-2", "2.5", "true", "30000000000", "bad"] {
+        let source = format!(
+            "jobs: {{job: {{runs-on: linux, steps: [{{run: ok, timeout-minutes: {invalid}}}]}}}}"
+        );
+        assert!(Workflow::parse(&source).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn matrix_job_deadlines_are_resolved_and_validated_per_job() {
     let source = r#"
 jobs:

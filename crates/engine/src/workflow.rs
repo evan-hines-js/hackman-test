@@ -37,7 +37,11 @@ pub struct Step {
     pub condition: Option<Value>,
     #[serde(default)]
     pub continue_on_error: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "step_timeout",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout_minutes: Option<std::num::NonZeroU32>,
 }
 
@@ -107,15 +111,36 @@ enum JobTimeout {
     Template(String),
 }
 
+// A numeric overflow is still a number in an Actions template. A non-finite
+// duration contributes no timer of its own, so the enclosing deadline applies.
+fn finite_minutes(minutes: f64, maximum: f64) -> Result<Option<f64>> {
+    if !minutes.is_finite() {
+        return Ok(None);
+    }
+    ensure!(minutes > 0. && minutes <= maximum, "invalid timeout");
+    Ok(Some(minutes))
+}
+
+fn step_timeout<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<std::num::NonZeroU32>, D::Error> {
+    let Some(minutes) = Option::<f64>::deserialize(input)? else {
+        return Ok(None);
+    };
+    let minutes = finite_minutes(minutes, f64::from(u32::MAX)).map_err(serde::de::Error::custom)?;
+    match minutes {
+        Some(n) if n.fract() != 0. => Err(serde::de::Error::custom(
+            "step timeout requires whole minutes",
+        )),
+        Some(n) => Ok(std::num::NonZeroU32::new(n as u32)),
+        None => Ok(None),
+    }
+}
+
 impl JobTimeout {
-    fn seconds(&self, contexts: &[(&str, &Value)]) -> Result<std::num::NonZeroU32> {
-        let minutes = self.minutes(contexts)?;
-        ensure!(
-            minutes.is_finite() && minutes > 0. && minutes <= 43200.,
-            "invalid timeout"
-        );
-        std::num::NonZeroU32::new((minutes * 60.).ceil() as u32)
-            .ok_or_else(|| anyhow::anyhow!("empty timeout"))
+    fn seconds(&self, contexts: &[(&str, &Value)]) -> Result<Option<std::num::NonZeroU32>> {
+        let minutes = finite_minutes(self.minutes(contexts)?, 43200.)?;
+        Ok(minutes.and_then(|n| std::num::NonZeroU32::new((n * 60.).ceil() as u32)))
     }
 
     fn minutes(&self, contexts: &[(&str, &Value)]) -> Result<f64> {
@@ -413,7 +438,7 @@ impl JobTiming {
         ] {
             let Some(setting) = setting else { continue };
             *dest = match setting.seconds(contexts) {
-                Ok(seconds) => Some(seconds),
+                Ok(seconds) => seconds,
                 Err(error) if matches!(setting, JobTimeout::Template(text) if text.contains("${{")) =>
                 {
                     issue.get_or_insert_with(|| format!("{field}: {error}"));

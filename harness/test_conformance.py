@@ -70,6 +70,20 @@ class MatcherTest(unittest.TestCase):
 
 
 class SuitePoolTest(unittest.TestCase):
+    def test_single_workflow_uses_available_job_slots(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        import conformance
+
+        specs = {"fanout": {"expect": {"jobs": ["first", "second", "third", "fourth"]}}}
+        with patch.dict(conformance.os.environ, BROKKR_URL="http://localhost",
+                        BROKKR_ADMIN_TOKEN="test", BROKKR_SUITE_GENERAL_RUNNERS="3"), \
+             patch.object(conformance.Tenant, "runner", return_value=nullcontext(None)), \
+             patch.object(conformance, "wait_ready") as ready, \
+             patch.object(conformance, "check_case"), patch("builtins.print"):
+            self.assertEqual(conformance.run_suite(list(specs), specs, None), 0)
+        self.assertEqual(ready.call_count, 3)
+
     def test_report_follows_scheduler_phases_for_all_exclusive_fixtures(self):
         from contextlib import nullcontext
         from unittest.mock import Mock, patch
