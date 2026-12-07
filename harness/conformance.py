@@ -155,7 +155,7 @@ class Tenant:
         finally:
             docker("rm", "-f", container)
 
-    def wait(self, run, state="completed", timeout=360, reconnect=False):
+    def wait(self, run, state="completed", timeout=360):
         deadline = time.monotonic() + timeout
         last = None
         while time.monotonic() < deadline:
@@ -165,7 +165,7 @@ class Tenant:
                 if isinstance(exc, error.HTTPError):
                     if exc.code not in (502, 503, 504):
                         raise
-                elif not reconnect:
+                elif not isinstance(getattr(exc, "reason", exc), (TimeoutError, socket.timeout, ConnectionError)):
                     raise
                 # Poll the same run through transient broker unavailability. A
                 # persistent outage still fails at the original overall deadline.
@@ -273,7 +273,7 @@ def check_case(tenant, name, spec):
             else:
                 time.sleep(spec["cancel_after"])
                 tenant.call(run + "/cancel", "POST")
-        result = tenant.wait(run, reconnect=bool(restart))
+        result = tenant.wait(run)
         match(result, spec["expect"])
         if "provenance" in spec:
             doc = tenant.call(run + "/provenance")

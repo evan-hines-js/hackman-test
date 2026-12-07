@@ -33,26 +33,27 @@ class PlayletPoolTest(unittest.TestCase):
         self.assertTrue(pod["runAsNonRoot"])
 
 
-class RestartObservationTest(unittest.TestCase):
-    def test_only_restart_observation_retries_transient_reads(self):
+class RunObservationTest(unittest.TestCase):
+    def test_polling_the_same_run_recovers_from_transport_timeouts(self):
         import socket
-        from urllib.error import HTTPError
+        from urllib.error import HTTPError, URLError
         from unittest.mock import Mock, patch
         from conformance import Tenant
 
         tenant = object.__new__(Tenant)
         tenant.observe = None
         done = {"status": "completed", "conclusion": "success"}
-        tenant.call = Mock(side_effect=[socket.timeout(), ConnectionResetError(),
+        tenant.call = Mock(side_effect=[URLError(socket.timeout()), ConnectionResetError(),
                                         HTTPError("/run", 502, "upstream unavailable", {}, None), done])
         with patch("conformance.time.sleep"):
-            self.assertEqual(tenant.wait("/run", reconnect=True), done)
-        tenant.call = Mock(side_effect=socket.timeout())
-        with self.assertRaises(socket.timeout):
+            self.assertEqual(tenant.wait("/run"), done)
+        self.assertEqual([call.args for call in tenant.call.call_args_list], [("/run",)] * 4)
+        tenant.call = Mock(side_effect=URLError("invalid transport configuration"))
+        with self.assertRaises(URLError):
             tenant.wait("/run")
         tenant.call = Mock(side_effect=HTTPError("/run", 401, "unauthorized", {}, None))
         with self.assertRaises(HTTPError):
-            tenant.wait("/run", reconnect=True)
+            tenant.wait("/run")
 
 
 class MatcherTest(unittest.TestCase):
