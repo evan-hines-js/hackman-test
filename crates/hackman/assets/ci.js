@@ -226,6 +226,7 @@ function conformance() {
           if (state === "Failed") {
             row.dataset.failed = "true";
             for (const job of c.jobs || []) {
+              if (["queued", "running", "pending"].includes(job.status)) continue;
               for (const step of job.steps || []) {
                 const mismatches = (step.checks || []).filter(check => !check.matched).map(check => check.check);
                 if (step.expected && step.expected !== step.status)
