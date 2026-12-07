@@ -207,7 +207,7 @@ impl CompiledWorkflow {
     pub(crate) fn with_jobs(
         yaml: &str,
         workflow: crate::workflow::Workflow,
-        mut jobs: Vec<JobSpec>,
+        jobs: Vec<JobSpec>,
         event: &serde_json::Value,
         inputs: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<Self> {
@@ -222,9 +222,6 @@ impl CompiledWorkflow {
             .map(|c| c.resolve(event, &name, inputs))
             .transpose()?;
         let xml = Process::compile(&jobs)?.xml;
-        for job in jobs.iter_mut().filter(|job| job.call_scope.is_none()) {
-            job.inputs.clone_from(inputs);
-        }
         Ok(Self {
             xml,
             group,

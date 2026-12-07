@@ -360,6 +360,26 @@ fn bpmn_and_typed_jobs_compile_to_the_same_definition() {
 }
 
 #[test]
+fn runner_label_expressions_preserve_the_entire_selection() {
+    let plan = |selection: &str| {
+        let yaml = format!("jobs:\n  build:\n    runs-on: {selection}\n    steps: [{{run: echo}}]");
+        Workflow::parse(&yaml)?.plan()
+    };
+    let jobs = plan(r#"${{ fromJSON('["self-hosted","linux"]') }}"#).unwrap();
+    assert_eq!(jobs[0].labels, ["self-hosted", "linux"]);
+    for selection in [
+        "[]",
+        "${{ fromJSON('[]') }}",
+        "${{ fromJSON('[true]') }}",
+        "${{ fromJSON('null') }}",
+        "['']",
+        "{group: ci, labels: []}",
+    ] {
+        assert!(plan(selection).is_err(), "{selection}");
+    }
+}
+
+#[test]
 fn matrix_job_deadlines_are_resolved_and_validated_per_job() {
     let source = r#"
 jobs:

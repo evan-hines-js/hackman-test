@@ -1,4 +1,4 @@
-use crate::template::{next_interpolation, validate_map};
+use crate::template::validate_map;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -107,8 +107,8 @@ enum JobTimeout {
 }
 
 impl JobTimeout {
-    fn seconds(&self, matrix: &Map, github: &Value) -> Result<std::num::NonZeroU32> {
-        let minutes = self.minutes(matrix, github)?;
+    fn seconds(&self, contexts: &[(&str, &Value)]) -> Result<std::num::NonZeroU32> {
+        let minutes = self.minutes(contexts)?;
         ensure!(
             minutes.is_finite() && minutes > 0. && minutes <= 43200.,
             "invalid timeout"
@@ -117,10 +117,10 @@ impl JobTimeout {
             .ok_or_else(|| anyhow::anyhow!("empty timeout"))
     }
 
-    fn minutes(&self, matrix: &Map, github: &Value) -> Result<f64> {
+    fn minutes(&self, contexts: &[(&str, &Value)]) -> Result<f64> {
         match self {
             Self::Minutes(value) => Ok(*value),
-            Self::Template(template) => Ok(job_text(template, matrix, github)?.parse()?),
+            Self::Template(template) => Ok(job_text(template, contexts)?.parse()?),
         }
     }
 }
@@ -181,23 +181,34 @@ enum RunsOn {
 impl RunsOn {
     fn resolve(
         &self,
-        matrix: &Map,
-        github: &Value,
+        contexts: &[(&str, &Value)],
     ) -> Result<(Option<crate::runner_group::Selector>, Vec<String>)> {
         let (group, labels) = match self {
             Self::Labels(labels) => (None, Some(labels)),
             Self::Group { group, labels } => (
                 Some(crate::runner_group::Selector::parse(&job_text(
-                    group, matrix, github,
+                    group, contexts,
                 )?)?),
                 labels.as_ref(),
             ),
         };
-        let labels = labels
-            .into_iter()
-            .flat_map(Strings::list)
-            .map(|label| job_text(label, matrix, github))
-            .collect::<Result<_>>()?;
+        let Some(labels) = labels else {
+            return Ok((group, Vec::new()));
+        };
+        let labels = match labels {
+            Strings::One(source) => match job_value(source, contexts)? {
+                github_actions_expressions::Evaluation::Array(values) => values
+                    .into_iter()
+                    .map(runner_label)
+                    .collect::<Result<_>>()?,
+                scalar => vec![runner_label(scalar)?],
+            },
+            Strings::Many(sources) => sources
+                .iter()
+                .map(|source| runner_label(job_value(source, contexts)?))
+                .collect::<Result<_>>()?,
+        };
+        ensure!(!labels.is_empty(), "runs-on label selection is empty");
         Ok((group, labels))
     }
 }
@@ -580,10 +591,10 @@ impl Workflow {
     }
 
     pub fn plan(&self) -> Result<Vec<JobSpec>> {
-        self.plan_with_context(&Value::Null)
+        self.plan_with_context(&Value::Null, &Map::new())
     }
 
-    pub(crate) fn plan_with_context(&self, github: &Value) -> Result<Vec<JobSpec>> {
+    pub(crate) fn plan_with_context(&self, github: &Value, inputs: &Map) -> Result<Vec<JobSpec>> {
         ensure!(!self.jobs.is_empty(), "workflow has no jobs");
         validate_event_interfaces(&self.on)?;
         validate_map(&self.env)?;
@@ -610,6 +621,9 @@ impl Workflow {
             batches.push((key, job, matrix));
         }
         let mut specs = Vec::with_capacity(count);
+        let input_values = serde_json::to_value(inputs)?;
+        let github_context = ("github", github);
+        let inputs_context = ("inputs", &input_values);
         for (key, job, matrix) in batches {
             let mut dependencies = BTreeMap::new();
             for name in job.needs.as_ref().map_or(&[][..], Strings::list) {
@@ -618,19 +632,24 @@ impl Workflow {
                     .ok_or_else(|| anyhow::anyhow!("{key} needs unknown job {name}"))?;
                 dependencies.insert(name.as_str(), range.clone());
             }
-            let gate =
-                crate::job_condition::condition(job.condition.as_ref(), github, &dependencies)?;
+            let gate = crate::job_condition::condition(
+                job.condition.as_ref(),
+                &[github_context, inputs_context],
+                &dependencies,
+            )?;
             let needs: BTreeSet<_> = dependencies.values().cloned().flatten().collect();
             let total = matrix.len();
             for (index, values) in matrix.into_iter().enumerate() {
+                let matrix_values = serde_json::to_value(&values)?;
                 let mut spec = self.spec(
                     key,
                     job,
                     values,
-                    github,
+                    &[github_context, inputs_context, ("matrix", &matrix_values)],
                     needs.iter().copied().collect(),
                     gate.clone(),
                 )?;
+                spec.inputs.clone_from(inputs);
                 spec.strategy = job.strategy.as_ref().map(|strategy| MatrixGroup {
                     key: key.clone(),
                     index,
@@ -650,7 +669,7 @@ impl Workflow {
         key: &str,
         job: &Job,
         matrix: Map,
-        github: &Value,
+        contexts: &[(&str, &Value)],
         needs: Vec<usize>,
         condition: crate::job_condition::JobGate,
     ) -> Result<JobSpec> {
@@ -663,7 +682,7 @@ impl Workflow {
         }
         let base = job.name.as_deref().unwrap_or(key);
         let name = if base.contains("${{") {
-            job_text(base, &matrix, github)?
+            job_text(base, contexts)?
         } else if matrix.is_empty() {
             base.into()
         } else {
@@ -676,7 +695,7 @@ impl Workflow {
         let resolve_timeout = |limit: &Option<JobTimeout>| {
             limit
                 .as_ref()
-                .map(|value| value.seconds(&matrix, github))
+                .map(|value| value.seconds(contexts))
                 .transpose()
         };
         let timeout_seconds =
@@ -685,7 +704,7 @@ impl Workflow {
         let (runner_group, labels) = job
             .runs_on
             .as_ref()
-            .map(|r| r.resolve(&matrix, github))
+            .map(|r| r.resolve(contexts))
             .transpose()?
             .unwrap_or_default();
         Ok(JobSpec {
@@ -726,7 +745,7 @@ impl Workflow {
             labels,
             strategy: None,
             continue_on_error: job.continue_on_error.as_ref().map_or(Ok(false), |v| {
-                crate::job_condition::boolean_setting(v, github, &json!(matrix))
+                crate::job_condition::boolean_setting(v, contexts)
             })?,
             matrix,
             inputs: Map::new(),
@@ -883,34 +902,29 @@ pub fn scalar(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
-fn job_text(source: &str, matrix: &Map, github: &Value) -> Result<String> {
-    let mut rendered = String::new();
-    let mut rest = source;
-    while let Some((prefix, expr, suffix)) = next_interpolation(rest)? {
-        rendered.push_str(prefix);
-        let value = if let Some(axis) = expr.strip_prefix("matrix.") {
-            matrix.get(axis)
-        } else if let Some(field) = expr.strip_prefix("github.") {
-            ensure!(
-                github.is_object(),
-                "job expression {expr} requires an event"
-            );
-            let mut parts = field.split('.');
-            let key = parts.next().unwrap_or_default();
-            let root = github
-                .get(key)
-                .ok_or_else(|| anyhow::anyhow!("GitHub field {key} unavailable during planning"))?;
-            parts.try_fold(root, |node, part| node.get(part))
-        } else {
-            anyhow::bail!("unsupported job expression {expr}");
-        };
-        if let Some(value) = value {
-            rendered.push_str(&scalar(value));
-        }
-        rest = suffix;
+fn job_value(
+    source: &str,
+    contexts: &[(&str, &Value)],
+) -> Result<github_actions_expressions::Evaluation> {
+    match crate::template::expression(source)? {
+        Some(expr) => crate::job_condition::setting(&expr, contexts),
+        None => Ok(github_actions_expressions::Evaluation::String(
+            source.into(),
+        )),
     }
-    rendered.push_str(rest);
-    Ok(rendered)
+}
+
+fn runner_label(value: github_actions_expressions::Evaluation) -> Result<String> {
+    match value {
+        github_actions_expressions::Evaluation::String(label) if !label.trim().is_empty() => {
+            Ok(label)
+        }
+        _ => anyhow::bail!("runs-on requires nonempty string labels"),
+    }
+}
+
+fn job_text(source: &str, contexts: &[(&str, &Value)]) -> Result<String> {
+    Ok(job_value(source, contexts)?.sema().to_string())
 }
 
 fn combinations(strategy: Option<&Strategy>) -> Result<Vec<Map>> {

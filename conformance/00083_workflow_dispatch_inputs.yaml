@@ -10,9 +10,17 @@ on:
         description: Number to check
         type: number
         required: true
+      labels:
+        description: Runner labels as JSON
+        type: string
+        default: '["self-hosted"]'
 jobs:
   job:
-    runs-on: self-hosted
+    name: Check count ${{ inputs.count || 0 }}
+    if: ${{ !inputs.enabled && inputs.count == 7 }}
+    runs-on: ${{ fromJSON(inputs.labels || '["self-hosted"]') }}
+    timeout-minutes: ${{ inputs.count || 2 }}
+    continue-on-error: ${{ inputs.enabled == true }}
     steps:
       - name: Check typed inputs
         env:

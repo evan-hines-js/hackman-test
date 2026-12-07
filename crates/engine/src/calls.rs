@@ -296,13 +296,13 @@ pub async fn compile_with_options(
     )?;
     let github =
         crate::workflow::github_event_context(event, event["repo"].as_str().unwrap_or_default());
-    let jobs = workflow.plan_with_context(&github)?;
+    let inputs =
+        crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
+    let jobs = workflow.plan_with_context(&github, &inputs)?;
     ensure!(
         jobs.len() <= options.max_job_limit,
         "workflow exceeds job limit"
     );
-    let inputs =
-        crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
     if jobs.iter().all(|job| job.call.is_none()) {
         return CompiledWorkflow::with_jobs(yaml, workflow, jobs, event, &inputs);
     }
@@ -457,7 +457,7 @@ impl<R: Resolver> Compiler<'_, R> {
                 };
                 let child_prefix = format!("{prefix}{local}.{index}.");
                 let children = Box::pin(self.expand(
-                    child.plan_with_context(&self.github)?,
+                    child.plan_with_context(&self.github, &bound)?,
                     &target.repository,
                     sha,
                     &child_prefix,
@@ -472,7 +472,7 @@ impl<R: Resolver> Compiler<'_, R> {
                 self.active.remove(&pinned);
             } else {
                 ensure!(self.jobs.len() < 256, "expanded workflow exceeds 256 jobs");
-                bind_call_scope(&mut job, scope, prefix, inputs)?;
+                bind_call_scope(&mut job, scope, prefix)?;
                 job.id_token = permissions.permits_oidc();
                 job.dependencies =
                     Some(dependencies.into_iter().map(|(k, v)| (k, v.view)).collect());
@@ -487,18 +487,12 @@ impl<R: Resolver> Compiler<'_, R> {
         Ok(groups)
     }
 }
-fn bind_call_scope(
-    job: &mut JobSpec,
-    scope: Option<&Scope>,
-    prefix: &str,
-    inputs: &Inputs,
-) -> Result<()> {
+fn bind_call_scope(job: &mut JobSpec, scope: Option<&Scope>, prefix: &str) -> Result<()> {
     if let Some(scope) = scope {
         ensure!(
             job.agent.is_none(),
             "agent calls do not implement reusable workflow secret scoping"
         );
-        job.inputs = inputs.clone();
         job.call_scope = Some(scope.clone());
         job.name = format!("{} / {}", scope.display_name, job.name);
         if let Some(group) = &mut job.strategy {

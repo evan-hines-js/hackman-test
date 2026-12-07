@@ -74,7 +74,7 @@ impl JobGate {
 
 pub(crate) fn condition(
     value: Option<&Value>,
-    github: &Value,
+    contexts: &[(&str, &Value)],
     dependencies: &BTreeMap<&str, Range<usize>>,
 ) -> Result<JobGate> {
     let implicit = || JobGate::Succeeded(dependencies.values().cloned().flatten().collect());
@@ -101,14 +101,14 @@ pub(crate) fn condition(
         Err(github_actions_expressions::Error::Call(
             github_actions_expressions::call::Error::Arity(Function::Success, _),
         )) => {
-            return named_success(inner, github, dependencies);
+            return named_success(inner, contexts, dependencies);
         }
         Err(error) => return Err(error.into()),
     };
     // All zero-argument success() calls in one job observe the same result.
     // Fold the authored expression for the two possible outcomes of its join.
     let evaluate = |mut bound: SpannedExpr, success| -> Result<(bool, bool)> {
-        let status = bind_context(&mut bound, &[("github", github)], Some(success))?;
+        let status = bind_context(&mut bound, contexts, Some(success))?;
         let value = bound
             .consteval()
             .with_context(|| format!("unsupported job condition {text}"))?;
@@ -142,7 +142,7 @@ pub(crate) fn condition(
 // status functions. Job-level success also accepts predecessor names.
 fn named_success(
     source: &str,
-    github: &Value,
+    contexts: &[(&str, &Value)],
     needs: &BTreeMap<&str, Range<usize>>,
 ) -> Result<JobGate> {
     let (func, tail) = source
@@ -174,7 +174,7 @@ fn named_success(
             ',' if !quoted && depth == 0 => {
                 let mut arg = Expr::parse(args[start..index].trim())?;
                 ensure!(
-                    !bind_context(&mut arg, &[("github", github)], None)?,
+                    !bind_context(&mut arg, contexts, None)?,
                     "status check in job name"
                 );
                 let Some(github_actions_expressions::Evaluation::String(name)) = arg.consteval()
@@ -196,7 +196,7 @@ fn named_success(
     Ok(JobGate::Succeeded(required))
 }
 
-pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> Result<bool> {
+pub(crate) fn boolean_setting(value: &Value, contexts: &[(&str, &Value)]) -> Result<bool> {
     if let Some(b) = value.as_bool() {
         return Ok(b);
     }
@@ -205,7 +205,7 @@ pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> 
         .and_then(|text| text.trim().strip_prefix("${{"))
         .and_then(|text| text.strip_suffix("}}"))
         .ok_or_else(|| anyhow::anyhow!("expected a boolean or an Actions expression"))?;
-    match setting(expression, &[("github", github), ("matrix", matrix)])? {
+    match setting(expression, contexts)? {
         github_actions_expressions::Evaluation::Boolean(b) => Ok(b),
         _ => bail!("job setting requires a boolean result"),
     }
@@ -328,7 +328,7 @@ mod tests {
             ("${{ '' }}${{ '' }}", Some(false)),
         ] {
             let deps = BTreeMap::from([("build", 2..3)]);
-            let gate = condition(Some(&json!(expr)), &event, &deps).unwrap();
+            let gate = condition(Some(&json!(expr)), &[("github", &event)], &deps).unwrap();
             assert_eq!(
                 gate,
                 match expected {
@@ -341,11 +341,11 @@ mod tests {
         assert!(
             condition(
                 Some(&json!("needs.previous.result")),
-                &event,
+                &[("github", &event)],
                 &BTreeMap::new()
             )
             .is_err()
         );
-        assert!(boolean_setting(&json!("${{ !always() }}"), &event, &json!({})).is_err());
+        assert!(boolean_setting(&json!("${{ !always() }}"), &[("github", &event)]).is_err());
     }
 }

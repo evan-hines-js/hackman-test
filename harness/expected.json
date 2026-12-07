@@ -1572,7 +1572,7 @@
             "jobs": [
                 {
                     "conclusion": "success",
-                    "name": "job",
+                    "name": "Check count 7",
                     "steps": [
                         {
                             "conclusion": "success",

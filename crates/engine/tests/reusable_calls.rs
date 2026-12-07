@@ -34,7 +34,9 @@ impl Resolver for Library {
       answer: {value: '${{ jobs.work.outputs.answer }}'}
 jobs:
   work:
-    runs-on: self-hosted
+    name: Work ${{ inputs.flag }}
+    if: inputs.flag
+    runs-on: ${{ inputs.flag && 'linux' || 'windows' }}
     outputs:
       answer: '${{ steps.calculate.outputs.answer }}'
     steps:
@@ -48,7 +50,10 @@ jobs:
 #[tokio::test]
 async fn call_bindings_survive_storage_and_only_declared_outputs_return() {
     let yaml = r#"
-on: push
+on:
+  workflow_dispatch:
+    inputs:
+      flag: {type: boolean, default: false}
 jobs:
   invoke:
     name: Release ${{ github.ref_name }}
@@ -60,8 +65,7 @@ jobs:
     runs-on: self-hosted
     steps: [{run: echo}]
 "#;
-    let event =
-        json!({"repo":"example/app","name":"push","ref":"refs/tags/v2","sha":"a".repeat(40)});
+    let event = json!({"repo":"example/app","name":"workflow_dispatch","ref":"refs/tags/v2","sha":"a".repeat(40)});
     let wf = compile(yaml, &event, &Library).await.unwrap();
     let mut payloads = Vec::new();
     wf.prepare(|data| {
@@ -74,7 +78,9 @@ jobs:
     let work: JobSpec = serde_json::from_slice(&payloads[1]).unwrap();
     let verify: JobSpec = serde_json::from_slice(&payloads[2]).unwrap();
     assert_eq!(work.inputs["flag"], true);
-    assert_eq!(work.name, "Release v2 / work");
+    assert_eq!(work.name, "Release v2 / Work true");
+    assert_eq!(work.labels, ["linux"]);
+    assert_eq!(verify.inputs["flag"], false);
     assert_eq!(
         work.call_scope.unwrap().secrets.unwrap(),
         BTreeMap::from([("named".into(), "CALLER_KEY".into())])
