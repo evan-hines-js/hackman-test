@@ -415,6 +415,7 @@ mod tests {
                 Operation::Register {
                     runner: runner.into(),
                     credential: Credential {
+                        group: None,
                         pool: None,
                         modulus: "n".into(),
                         exponent: "e".into(),

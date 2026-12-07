@@ -95,6 +95,8 @@ pub enum Operation {
 pub struct Credential {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::runner_group::Membership>,
     pub modulus: String,
     pub exponent: String,
     pub labels: Vec<String>,
@@ -147,6 +149,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
     pub spec: Json,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_group: Option<crate::runner_group::Selector>,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
     pub lease: Option<Lease>,
@@ -1094,11 +1098,11 @@ fn matrix_slot_available(job: &Job, run: &Run) -> bool {
 fn claim(
     items: &Items<State>,
     runner: &str,
-    labels: &[String],
-    pool: Option<&str>,
+    credential: &Credential,
     pool_routes: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
+    let pool = credential.pool.as_deref();
     let runner_key = runner.to_owned();
     if let Some(id) = items.get(State::STOP, &runner_key) {
         return Ok((Then::new(), Reply::Stop { id: id.clone() }));
@@ -1112,6 +1116,12 @@ fn claim(
             *order = (*order).min(g.order);
         }
     }
+    let ambiguous = credential.group.as_ref().is_some_and(|group| {
+        items
+            .each(State::RUNNER)
+            .filter_map(|(_, runner)| runner.group.as_ref())
+            .any(|other| group.same_name_in_other_scope(other))
+    });
     let mut candidate = None;
     for (id, run) in items.each(State::RUN) {
         let destination = run
@@ -1129,6 +1139,12 @@ fn claim(
                 return Ok((Then::new(), redeliver(key, lease, run.cancelled, now)));
             }
             if pool == destination
+                && job.runner_group.as_ref().is_none_or(|wanted| {
+                    credential
+                        .group
+                        .as_ref()
+                        .is_some_and(|member| wanted.matches(member, ambiguous))
+                })
                 && run
                     .group
                     .as_ref()
@@ -1143,7 +1159,7 @@ fn claim(
                 && job
                     .labels
                     .iter()
-                    .all(|l| labels.iter().any(|s| s.eq_ignore_ascii_case(l)))
+                    .all(|l| credential.labels.iter().any(|s| s.eq_ignore_ascii_case(l)))
             {
                 candidate = Some((key, job.timeout_ms));
             }
@@ -1222,14 +1238,7 @@ fn pickup(
     if backend != registered_backend {
         return Ok((Then::new(), Reply::Unregistered));
     }
-    let (mut round, reply) = claim(
-        items,
-        runner,
-        &credential.labels,
-        credential.pool.as_deref(),
-        pool_routes,
-        now,
-    )?;
+    let (mut round, reply) = claim(items, runner, credential, pool_routes, now)?;
     let Reply::Job { id, started } = reply else {
         return Ok((round, reply));
     };
@@ -1355,6 +1364,8 @@ pub struct PreparedJob {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
     pub header: JobHeader,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_group: Option<crate::runner_group::Selector>,
     pub labels: Vec<String>,
     pub timeout_ms: i64,
 }
@@ -1370,6 +1381,7 @@ impl PreparedWorkflow {
                     strategy: input.strategy.clone(),
                     agent: input.agent,
                     spec: Json::of(&input.header)?,
+                    runner_group: input.runner_group.clone(),
                     labels: input.labels.clone(),
                     timeout_ms: input.timeout_ms,
                     lease: None,

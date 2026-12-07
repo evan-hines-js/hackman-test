@@ -473,6 +473,7 @@ async fn enroll_test_agent(host: &Host) {
         Operation::Register {
             runner: "local-worker".into(),
             credential: Credential {
+                group: None,
                 pool: Some(brokkr_agent::POOL.into()),
                 modulus: "n".into(),
                 exponent: "e".into(),

@@ -57,6 +57,7 @@ impl Default for Org {
             org.record(&[Event::Registered {
                 runner: r.into(),
                 credential: Credential {
+                    group: None,
                     pool: None,
                     modulus: "n".into(),
                     exponent: "e".into(),
@@ -424,6 +425,7 @@ async fn simulate_sandbox(job: &str) {
             Operation::Register {
                 runner: runner.into(),
                 credential: Credential {
+                    group: None,
                     pool: plan.pool.clone(),
                     modulus: "n".into(),
                     exponent: "e".into(),
@@ -552,5 +554,95 @@ async fn allowed_matrix_failure_preserves_job_result_and_advances_dependents_aft
         );
         assert_eq!(run.outcome(), Some(expected));
         world.settled().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn runner_groups_and_labels_constrain_pickup_after_replay() {
+    for (request, with_enterprise, permitted) in [
+        ("Builders", false, vec!["org"]),
+        ("Builders", true, vec![]),
+        ("organization/builders", true, vec!["org"]),
+        ("ent/builders", true, vec!["ent"]),
+    ] {
+        check_runner_group(request, with_enterprise, &permitted).await;
+    }
+}
+
+async fn check_runner_group(request: &str, with_enterprise: bool, permitted: &[&str]) {
+    use brokkr_engine::runner_group::Selector;
+    let mut world = QueueWorld::default();
+    let source = format!(
+        "on: push\njobs:\n  build:\n    runs-on: {{group: '{request}', labels: linux}}\n    steps: [{{run: echo}}]"
+    );
+    let plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
+        .unwrap()
+        .prepare(&serde_json::json!({"repo":"0/demo"}), |bytes| async move {
+            Ok(brokkr_engine::artifacts::Chunk {
+                sha: brando_crypto::sha256_hex(&bytes),
+                bytes: bytes.len() as u64,
+            })
+        })
+        .await
+        .unwrap();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "run".into(),
+                plan: Box::new(plan),
+            },
+        )
+        .unwrap();
+    for (id, group, os) in [
+        ("org", Some("org/builders"), "linux"),
+        ("ent", Some("enterprise/builders"), "linux"),
+        ("windows", Some("org/builders"), "windows"),
+        ("spoof", None, "linux"),
+    ] {
+        if id == "ent" && !with_enterprise {
+            continue;
+        }
+        world
+            .issue(
+                0,
+                Operation::Register {
+                    runner: id.into(),
+                    credential: Credential {
+                        group: group.map(|g| Selector::parse(g).unwrap().registration()),
+                        pool: None,
+                        modulus: "n".into(),
+                        exponent: "e".into(),
+                        labels: vec![os.into(), "org/builders".into()],
+                    },
+                },
+            )
+            .unwrap();
+    }
+    let org = &world.orgs[0];
+    for rows in [&org.rows, &org.replay()] {
+        let held = HeldRows::of(rows.clone());
+        for runner in ["org", "ent", "windows", "spoof"] {
+            let cmd = Request {
+                org: "0".into(),
+                request: "poll".into(),
+                operation: Operation::Pickup {
+                    runner: runner.into(),
+                    backend: brokkr_agent::Backend::Stock,
+                    defaults: None,
+                    pool_routes: BTreeMap::new(),
+                },
+            };
+            let mut ctx = Ctx::at(1000, cmd.route(), 0, brando_crypto::sha256);
+            let decision = Queue::decide(&state::items(&held), &cmd, &mut ctx);
+            assert_eq!(
+                decision
+                    .facts()
+                    .iter()
+                    .any(|f| matches!(f, Event::Leased { .. })),
+                permitted.contains(&runner),
+                "{request} {runner}"
+            );
+        }
     }
 }

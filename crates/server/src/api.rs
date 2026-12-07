@@ -414,18 +414,32 @@ async fn registration_token(
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let pool = runner_pool(&h)?;
-    let permission = match brokkr_agent::Backend::for_pool(pool.as_deref()) {
-        brokkr_agent::Backend::Playlet => crate::access::Action::Policies,
-        _ => crate::access::Action::Runners,
+    let group_header = h.get("x-brokkr-runner-group");
+    let permission = if group_header.is_some()
+        || brokkr_agent::Backend::for_pool(pool.as_deref()) == brokkr_agent::Backend::Playlet
+    {
+        crate::access::Action::Policies
+    } else {
+        crate::access::Action::Runners
     };
     s.authorize(&org, &h, permission, true).await?;
+    let group = group_header
+        .map(|header| {
+            let name = header
+                .to_str()
+                .map_err(|_| bad("invalid runner group header"))?;
+            brokkr_engine::runner_group::Selector::parse(name)
+                .map(|selector| selector.registration())
+                .map_err(|e| bad(&e.to_string()))
+        })
+        .transpose()?;
     let token = crate::auth::mint(
         &s.key,
         "registration",
         &org,
         s.now(),
         600,
-        json!({"pool":pool}),
+        json!({"pool":pool,"group":group}),
     )
     .map_err(unavailable)?;
     Ok(Json(json!({"token":token,"pool":pool})))

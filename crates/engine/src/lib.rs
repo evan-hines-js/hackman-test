@@ -10,6 +10,7 @@ mod permissions;
 pub mod process;
 pub mod provenance;
 pub mod queue;
+pub mod runner_group;
 pub mod runtime;
 pub mod workflow;
 pub mod workspace;

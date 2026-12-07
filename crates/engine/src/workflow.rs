@@ -95,7 +95,7 @@ struct Job {
     needs: Option<Strings>,
     #[serde(rename = "if")]
     condition: Option<Value>,
-    runs_on: Option<Strings>,
+    runs_on: Option<RunsOn>,
     container: Option<ContainerSpec>,
     #[serde(default)]
     services: BTreeMap<String, ContainerSpec>,
@@ -185,6 +185,40 @@ enum Strings {
     One(String),
     Many(Vec<String>),
 }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum RunsOn {
+    Labels(Strings),
+    Group {
+        group: String,
+        labels: Option<Strings>,
+    },
+}
+
+impl RunsOn {
+    fn resolve(
+        &self,
+        matrix: &Map,
+        github: &Value,
+    ) -> Result<(Option<crate::runner_group::Selector>, Vec<String>)> {
+        let (group, labels) = match self {
+            Self::Labels(labels) => (None, Some(labels)),
+            Self::Group { group, labels } => (
+                Some(crate::runner_group::Selector::parse(&job_text(
+                    group, matrix, github,
+                )?)?),
+                labels.as_ref(),
+            ),
+        };
+        let labels = labels
+            .into_iter()
+            .flat_map(Strings::list)
+            .map(|label| job_text(label, matrix, github))
+            .collect::<Result<_>>()?;
+        Ok((group, labels))
+    }
+}
+
 impl Strings {
     fn list(&self) -> &[String] {
         match self {
@@ -305,6 +339,8 @@ pub struct JobSpec {
     pub container: Option<ContainerSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, ContainerSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_group: Option<crate::runner_group::Selector>,
     pub labels: Vec<String>,
     pub matrix: Map,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -627,6 +663,12 @@ impl Workflow {
         let timeout_seconds =
             resolve_timeout(&job.timeout_minutes)?.map_or(21600, |seconds| seconds.get());
         let cancel_grace_seconds = resolve_timeout(&job.cancel_timeout_minutes)?;
+        let (runner_group, labels) = job
+            .runs_on
+            .as_ref()
+            .map(|r| r.resolve(&matrix, github))
+            .transpose()?
+            .unwrap_or_default();
         Ok(JobSpec {
             agent: job.agent_task()?,
             call: if job.is_call() {
@@ -661,13 +703,8 @@ impl Workflow {
             condition: crate::job_condition::condition(job.condition.as_ref(), github)?,
             container: job.container.clone(),
             services: job.services.clone(),
-            labels: job
-                .runs_on
-                .as_ref()
-                .map_or(&[][..], Strings::list)
-                .iter()
-                .map(|label| job_text(label, &matrix, github))
-                .collect::<Result<Vec<_>>>()?,
+            runner_group,
+            labels,
             strategy: None,
             continue_on_error: job.continue_on_error.as_ref().map_or(Ok(false), |v| {
                 crate::job_condition::boolean_setting(v, github, &json!(matrix))

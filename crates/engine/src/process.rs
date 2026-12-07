@@ -282,6 +282,7 @@ impl CompiledWorkflow {
                         event: event_ref.clone(),
                     },
                 },
+                runner_group: spec.runner_group,
                 labels: spec.labels,
                 timeout_ms: i64::try_from(spec.timeout_seconds * 1000)?,
             });

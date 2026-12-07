@@ -42,7 +42,7 @@ async fn register(State(s): State<App>, h: HeaderMap) -> Result<Response> {
         return Err(unauthorized());
     }
     Ok(json_response(
-        json!({"url":s.org_url(org),"token_schema":"OAuthAccessToken","use_v2_flow":false,"token":auth::mint(&s.key,"enroll",org,s.now(),600,json!({"rid":Uuid::new_v4().to_string(),"pool":c["pool"]})).map_err(unavailable)?}),
+        json!({"url":s.org_url(org),"token_schema":"OAuthAccessToken","use_v2_flow":false,"token":auth::mint(&s.key,"enroll",org,s.now(),600,json!({"rid":Uuid::new_v4().to_string(),"pool":c["pool"],"group":c["group"]})).map_err(unavailable)?}),
     ))
 }
 fn claims(s: &Api, h: &HeaderMap, kind: &str, org: &str) -> Result<Value> {
@@ -146,6 +146,7 @@ async fn enroll(s: &Api, org: &str, h: &HeaderMap, mut v: Value) -> Result<Respo
         Operation::Register {
             runner: rid.into(),
             credential: Credential {
+                group: serde_json::from_value(c["group"].clone()).map_err(|_| unauthorized())?,
                 pool: c["pool"].as_str().map(str::to_owned),
                 modulus,
                 exponent,

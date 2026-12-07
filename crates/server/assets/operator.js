@@ -240,10 +240,14 @@ function runnersPage() {
   panel.append(el("h2","Register a self-hosted runner"),el("p","Use a GitHub Actions runner on a machine where your workflows can execute. Jobs wait until a runner with matching labels is online."));
   if(["owner","admin","maintainer"].includes(role)) {
     const details=el("div");
+    const group=["owner","admin"].includes(role)
+      ? field(panel,"Runner group (optional)",input("runner-group"),"Use org/name or ent/name to select a scope.")
+      : null;
     const issue=button("Generate registration token",async()=>{
       issue.disabled=true;
       try {
-        const info=await (await request(operatorApi("/registration-token"),{method:"POST"})).json();
+        const name=group?.value.trim();
+        const info=await (await request(operatorApi("/registration-token"),{method:"POST",headers:name ? {"X-Brokkr-Runner-Group":name} : {}})).json();
         details.replaceChildren();
         copyField(details,"Registration token",info.token,true);
         details.append(el("p","In the runner installation directory, run these commands and enter the token when prompted."),el("pre","./config.sh --url "+location.origin+"/"+org+"\n./run.sh"));

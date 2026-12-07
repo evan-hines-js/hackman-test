@@ -8,7 +8,6 @@ rejected-valid job-concurrency.yml
 rejected-valid job-environment-deployment.yml
 rejected-valid job-environment.yml
 rejected-valid job-if.yml
-rejected-valid job-runs-on.yml
 rejected-valid job-snapshot-mapping.yml
 rejected-valid job-snapshot-simple.yml
 rejected-valid misc-jobs.yml
