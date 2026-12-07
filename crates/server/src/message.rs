@@ -3,7 +3,7 @@
 use anyhow::Result;
 use brokkr_engine::{
     queue::{Assignment, JobId},
-    workflow::{JobSpec, Step, StepOperation, next_interpolation, scalar},
+    workflow::{JobSpec, Step, StepOperation, scalar, template_expression},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,31 +23,10 @@ pub fn number(id: &JobId, cancel: bool) -> i64 {
 }
 
 pub fn token(s: &str) -> Value {
-    let mut rest = s;
-    let mut format = String::new();
-    let mut args = vec![];
-    loop {
-        let (literal, expr, suffix) = match next_interpolation(rest) {
-            Ok(Some(parts)) => parts,
-            Ok(None) => break,
-            Err(_) => return json!(s),
-        };
-        if literal.is_empty() && args.is_empty() && suffix.is_empty() {
-            return json!({"type":3,"expr":expr});
-        }
-        format.push_str(&escape(literal));
-        format.push_str(&format!("{{{}}}", args.len()));
-        args.push(expr);
-        rest = suffix;
+    match template_expression(s) {
+        Ok(Some(expr)) => json!({"type":3,"expr":expr}),
+        _ => json!(s),
     }
-    if args.is_empty() {
-        return json!(s);
-    }
-    format.push_str(&escape(rest));
-    json!({"type":3,"expr":format!("format('{format}', {})",args.join(", "))})
-}
-fn escape(s: &str) -> String {
-    s.replace('\'', "''").replace('{', "{{").replace('}', "}}")
 }
 fn mapping(v: &Value) -> Value {
     match v {
@@ -74,11 +53,8 @@ fn condition(v: Option<&Value>) -> String {
         return "success()".into();
     };
     let expr = s.trim();
-    let expr = expr
-        .strip_prefix("${{")
-        .and_then(|x| x.strip_suffix("}}"))
-        .unwrap_or(expr)
-        .trim();
+    let template = template_expression(expr).ok().flatten();
+    let expr = template.as_deref().unwrap_or(expr);
     if has_status_function(expr) {
         expr.into()
     } else {

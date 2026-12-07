@@ -11,11 +11,8 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
         Some(Value::String(text)) => text.trim(),
         _ => bail!("invalid job condition"),
     };
-    let inner = text
-        .strip_prefix("${{")
-        .and_then(|s| s.strip_suffix("}}"))
-        .unwrap_or(text)
-        .trim();
+    let template = crate::workflow::template_expression(text)?;
+    let inner = template.as_deref().unwrap_or(text);
     if inner.is_empty() {
         return Ok(None);
     }
@@ -102,7 +99,10 @@ fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Resu
             ensure!(
                 matches!(
                     call.func,
-                    Function::StartsWith | Function::EndsWith | Function::Contains
+                    Function::StartsWith
+                        | Function::EndsWith
+                        | Function::Contains
+                        | Function::Format
                 ),
                 "unsupported function in job condition"
             );
@@ -130,6 +130,10 @@ mod tests {
             ("github.event.missing", Some(false)),
             ("!startsWith(github.Repository, 'other/') && 2 > 1", None),
             ("always()", Some(true)),
+            ("${{ false }}", Some(false)),
+            ("false || ${{ false }}", None),
+            ("{${{ github.event['a-b'] }}} and it's ${{ true }}", None),
+            ("${{ '' }}${{ '' }}", Some(false)),
         ] {
             assert_eq!(condition(Some(&json!(expr)), &event).unwrap(), expected);
         }

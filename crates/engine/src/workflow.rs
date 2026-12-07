@@ -41,6 +41,32 @@ pub fn next_interpolation(source: &str) -> Result<Option<(&str, &str, &str)>> {
     anyhow::bail!("unterminated Actions expression")
 }
 
+/// Compile Actions template syntax to the expression understood by both planning and runners.
+pub fn template_expression(source: &str) -> Result<Option<std::borrow::Cow<'_, str>>> {
+    let mut rest = source;
+    let mut format = String::new();
+    let mut args = Vec::new();
+    while let Some((literal, expr, suffix)) = next_interpolation(rest)? {
+        if literal.is_empty() && args.is_empty() && suffix.is_empty() {
+            return Ok(Some(expr.into()));
+        }
+        format.push_str(&escape(literal));
+        format.push_str(&format!("{{{}}}", args.len()));
+        args.push(expr);
+        rest = suffix;
+    }
+    if args.is_empty() {
+        return Ok(None);
+    }
+    format.push_str(&escape(rest));
+    Ok(Some(
+        format!("format('{format}', {})", args.join(", ")).into(),
+    ))
+}
+fn escape(s: &str) -> String {
+    s.replace('\'', "''").replace('{', "{{").replace('}', "}}")
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Step {
