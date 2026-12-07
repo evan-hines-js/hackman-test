@@ -294,17 +294,28 @@ pub async fn compile_with_options(
             .unwrap_or(".github/workflows/workflow.yml"),
         &mut template_bytes,
     )?;
-    let github =
+    let mut github =
         crate::workflow::github_event_context(event, event["repo"].as_str().unwrap_or_default());
+    github["workflow"] = workflow.name.as_deref().unwrap_or_default().into();
     let inputs =
         crate::process::dispatch_values(&workflow.on["workflow_dispatch"]["inputs"], event)?;
+    let group = workflow
+        .concurrency
+        .as_ref()
+        .map(|c| {
+            c.resolve(&[
+                ("github", &github),
+                ("inputs", &serde_json::to_value(&inputs)?),
+            ])
+        })
+        .transpose()?;
     let jobs = workflow.plan_with_context(&github, &inputs)?;
     ensure!(
         jobs.len() <= options.max_job_limit,
         "workflow exceeds job limit"
     );
     if jobs.iter().all(|job| job.call.is_none()) {
-        return CompiledWorkflow::with_jobs(yaml, workflow, jobs, event, &inputs);
+        return CompiledWorkflow::with_jobs(yaml, workflow, jobs, event, group);
     }
     let mut compiler = Compiler {
         resolver,
@@ -338,7 +349,7 @@ pub async fn compile_with_options(
             &crate::job_condition::JobGate::always(),
         )
         .await?;
-    CompiledWorkflow::with_jobs(yaml, workflow, compiler.jobs, event, &inputs)
+    CompiledWorkflow::with_jobs(yaml, workflow, compiler.jobs, event, group)
 }
 
 impl<R: Resolver> Compiler<'_, R> {
@@ -432,6 +443,10 @@ impl<R: Resolver> Compiler<'_, R> {
             let mut result = Expansion::default();
             if let Some(call) = job.call.take() {
                 let (pinned, child) = self.called_workflow(&call.reference, repo, rev).await?;
+                ensure!(
+                    job.concurrency.is_none() && child.concurrency.is_none(),
+                    "concurrency spanning a reusable workflow call requires a call scope"
+                );
                 let target = &pinned;
                 let sha = &pinned.revision;
                 permissions.resolve(child.permissions.as_ref(), true)?;

@@ -137,3 +137,36 @@ async fn reusable_workflows_cannot_gain_the_callers_withheld_identity_permission
         }
     }
 }
+
+#[tokio::test]
+async fn compiling_a_reusable_call_preserves_or_refuses_its_concurrency_constraint() {
+    struct Child(&'static str);
+    impl Resolver for Child {
+        async fn read(&self, _: &Location) -> Result<(String, String)> {
+            let group = self.0;
+            Ok((
+                "c".repeat(40),
+                format!(
+                    "on: workflow_call\n{group}jobs:\n  work:\n    runs-on: linux\n    steps: [{{run: echo}}]"
+                ),
+            ))
+        }
+    }
+    let event = json!({"repo":"example/app","sha":"a".repeat(40),"name":"push"});
+    for (group, child) in [
+        ("    concurrency: deploy\n", ""),
+        ("", "concurrency: deploy\n"),
+    ] {
+        let source = format!(
+            "on: push\njobs:\n  invoke:\n{group}    uses: example/tools/.github/workflows/child.yml@main"
+        );
+        let error = compile(&source, &event, &Child(child))
+            .await
+            .err()
+            .expect("unsupported call scope");
+        assert!(
+            error.to_string().contains("requires a call scope"),
+            "{error}"
+        );
+    }
+}

@@ -179,3 +179,11 @@ Playlet commit `1fa65b4` pins the OpenShell supervisor host key from the admitte
 Playlet's standalone suite exercises confirmed termination, missing receipts, caller cancellation, a foreign host key, and reuse after a confirmed stop. The Hackman guest simulation covers both values of continue-on-error and verifies the expired command is never executed a second time. Both projects passed their local checks. Logs for this candidate are in `step-scope/confirmed-timeout/` in the private qualification bundle.
 
 Staging case 85 passed on stock 2.335.0 (run `40f9f7ee-6e91-8886-aab4-3ef73fc1a009`) and on worker `660f4b0` with Playlet `1fa65b4` (run `7effd48b-b62b-dab8-ff39-a7819f9996ee`). After the one-minute timeout the next step acquired the foreground lock, verified the late marker was absent and observed the previous step's failure. The job succeeded with continue-on-error. The paired receipts, step output and worker digest are in `step-scope/confirmed-timeout/`.
+
+### Repository concurrency for jobs and workflows
+
+Case 94 passed on stock 2.335.0 (run `df244447-a9de-dbac-6803-953a0b745857`) and Playlet (run `faafaeea-9bef-70bf-9694-fd25c96147b0`). A second push used the same branch and matrix target, cancelled the first deployment job and printed the second commit in its successful replacement. The harness counts this as sequential control-plane time.
+
+Jobs join the repository's concurrency group when their dependencies open. Jobs and workflow runs share the same ordering, replacement and cancellation logic. An active job holds its place until completion or lease expiry. Simulations restart the scheduler during cancellation, acknowledge the stop, and verify the replacement still waits. A late success report from the cancelled job cannot publish its outputs or start its dependent job.
+
+The pinned upstream admission comparison agrees on 181 of 195 fixtures. Concurrency spanning a reusable workflow call still requires group ownership for the whole call. Admission rejects that case explicitly. The paired receipts, image digests and strict comparison are under `job-concurrency/` in the private qualification bundle.

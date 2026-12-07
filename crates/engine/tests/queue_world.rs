@@ -700,3 +700,168 @@ async fn check_runner_group(request: &str, with_enterprise: bool, permitted: &[&
         }
     }
 }
+
+#[tokio::test]
+async fn jobs_and_runs_share_repository_groups_only_after_their_dependencies_open() {
+    // The older workflow's deployment arrives last because its prerequisite is running.
+    let event = serde_json::json!({"repo":"octo/demo","ref":"refs/heads/release"});
+    let source = "on: push\njobs:\n  check: {runs-on: self-hosted, steps: [{run: check}]}\n  deploy:\n    needs: check\n    runs-on: self-hosted\n    concurrency: {group: PROD, cancel-in-progress: true}\n    steps: [{run: publish}]";
+    let deploy = prepare(source, &event).await;
+    let build = prepare("on: push\nconcurrency: prod\njobs: {build: {runs-on: self-hosted, steps: [{run: compile}]}}", &event).await;
+    let mut world = QueueWorld::default();
+    for (id, plan) in [("older", deploy), ("newer", build)] {
+        world
+            .issue(
+                0,
+                Operation::Start {
+                    run: id.into(),
+                    plan: Box::new(plan),
+                },
+            )
+            .unwrap();
+        world.step(&Action::Restart).await.unwrap();
+    }
+    for i in 0..2 {
+        world.step(&Action::Poll(0, i)).await.unwrap();
+    }
+    let older = world.orgs[0].named_run("older").unwrap();
+    let newer = world.orgs[0].named_run("newer").unwrap();
+    assert!(older.jobs[0].lease.is_some() && older.jobs[1].lease.is_none());
+    assert!(newer.jobs[0].lease.is_some());
+    world
+        .issue(
+            0,
+            Operation::Finish {
+                job: JobId {
+                    run: "older".into(),
+                    index: 0,
+                },
+                result: Outcome::Success,
+                outputs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    assert_eq!(
+        world.orgs[0].named_run("newer").unwrap().outcome(),
+        Some(Outcome::Cancelled)
+    );
+    assert_eq!(
+        world.orgs[0].named_run("older").unwrap().jobs[1].result,
+        None
+    );
+    let owner = older.jobs[0]
+        .lease
+        .as_ref()
+        .unwrap()
+        .runner
+        .parse()
+        .unwrap();
+    world.step(&Action::Poll(0, owner)).await.unwrap();
+    assert!(
+        world.orgs[0].named_run("older").unwrap().jobs[1]
+            .lease
+            .is_none()
+    );
+    // Delivery of the stop message is insufficient to release the group.
+    let draining = JobId {
+        run: "newer".into(),
+        index: 0,
+    };
+    world
+        .issue(
+            0,
+            Operation::AckStop {
+                runner: newer.jobs[0].lease.as_ref().unwrap().runner.clone(),
+                job: draining.clone(),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Poll(0, owner)).await.unwrap();
+    assert!(
+        world.orgs[0].named_run("older").unwrap().jobs[1]
+            .lease
+            .is_none()
+    );
+    world
+        .issue(
+            0,
+            Operation::Finish {
+                job: draining,
+                result: Outcome::Success,
+                outputs: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    world.step(&Action::Poll(0, owner)).await.unwrap();
+    assert!(
+        world.orgs[0].named_run("older").unwrap().jobs[1]
+            .lease
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_job_preserves_its_siblings_and_drives_failure_edges_on_replay() {
+    let event = serde_json::json!({"repo":"octo/demo"});
+    let member = "runs-on: self-hosted, concurrency: {group: deploy, cancel-in-progress: true}, steps: [{run: deploy}]";
+    let source = format!(
+        "on: push\njobs:\n  a: {{{member}}}\n  b: {{runs-on: self-hosted, steps: [{{run: other}}]}}\n  c: {{needs: a, runs-on: self-hosted, steps: [{{run: after}}]}}"
+    );
+    let first = prepare(&source, &event).await;
+    let second = prepare(&format!("on: push\njobs: {{x: {{{member}}}}}"), &event).await;
+    let mut world = QueueWorld::default();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "prior".into(),
+                plan: Box::new(first),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Poll(0, 0)).await.unwrap();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "replacement".into(),
+                plan: Box::new(second),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    assert_eq!(
+        world.orgs[0].named_run("prior").unwrap().jobs[0]
+            .lease
+            .as_ref()
+            .unwrap()
+            .delivery,
+        Delivery::Stopping
+    );
+    world
+        .issue(
+            0,
+            Operation::Finish {
+                job: JobId {
+                    run: "prior".into(),
+                    index: 0,
+                },
+                result: Outcome::Success,
+                outputs: BTreeMap::from([("late".into(), "discard".into())]),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    let old = world.orgs[0].named_run("prior").unwrap();
+    assert!(!old.cancelled);
+    assert!(old.jobs[0].outputs.is_empty());
+    assert_eq!(
+        old.jobs.iter().map(|job| job.result).collect::<Vec<_>>(),
+        [Some(Outcome::Cancelled), None, Some(Outcome::Skipped)]
+    );
+    assert!(world.orgs[0].log.iter().any(
+        |event| matches!(event,Event::StopQueued {job, ..} if job.run == "prior" && job.index == 0)
+    ));
+}

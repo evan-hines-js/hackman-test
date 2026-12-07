@@ -197,7 +197,7 @@ pub struct CompiledWorkflow {
     xml: String,
     source_sha: String,
     event: serde_json::Value,
-    group: Option<crate::queue::RunGroup>,
+    group: Option<crate::queue::ConcurrencyGroup>,
     jobs: Vec<JobSpec>,
 }
 impl CompiledWorkflow {
@@ -209,18 +209,13 @@ impl CompiledWorkflow {
         workflow: crate::workflow::Workflow,
         jobs: Vec<JobSpec>,
         event: &serde_json::Value,
-        inputs: &std::collections::BTreeMap<String, serde_json::Value>,
+        group: Option<crate::queue::ConcurrencyGroup>,
     ) -> Result<Self> {
         ensure!(
             jobs.iter().all(|job| job.call.is_none()),
             "reusable workflow sources are required"
         );
         let name = workflow.name.unwrap_or_default();
-        let group = workflow
-            .concurrency
-            .as_ref()
-            .map(|c| c.resolve(event, &name, inputs))
-            .transpose()?;
         let xml = Process::compile(&jobs)?.xml;
         Ok(Self {
             xml,
@@ -257,6 +252,7 @@ impl CompiledWorkflow {
             jobs.push(PreparedJob {
                 continue_on_error: spec.continue_on_error,
                 strategy: spec.strategy,
+                concurrency: spec.concurrency,
                 agent: spec.agent.is_some(),
                 header: JobHeader {
                     cancel_grace_seconds: spec.cancel_grace_seconds,

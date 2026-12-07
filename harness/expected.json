@@ -1855,5 +1855,35 @@
                 "status": "completed"
             }
         }
+    },
+    "00094_job_concurrency": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "deploy (staging)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Deployed 2222222222222222222222222222222222222222"
+                            ],
+                            "name": "Deploy revision"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "supersede_running": true
     }
 }

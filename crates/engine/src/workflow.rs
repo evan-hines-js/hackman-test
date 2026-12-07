@@ -79,6 +79,7 @@ struct Job {
     #[serde(rename = "if")]
     condition: Option<Value>,
     runs_on: Option<RunsOn>,
+    concurrency: Option<Concurrency>,
     container: Option<ContainerSpec>,
     #[serde(default)]
     services: BTreeMap<String, ContainerSpec>,
@@ -260,18 +261,15 @@ pub(crate) enum Concurrency {
 impl Concurrency {
     pub(crate) fn resolve(
         &self,
-        event: &Value,
-        workflow: &str,
-        inputs: &Map,
-    ) -> Result<crate::queue::RunGroup> {
-        use crate::queue::{GroupPolicy, RunGroup};
-        let repo = event["repo"]
-            .as_str()
+        contexts: &[(&str, &Value)],
+    ) -> Result<crate::queue::ConcurrencyGroup> {
+        use crate::queue::{ConcurrencyGroup, GroupPolicy};
+        let repo = contexts
+            .iter()
+            .find(|(name, _)| *name == "github")
+            .and_then(|(_, github)| github["repository"].as_str())
+            .filter(|repo| !repo.is_empty())
             .ok_or_else(|| anyhow::anyhow!("concurrency requires a repository"))?;
-        let mut github = github_event_context(event, repo);
-        github["workflow"] = workflow.into();
-        let input_values = serde_json::to_value(inputs)?;
-        let contexts = [("github", &github), ("inputs", &input_values)];
         let (source, queue, cancel) = match self {
             Self::Group(group) => (group, PendingQueue::Single, None),
             Self::Options {
@@ -287,7 +285,7 @@ impl Concurrency {
                 let expr = crate::template::expression(value)?.ok_or_else(|| {
                     anyhow::anyhow!("cancel-in-progress requires a boolean or expression")
                 })?;
-                crate::job_condition::setting(&expr, &contexts)?.as_boolean()
+                crate::job_condition::setting(&expr, contexts)?.as_boolean()
             }
             _ => anyhow::bail!("cancel-in-progress requires a boolean or expression"),
         };
@@ -298,17 +296,16 @@ impl Concurrency {
             (PendingQueue::Single, false) => GroupPolicy::ReplacePending,
         };
         let key = match crate::template::expression(source)? {
-            Some(expr) => crate::job_condition::setting(&expr, &contexts)?
+            Some(expr) => crate::job_condition::setting(&expr, contexts)?
                 .sema()
                 .to_string(),
             None => source.clone(),
         };
         ensure!(!key.is_empty(), "empty concurrency group");
-        Ok(RunGroup {
+        Ok(ConcurrencyGroup {
             repository: repo.to_lowercase(),
             name: key.to_lowercase(),
             policy,
-            order: 0,
         })
     }
 }
@@ -351,6 +348,8 @@ pub struct JobSpec {
     pub services: BTreeMap<String, ContainerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_group: Option<crate::runner_group::Selector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<crate::queue::ConcurrencyGroup>,
     pub labels: Vec<String>,
     pub matrix: Map,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -741,6 +740,11 @@ impl Workflow {
             condition,
             container: job.container.clone(),
             services: job.services.clone(),
+            concurrency: job
+                .concurrency
+                .as_ref()
+                .map(|group| group.resolve(contexts))
+                .transpose()?,
             runner_group,
             labels,
             strategy: None,
