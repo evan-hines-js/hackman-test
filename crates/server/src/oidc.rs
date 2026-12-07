@@ -114,14 +114,22 @@ async fn token(
         return Err(bad("invalid workload subject"));
     }
     let aud = query.audience.as_deref().unwrap_or(s.config.origin());
-    let jwt = signer
-        .sign(
-            json!({"iss":s.config.origin(),"sub":format!("repo:{repo}:ref:{reference}"),
+    let environment = run.jobs[id.index]
+        .environment
+        .as_ref()
+        .map(|e| &e.target.name);
+    let subject = match environment {
+        Some(name) => format!("repo:{repo}:environment:{}", name.replace(':', "%3A")),
+        None => format!("repo:{repo}:ref:{reference}"),
+    };
+    let mut claims = json!({"iss":s.config.origin(),"sub":subject,
         "aud":aud,"iat":now,"nbf":now,"exp":now+300,"jti":Uuid::new_v4().to_string(),
         "repository":repo,"repository_owner":org,"ref":reference,"sha":event["sha"],
         "workflow":run.name,"job":spec.key,"run_id":id.run,"actor":event["actor"],
-        "event_name":event["name"],"runner_environment":"self-hosted"}),
-        )
-        .map_err(unavailable)?;
+        "event_name":event["name"],"runner_environment":"self-hosted"});
+    if let Some(name) = environment {
+        claims["environment"] = json!(name);
+    }
+    let jwt = signer.sign(claims).map_err(unavailable)?;
     Ok(Json(json!({"value":jwt})))
 }

@@ -23,6 +23,9 @@ pub struct Config {
 pub struct Organization {
     #[serde(default)]
     pub knowledge_endpoints: BTreeMap<String, KnowledgeEndpoint>,
+    /// Repository environments requiring approval by an organization administrator.
+    #[serde(default)]
+    pub protected_environments: BTreeMap<String, Vec<brokkr_engine::workspace::EnvironmentName>>,
     #[serde(default)]
     pub runner_pool_routes: BTreeMap<String, String>,
     pub default_runner_pool: Option<String>,
@@ -177,6 +180,13 @@ impl Organization {
                 brokkr_agent::Backend::for_pool(Some(pool)) == brokkr_agent::Backend::Playlet
                     && brokkr_engine::knowledge::valid_id(pool),
                 "search needs a Playlet worker pool"
+            );
+        }
+        for repo in self.protected_environments.keys() {
+            ensure!(
+                brokkr_engine::workflow::repository_parts(repo)
+                    .is_some_and(|(owner, _)| owner == org),
+                "protected environment repository must belong to the organization"
             );
         }
         for (id, endpoint) in &self.knowledge_endpoints {

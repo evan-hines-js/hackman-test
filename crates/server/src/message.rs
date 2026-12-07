@@ -174,25 +174,6 @@ fn snapshot_refs(sources: &Value) -> Vec<String> {
     refs
 }
 
-fn scoped_variables(spec: &JobSpec, workspace: &Workspace, token: &str) -> Value {
-    let mut variables = json!({"system.github.token":{"value":token,"isSecret":true}});
-    if let Some(names) = spec
-        .call_scope
-        .as_ref()
-        .and_then(|scope| scope.secrets.as_ref())
-    {
-        for (alias, source) in names {
-            if let Some(value) = workspace.secrets.get(source) {
-                variables[alias] = json!({"value":value,"isSecret":true});
-            }
-        }
-    } else {
-        for (k, v) in &workspace.secrets {
-            variables[k] = json!({"value":v,"isSecret":true});
-        }
-    }
-    variables
-}
 pub fn build(
     assignment: &Assignment,
     spec: &JobSpec,
@@ -228,7 +209,11 @@ pub fn build(
     github["run_attempt"] = json!("1");
     github["job"] = json!(local_job);
     github["token"] = json!(token);
-    let variables = scoped_variables(spec, workspace, token);
+    let mut variables = json!({});
+    for (name, value) in &workspace.secrets {
+        variables[name] = json!({"value":value,"isSecret":true});
+    }
+    variables["system.github.token"] = json!({"value":token,"isSecret":true});
     let mut context_data = json!({"github":context(&github),"strategy":context(&json!({"fail-fast":true,"job-index":id.index,"job-total":assignment.job_count})),"matrix":if spec.matrix.is_empty(){Value::Null}else{context(&json!(spec.matrix))},"needs":context(&json!(needs)),"vars":context(&json!(workspace.vars))});
     if let Some(g) = &spec.strategy {
         context_data["strategy"] = context(
@@ -252,6 +237,9 @@ pub fn build(
         vec![mapping(&json!({"run":spec.defaults}))?]
     };
     let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":local_job,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Result<Vec<_>>>()?});
+    if let Some(target) = &spec.environment {
+        msg["actionsEnvironment"] = json!({"name":target.name, "url":target.deployment.as_ref().and_then(|d| d.url.as_ref())});
+    }
     if let Some(image) = &spec.container {
         msg["jobContainer"] = mapping(&json!(image))?;
     }

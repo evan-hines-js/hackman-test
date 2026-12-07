@@ -36,6 +36,7 @@ pub enum Action {
     Variables,
     Connections,
     Policies,
+    ReviewDeployment,
 }
 impl Action {
     fn id(self) -> &'static str {
@@ -48,6 +49,7 @@ impl Action {
             Self::Secrets => "manage_secrets",
             Self::Variables => "manage_variables",
             Self::Connections => "manage_connections",
+            Self::ReviewDeployment => "review_deployment",
             Self::Policies => "manage_sandbox_policies",
         }
     }
@@ -141,6 +143,15 @@ pub async fn human(s: &Api, h: &HeaderMap, mutating: bool) -> Result<(Account, G
         return Err(unauthorized());
     }
     Ok((account, grant, key))
+}
+pub(crate) async fn audit_author(s: &Api, h: &HeaderMap) -> String {
+    if let Some((name, _)) = crate::keycloak::identity(s, h) {
+        name
+    } else if let Ok((acct, _, _)) = human(s, h, false).await {
+        format!("account/{}", acct.id)
+    } else {
+        "organization bootstrap".into()
+    }
 }
 impl Api {
     pub async fn authorize(

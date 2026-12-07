@@ -342,7 +342,14 @@ async fn deliver(
             let ws = if spec.agent.is_some() {
                 message::Workspace::default()
             } else {
-                crate::workspace::resolve(s, org, &assignment.repo, &assignment.workspace).await?
+                crate::workspace::resolve(
+                    s,
+                    org,
+                    &assignment.repo,
+                    &assignment.workspace,
+                    spec.call_scope.as_ref(),
+                )
+                .await?
             };
             let plan = message::guid(id, "plan").to_string();
             let access=auth::mint(&s.key,"job",org,assignment.started/1000,assignment.timeout_ms/1000+600,json!({"id":id,"orch_id":plan,"scp":format!("Actions.Results:{}:{}",id.run,message::guid(id,"job"))})).map_err(unavailable)?;

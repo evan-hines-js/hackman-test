@@ -144,6 +144,25 @@ function runView(run, bpmn = endpoint + "/bpmn") {
     const head = el("div", undefined, "job");
     head.append(el("h2", job.name), badge(job.outputs?.search_outcome || job.conclusion || job.status));
     card.append(head);
+    if (job.environment) {
+      const info = el("div", undefined, "meta");
+      info.append(el("span", "Environment · " + job.environment.target.name));
+      const approved = job.environment.review?.approved;
+      if (approved) info.append(el("span", "Approved by " + approved.by));
+      if (job.status === "waiting_for_approval" && ["owner", "admin"].includes(role)) {
+        const approve = el("button", "Approve job");
+        approve.onclick = async () => {
+          approve.disabled = true;
+          try {
+            await request(endpoint + "/jobs/" + j + "/approve-environment", {method:"POST"});
+            await refresh();
+          } catch (err) { byId("message").textContent = err.message; }
+          finally { approve.disabled = false; }
+        };
+        info.append(approve);
+      }
+      card.append(info);
+    }
     if (job.runner) card.append(el("p", "Runner · " + job.runner, "meta"));
     if (job.agent && job.status === "running" && job.started_ms) {
       const timing = el("p", undefined, "meta");

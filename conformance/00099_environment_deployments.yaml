@@ -1,0 +1,16 @@
+on: push
+jobs:
+  build:
+    environment:
+      name: production
+      deployment: false
+    runs-on: self-hosted
+    steps:
+      - run: echo hi
+  build2:
+    environment:
+      name: staging
+      deployment: true
+    runs-on: self-hosted
+    steps:
+      - run: echo hi

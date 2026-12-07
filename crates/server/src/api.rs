@@ -143,6 +143,10 @@ pub fn router(state: App) -> Router {
         .route("/api/orgs/{org}/runs/{id}", get(show))
         .route("/api/orgs/{org}/runs/{id}/cancel", post(cancel))
         .route(
+            "/api/orgs/{org}/runs/{id}/jobs/{index}/approve-environment",
+            post(approve_environment),
+        )
+        .route(
             "/api/orgs/{org}/registration-token",
             post(registration_token),
         )
@@ -377,10 +381,49 @@ async fn prepare(
     let workflow = brokkr_engine::calls::compile(yaml, event, &forge)
         .await
         .map_err(|e| bad(&e.to_string()))?;
-    workflow
+    let mut plan = workflow
         .prepare(|bytes| s.chunks.put(org, bytes.into()))
         .await
-        .map_err(unavailable)
+        .map_err(unavailable)?;
+    if let Some(protected) = s
+        .config
+        .organizations
+        .get(org)
+        .and_then(|o| o.protected_environments.get(forge.caller))
+    {
+        for environment in plan
+            .jobs
+            .iter_mut()
+            .filter_map(|job| job.environment.as_mut())
+        {
+            if protected.contains(&environment.target.settings_name().map_err(unavailable)?) {
+                environment.review = brokkr_engine::queue::EnvironmentReview::Pending;
+            }
+        }
+    }
+    Ok(plan)
+}
+
+async fn approve_environment(
+    State(s): State<App>,
+    Path((org, run, index)): Path<(String, String, usize)>,
+    h: HeaderMap,
+) -> Result<StatusCode> {
+    s.authorize(&org, &h, crate::access::Action::ReviewDeployment, true)
+        .await?;
+    let reviewer = crate::access::audit_author(&s, &h).await;
+    s.send(
+        &org,
+        format!("approve-environment/{}", Uuid::new_v4()),
+        Operation::ApproveEnvironment {
+            job: brokkr_engine::queue::JobId { run, index },
+            reviewer,
+        },
+    )
+    .await?;
+    s.signal();
+    s.events.changed(&org);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn cancel(
@@ -503,6 +546,8 @@ async fn show(
         runner_steps.sort_by_key(|r| r["order"].as_i64());
         let status = if j.result.is_some() {
             "completed"
+        } else if run.awaiting_environment_review(index) {
+            "waiting_for_approval"
         } else if j.lease.is_some() {
             "running"
         } else {
@@ -516,7 +561,7 @@ async fn show(
                 (None, json!([{"type":"error","message":reason}]))
             }
         };
-        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":issues,"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps,"runner_steps":runner_steps}));
+        jobs.push(json!({"key":spec.key,"environment":j.environment,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":issues,"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps,"runner_steps":runner_steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

@@ -283,9 +283,11 @@ pub async fn resolve(
     org: &str,
     repo: &str,
     snapshot: &DeliveryWorkspace,
+    call: Option<&brokkr_engine::calls::Scope>,
 ) -> Result<Workspace> {
     match snapshot {
         DeliveryWorkspace::Layers {
+            environment,
             organization,
             defaults,
             repository,
@@ -306,6 +308,23 @@ pub async fn resolve(
                 repository,
                 &mut ws,
             )?;
+            if let Some(names) = call.and_then(|scope| scope.secrets.as_ref()) {
+                ws.secrets = names
+                    .iter()
+                    .filter_map(|(alias, source)| {
+                        ws.secrets
+                            .get(source)
+                            .map(|value| (alias.clone(), value.clone()))
+                    })
+                    .collect();
+            }
+            if let Some((name, settings)) = environment {
+                let scope = SettingsScope::Environment {
+                    repository: repo.to_owned(),
+                    name: name.clone(),
+                };
+                overlay(s, org, &scope, settings, &mut ws)?;
+            }
             Ok(ws)
         }
     }

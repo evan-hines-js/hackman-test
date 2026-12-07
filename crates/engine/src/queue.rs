@@ -88,6 +88,10 @@ pub enum Operation {
         result: Outcome,
         outputs: BTreeMap<String, String>,
     },
+    ApproveEnvironment {
+        job: JobId,
+        reviewer: String,
+    },
     Cancel {
         run: String,
     },
@@ -151,6 +155,7 @@ pub struct Lease {
 
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct Job {
+    pub environment: Option<EnvironmentJob>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +174,24 @@ pub struct Job {
     pub outputs: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, HeldSize)]
+pub struct EnvironmentJob {
+    pub target: crate::workflow::JobEnvironment,
+    pub review: EnvironmentReview,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, HeldSize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentReview {
+    Unrestricted,
+    Pending,
+    Approved { by: String },
+}
 impl Job {
+    fn awaiting_environment_review(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|e| e.review == EnvironmentReview::Pending)
+    }
     fn effective_result(&self, result: Outcome) -> Outcome {
         match result {
             Outcome::Failure if self.continue_on_error => Outcome::Success,
@@ -218,6 +240,11 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn awaiting_environment_review(&self, index: usize) -> bool {
+        !self.cancelled
+            && self.job_phase(index) == Some(crate::agents::Phase::Queued)
+            && self.jobs[index].awaiting_environment_review()
+    }
     pub fn search_job(&self, repository: &str) -> Option<JobHeader> {
         let [job] = self.jobs.as_slice() else {
             return None;
@@ -323,6 +350,10 @@ pub enum Event {
     Advanced {
         run: String,
         changes: Vec<Change>,
+    },
+    EnvironmentApproved {
+        job: JobId,
+        reviewer: String,
     },
     Leased {
         job: JobId,
@@ -674,6 +705,13 @@ impl Actor for Queue {
             } => fold_run(items, run, |r| {
                 r.action_revisions.insert(reference.clone(), sha.clone());
             }),
+            Event::EnvironmentApproved { job, reviewer } => fold_run(items, &job.run, |run| {
+                if let Some(environment) = &mut run.jobs[job.index].environment {
+                    environment.review = EnvironmentReview::Approved {
+                        by: reviewer.clone(),
+                    };
+                }
+            }),
             Event::Leased { job, lease } => fold_run(items, &job.run, |r| {
                 r.jobs[job.index].lease = Some(lease.clone())
             }),
@@ -937,6 +975,26 @@ fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queu
                 niro::compile(niro::Xml::new(&plan.xml)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
             start_run(items, run, plan.instantiate()?, &definition, now)
         }
+        Operation::ApproveEnvironment { job, reviewer } => {
+            let run = get(&job.run)?;
+            let target = run.jobs.get(job.index).context("unknown job")?;
+            if matches!(target.environment.as_ref().map(|e| &e.review),
+                Some(EnvironmentReview::Approved { by }) if by == reviewer)
+            {
+                return Ok((Then::new(), Reply::Done));
+            }
+            ensure!(
+                run.awaiting_environment_review(job.index),
+                "job is not waiting for environment approval"
+            );
+            Ok((
+                Then::new().fact(Event::EnvironmentApproved {
+                    job: job.clone(),
+                    reviewer: reviewer.clone(),
+                }),
+                Reply::Done,
+            ))
+        }
         Operation::PinAction {
             run,
             reference,
@@ -1190,6 +1248,7 @@ fn claim(
                 && concurrency::holds(items, job.concurrency.as_ref(), &Member::Job(key.clone()))
                 && (!job.agent
                     || brokkr_agent::Backend::for_pool(pool) == brokkr_agent::Backend::Playlet)
+                && !job.awaiting_environment_review()
                 && matrix_slot_available(job, run)
                 && job.lease.is_none()
                 && candidate.is_none()
@@ -1311,7 +1370,26 @@ fn pickup(
     let workspace = if let Some(v) = items.get(State::DELIVERY, &id) {
         v.clone()
     } else {
+        let environment = job
+            .environment
+            .as_ref()
+            .map(|env| -> Result<_> {
+                let name = env.target.settings_name()?;
+                let scope = SettingsScope::Environment {
+                    repository: repo.clone(),
+                    name: name.clone(),
+                };
+                Ok((
+                    name,
+                    items
+                        .get(State::SETTINGS, &scope)
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
+            })
+            .transpose()?;
         let workspace = DeliveryWorkspace::Layers {
+            environment,
             organization: items
                 .get(State::SETTINGS, &SettingsScope::Organization)
                 .cloned()
@@ -1395,6 +1473,7 @@ pub struct PreparedWorkflow {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedJob {
+    pub environment: Option<EnvironmentJob>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1417,6 +1496,7 @@ impl PreparedWorkflow {
             .iter()
             .map(|input| {
                 Ok(Job {
+                    environment: input.environment.clone(),
                     continue_on_error: input.continue_on_error,
                     strategy: input.strategy.clone(),
                     concurrency: input.concurrency.clone(),

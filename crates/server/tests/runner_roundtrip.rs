@@ -486,9 +486,22 @@ async fn only_an_active_permitted_job_can_exchange_its_bearer_for_workload_ident
     let listener = register(&app).await;
     let admin = format!("Bearer {ADMIN}");
     let endpoint = "/oidc/token?api-version=2.0&audience=brokkr-test";
-    for (yaml, permitted) in [
-        (include_str!("../../../conformance/00000_echo.yaml"), false),
-        (include_str!("../../../conformance/00050_oidc.yaml"), true),
+    for (yaml, permitted, environment) in [
+        (
+            include_str!("../../../conformance/00000_echo.yaml"),
+            false,
+            None,
+        ),
+        (
+            include_str!("../../../conformance/00050_oidc.yaml"),
+            true,
+            None,
+        ),
+        (
+            "on: push\npermissions: {id-token: write}\njobs: {deploy: {runs-on: self-hosted, environment: 'Prod:East', steps: [{run: deploy}]}}",
+            true,
+            Some("Prod:East"),
+        ),
     ] {
         let event = json!({"event":{"name":"push","repo":"octo/demo","ref":"refs/heads/main"},"workflow":yaml});
         ok(
@@ -540,7 +553,15 @@ async fn only_an_active_permitted_job_can_exchange_its_bearer_for_workload_ident
             let claims: Value =
                 serde_json::from_slice(&B64.decode(signed.split_once('.').unwrap().1).unwrap())
                     .unwrap();
-            assert_eq!(claims["sub"], "repo:octo/demo:ref:refs/heads/main");
+            assert_eq!(claims["environment"].as_str(), environment);
+            assert_eq!(
+                claims["sub"],
+                if environment.is_some() {
+                    "repo:octo/demo:environment:Prod%3AEast"
+                } else {
+                    "repo:octo/demo:ref:refs/heads/main"
+                }
+            );
             assert_eq!(claims["aud"], "brokkr-test");
         } else {
             assert_eq!(s, 401);
@@ -1409,6 +1430,72 @@ async fn environment_settings_require_a_repository_and_stay_out_of_other_jobs() 
     let (message, _) = delivered_job(&app, &runner).await;
     assert!(message["variables"].get("DEPLOY_KEY").is_none());
     assert!(!message.to_string().contains("only-production"));
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn protected_environment_releases_its_secret_only_after_authorized_approval() {
+    let mut cfg = config();
+    cfg.organizations
+        .get_mut("octo")
+        .unwrap()
+        .protected_environments
+        .insert(
+            "octo/demo".into(),
+            vec!["production".to_owned().try_into().unwrap()],
+        );
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    let admin = format!("Bearer {ADMIN}");
+    let root = "/api/orgs/octo";
+    for (scope, value) in [("", "repo-value"), ("&environment=production", "env-value")] {
+        ok(
+            &app,
+            "PUT",
+            &format!("{root}/secrets/DEPLOY_KEY?repo=octo/demo{scope}"),
+            &admin,
+            json!({"value":value}).to_string(),
+        )
+        .await;
+    }
+    let workflow = "jobs: {deploy: {runs-on: self-hosted, environment: {name: Production, deployment: false}, steps: [{run: deploy}]}}";
+    let submitted = ok(
+        &app,
+        "POST",
+        &format!("{root}/runs"),
+        &admin,
+        json!({"workflow":workflow, "event":{"name":"push","repo":"octo/demo"}}).to_string(),
+    )
+    .await;
+    let run = format!("{root}/runs/{}", submitted["run_id"].as_str().unwrap());
+    let approval = format!("{run}/jobs/0/approve-environment");
+    let get_job = || ok(&app, "GET", &run, &admin, "");
+    assert_eq!(get_job().await["jobs"][0]["status"], "waiting_for_approval");
+    assert_eq!(
+        http(&app, "POST", &approval, "Bearer unknown", "").await.0,
+        401
+    );
+    assert_eq!(
+        get_job().await["jobs"][0]["environment"]["review"],
+        "pending"
+    );
+    for _ in 0..2 {
+        ok(&app, "POST", &approval, &admin, "").await;
+    }
+    let details = get_job().await;
+    assert_eq!(
+        details["jobs"][0]["environment"]["review"]["approved"]["by"],
+        "organization bootstrap"
+    );
+    assert!(details["jobs"][0]["environment"]["target"]["deployment"].is_null());
+    let runner = register(&app).await;
+    let (message, _) = delivered_job(&app, &runner).await;
+    assert_eq!(
+        message["variables"]["DEPLOY_KEY"],
+        json!({"value":"env-value","isSecret":true})
+    );
+    assert_eq!(message["actionsEnvironment"]["name"], "Production");
     host.stop.request();
     host.owner.await.unwrap().unwrap();
 }

@@ -2088,5 +2088,167 @@
                 }
             ]
         }
+    },
+    "00098_job_environments": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "prod",
+                            "deployment": {
+                                "url": null
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build2",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                },
+                {
+                    "name": "build3",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "myenv",
+                            "deployment": {
+                                "url": "http://localhost"
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build4",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                },
+                {
+                    "name": "build5",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                }
+            ]
+        }
+    },
+    "00099_environment_deployments": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "production",
+                            "deployment": null
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build2",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "staging",
+                            "deployment": {
+                                "url": null
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                }
+            ]
+        }
     }
 }

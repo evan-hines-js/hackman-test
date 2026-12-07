@@ -83,6 +83,7 @@ struct Job {
     #[serde(rename = "if")]
     condition: Option<Value>,
     runs_on: Option<RunsOn>,
+    environment: Option<AuthoredEnvironment>,
     concurrency: Option<Concurrency>,
     container: Option<ContainerSpec>,
     #[serde(default)]
@@ -104,6 +105,67 @@ struct Job {
     cancel_timeout_minutes: Option<JobTimeout>,
     continue_on_error: Option<Value>,
 }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum AuthoredEnvironment {
+    Name(String),
+    Mapping {
+        name: String,
+        url: Option<String>,
+        deployment: Option<Value>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
+pub struct JobEnvironment {
+    pub name: String,
+    /// A disabled deployment still references the environment and its protection rules.
+    pub deployment: Option<Deployment>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
+pub struct Deployment {
+    pub url: Option<String>,
+}
+impl JobEnvironment {
+    pub fn settings_name(&self) -> Result<crate::workspace::EnvironmentName> {
+        self.name.clone().try_into()
+    }
+}
+impl AuthoredEnvironment {
+    fn resolve(&self, contexts: &[(&str, &Value)]) -> Result<Option<JobEnvironment>> {
+        let (name, url, enabled) = match self {
+            Self::Name(name) => (name, None, true),
+            Self::Mapping {
+                name,
+                url,
+                deployment,
+            } => (
+                name,
+                url.as_deref(),
+                deployment.as_ref().map_or(Ok(true), |v| {
+                    crate::job_condition::boolean_setting(v, contexts)
+                })?,
+            ),
+        };
+        let name = job_text(name, contexts)?;
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let target = JobEnvironment {
+            name,
+            deployment: if enabled {
+                Some(Deployment {
+                    url: url.map(|s| job_text(s, contexts)).transpose()?,
+                })
+            } else {
+                None
+            },
+        };
+        target.settings_name()?;
+        Ok(Some(target))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum JobTimeout {
@@ -357,6 +419,8 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<JobEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<brokkr_agent::AgentTask>,
     #[serde(skip)]
@@ -790,6 +854,12 @@ impl Workflow {
             .transpose()?
             .unwrap_or_default();
         Ok(JobSpec {
+            environment: job
+                .environment
+                .as_ref()
+                .map(|e| e.resolve(contexts))
+                .transpose()?
+                .flatten(),
             agent: job.agent_task()?,
             call: if job.is_call() {
                 ensure!(
@@ -799,6 +869,7 @@ impl Workflow {
                         && job.env.is_empty()
                         && job.outputs.is_empty()
                         && job.defaults.is_none()
+                        && job.environment.is_none()
                         && job.container.is_none()
                         && job.services.is_empty()
                         && job.timeout_minutes.is_none()

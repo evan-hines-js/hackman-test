@@ -940,3 +940,62 @@ async fn a_bad_evaluated_job_limit_never_gets_a_lease_and_an_independent_job_sur
     assert_eq!(run.outcome(), Some(Outcome::Failure));
     world.settled().await.unwrap();
 }
+
+#[tokio::test]
+async fn environment_review_waits_for_dependencies_and_survives_replay_and_duplicate_approval() {
+    use brokkr_engine::queue::EnvironmentReview;
+
+    let mut plan = prepare(
+        "jobs: {build: {runs-on: self-hosted, steps: [{run: build}]}, release: {needs: build, environment: prod, runs-on: self-hosted, steps: [{run: release}]}}",
+        &serde_json::json!({"repo":"0/demo"}),
+    ).await;
+    plan.jobs[1].environment.as_mut().unwrap().review = EnvironmentReview::Pending;
+    let mut world = QueueWorld::default();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "run".into(),
+                plan: Box::new(plan),
+            },
+        )
+        .unwrap();
+    let approval = || Operation::ApproveEnvironment {
+        job: job(1),
+        reviewer: "owner".into(),
+    };
+    world.issue(0, approval()).unwrap();
+    assert!(!world.orgs[0].run().unwrap().awaiting_environment_review(1));
+    world.step(&Action::Poll(0, 0)).await.unwrap();
+    world.step(&Action::Finish(0, true)).await.unwrap();
+    for _ in 0..2 {
+        world.step(&Action::Restart).await.unwrap();
+        world.step(&Action::Poll(0, 1)).await.unwrap();
+        let run = world.orgs[0].run().unwrap();
+        assert!(run.awaiting_environment_review(1));
+        assert!(run.jobs[1].lease.is_none());
+        let rows = HeldRows::of(world.orgs[0].rows.clone());
+        assert!(state::items(&rows).get(State::DELIVERY, &job(1)).is_none());
+    }
+    for _ in 0..2 {
+        world.issue(0, approval()).unwrap();
+        world.step(&Action::Restart).await.unwrap();
+    }
+    assert_eq!(
+        world.orgs[0]
+            .log
+            .iter()
+            .filter(|e| matches!(e, Event::EnvironmentApproved { .. }))
+            .count(),
+        1
+    );
+    world.step(&Action::Poll(0, 1)).await.unwrap();
+    assert!(world.orgs[0].run().unwrap().jobs[1].lease.is_some());
+    world.step(&Action::Finish(0, true)).await.unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    assert_eq!(
+        world.orgs[0].run().unwrap().outcome(),
+        Some(Outcome::Success)
+    );
+    world.settled().await.unwrap();
+}

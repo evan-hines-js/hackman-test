@@ -250,6 +250,10 @@ impl CompiledWorkflow {
         for spec in self.jobs {
             let body = store(serde_json::to_vec(&spec)?).await?;
             jobs.push(PreparedJob {
+                environment: spec.environment.map(|target| crate::queue::EnvironmentJob {
+                    target,
+                    review: crate::queue::EnvironmentReview::Unrestricted,
+                }),
                 continue_on_error: spec.continue_on_error,
                 strategy: spec.strategy,
                 concurrency: spec.concurrency,

@@ -244,6 +244,7 @@ impl Update {
 #[derive(Debug, Clone, Serialize, Deserialize, HeldSize)]
 pub enum DeliveryWorkspace {
     Layers {
+        environment: Option<(EnvironmentName, Settings)>,
         organization: Settings,
         defaults: Option<crate::artifacts::Chunk>,
         repository: Settings,

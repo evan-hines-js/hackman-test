@@ -85,13 +85,7 @@ async fn update(
     if document.len() > 256 * 1024 {
         return Err(bad("organization policy exceeds 256 KiB"));
     }
-    let author = if let Some((name, _)) = crate::keycloak::identity(s, h) {
-        name
-    } else if let Ok((acct, _, _)) = access::human(s, h, false).await {
-        format!("account/{}", acct.id)
-    } else {
-        "organization bootstrap".into()
-    };
+    let author = access::audit_author(s, h).await;
     let op = Update::Governance {
         previous,
         document,

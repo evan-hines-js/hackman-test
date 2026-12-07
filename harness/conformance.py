@@ -47,6 +47,8 @@ def match(actual, expected):
         job = next(j for j in jobs if j["name"] == name)
         if "conclusion" in wanted:
             equal(job.get("conclusion"), wanted["conclusion"], name)
+        if "environment" in wanted:
+            equal(job["environment"], wanted["environment"], name + ".environment")
         if "steps" not in wanted:
             continue
         equal([s["name"] for s in job["steps"]], [s["name"] for s in wanted["steps"]], name)

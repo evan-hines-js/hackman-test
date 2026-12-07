@@ -1,5 +1,3 @@
 rejected-valid background-steps.yml
-rejected-valid job-environment-deployment.yml
-rejected-valid job-environment.yml
 rejected-valid job-snapshot-mapping.yml
 rejected-valid job-snapshot-simple.yml
