@@ -1,0 +1,20 @@
+name: YAML anchors and aliases
+on: push
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Initialize
+        run: &init printf 'started\n' > "$GITHUB_WORKSPACE/anchor-log"
+      - name: Record original
+        env: &settings
+          LABEL: original
+        run: &record echo "$LABEL" >> "$GITHUB_WORKSPACE/anchor-log"
+      - name: Replay aliases
+        env: *settings
+        run: *record
+      - name: Check workspace
+        run: |
+          printf 'started\noriginal\noriginal\n' > "$RUNNER_TEMP/expected"
+          diff "$RUNNER_TEMP/expected" "$GITHUB_WORKSPACE/anchor-log"
+          echo "Verified scalar and mapping aliases"
