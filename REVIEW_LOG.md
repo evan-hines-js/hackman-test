@@ -149,3 +149,9 @@ Case 93 records a separate scheduler requirement. With one successful predecesso
 The broker at `1b7a2f0` passed case 93 on stock (run `57e17c3b-8e21-1a6a-7f25-39e712015568`) and Playlet (run `7c0a3e2b-ec6a-f3a4-824b-78e1771c8b95`). Both ran the job requiring only the successful predecessor and skipped the job requiring both. The paired receipts and server and worker digests are under `named-job-status/` in the private qualification bundle.
 
 At `677b8e6`, nested zero-argument success checks also pass the pinned upstream job-if fixture. The reader agrees on 180 of 195 verdicts. A simulation restarts between matrix completions and verifies that negating success opens the dependent job when either member fails. The complete local check is in `named-job-status/make-check-677b8e6.log`.
+
+### Workflow concurrency and qualification timing
+
+Case 86 passed on broker `69a94b5` with stock (run `275ac431-bc88-1a0e-8706-6ad7291c488c`) and Playlet (run `be146b4c-d300-d504-de09-f7b0699aaddc`). The second submission evaluated its cancellation expression against its own commit, superseded the running workflow and completed. A separate simulation submits 102 runs to one group, restarts the scheduler, and checks overflow and FIFO execution. Job-level concurrency is still open.
+
+The first staging rollout encountered an older persisted concurrency record during replay. Qualification used fresh PostgreSQL and Redpanda instances in the same namespace. The original stores stayed available. The paired receipts, image digests, storage layout and local checks are in `workflow-concurrency-69a94b5/` in the private qualification bundle. The pinned local check passed at `c2ed779`, including HTTP 422 for conflicting concurrency settings. At `47f67aa` the timing harness reports the control-plane cases in its sequential total, separately from parallel runner time.
