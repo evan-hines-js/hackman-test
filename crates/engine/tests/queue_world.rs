@@ -865,3 +865,30 @@ async fn replacing_a_job_preserves_its_siblings_and_drives_failure_edges_on_repl
         |event| matches!(event,Event::StopQueued {job, ..} if job.run == "prior" && job.index == 0)
     ));
 }
+
+#[tokio::test]
+async fn a_bad_evaluated_job_limit_never_gets_a_lease_and_an_independent_job_survives_replay() {
+    let source = include_str!("../../../conformance/00096_job_settings_failure.yaml");
+    let plan = prepare(source, &serde_json::json!({"repo":"0/demo"})).await;
+    let mut world = QueueWorld::default();
+    world
+        .issue(
+            0,
+            Operation::Start {
+                run: "run".into(),
+                plan: Box::new(plan),
+            },
+        )
+        .unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    let run = world.orgs[0].run().unwrap();
+    assert_eq!(run.jobs[1].result, Some(Outcome::Failure));
+    assert!(run.jobs[1].lease.is_none());
+    world.step(&Action::Poll(0, 0)).await.unwrap();
+    world.step(&Action::Finish(0, true)).await.unwrap();
+    world.step(&Action::Restart).await.unwrap();
+    let run = world.orgs[0].run().unwrap();
+    assert_eq!(run.jobs[0].result, Some(Outcome::Success));
+    assert_eq!(run.outcome(), Some(Outcome::Failure));
+    world.settled().await.unwrap();
+}

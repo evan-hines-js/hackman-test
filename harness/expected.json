@@ -1927,5 +1927,45 @@
                 "status": "completed"
             }
         }
+    },
+    "00096_job_settings_failure": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "failure"
+            },
+            "logs_contain": [
+                "independent-build-complete"
+            ],
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Build independent job",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                {
+                    "name": "deploy (staging)",
+                    "conclusion": "failure",
+                    "steps": [
+                        {
+                            "name": "Never dispatched",
+                            "conclusion": null
+                        }
+                    ]
+                }
+            ]
+        }
     }
 }

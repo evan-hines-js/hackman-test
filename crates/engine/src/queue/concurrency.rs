@@ -127,7 +127,10 @@ impl Schedule<'_, '_> {
                     .jobs
                     .iter()
                     .enumerate()
-                    .filter(|(_, j)| j.concurrency.is_some())
+                    .filter(|(_, j)| {
+                        j.concurrency.is_some()
+                            || matches!(j.timing, crate::workflow::JobTiming::Invalid(_))
+                    })
                     .map(|(index, _)| {
                         Member::Job(JobId {
                             run: id.clone(),
@@ -140,20 +143,18 @@ impl Schedule<'_, '_> {
             }
             Member::Job(job) => {
                 let state = &run.jobs[job.index];
-                let Some(group) = &state.concurrency else {
-                    return Ok(());
-                };
                 let active = run.group.as_ref().is_none_or(|g| {
                     self.group(&g.key()).first() == Some(&Member::Run(job.run.clone()))
                 });
-                (
-                    Some(group.clone()),
-                    state.lease.is_some()
-                        || alive
-                            && active
-                            && state.result.is_none()
-                            && run.tokens.task_open(&runtime::activity(job.index)?),
-                )
+                let open = alive
+                    && active
+                    && state.result.is_none()
+                    && run.tokens.task_open(&runtime::activity(job.index)?);
+                if open && matches!(state.timing, crate::workflow::JobTiming::Invalid(_)) {
+                    let events = finished(run, job, Outcome::Failure, &BTreeMap::new(), self.now)?;
+                    return self.apply(events);
+                }
+                (state.concurrency.clone(), state.lease.is_some() || open)
             }
         };
         let Some(group) = group else { return Ok(()) };

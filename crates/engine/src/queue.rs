@@ -163,7 +163,7 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_group: Option<crate::runner_group::Selector>,
     pub labels: Vec<String>,
-    pub timeout_ms: i64,
+    pub timing: crate::workflow::JobTiming,
     pub lease: Option<Lease>,
     pub result: Option<Outcome>,
     pub outputs: BTreeMap<String, String>,
@@ -1206,7 +1206,7 @@ fn claim(
                     .iter()
                     .all(|l| credential.labels.iter().any(|s| s.eq_ignore_ascii_case(l)))
             {
-                candidate = Some((key, job.timeout_ms));
+                candidate = Some((key, job.timing.limits()?.timeout_ms()));
             }
         }
     }
@@ -1356,7 +1356,7 @@ fn pickup(
             repo,
             payload: JobPayload::Stored(header.source),
             job_count: run.jobs.len(),
-            timeout_ms: job.timeout_ms,
+            timeout_ms: job.timing.limits()?.timeout_ms(),
             needs,
             workspace,
         })),
@@ -1366,8 +1366,6 @@ fn pickup(
 /// Broker scheduling metadata and references to the immutable workflow input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobHeader {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -1415,7 +1413,7 @@ pub struct PreparedJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_group: Option<crate::runner_group::Selector>,
     pub labels: Vec<String>,
-    pub timeout_ms: i64,
+    pub timing: crate::workflow::JobTiming,
 }
 
 impl PreparedWorkflow {
@@ -1432,7 +1430,7 @@ impl PreparedWorkflow {
                     spec: Json::of(&input.header)?,
                     runner_group: input.runner_group.clone(),
                     labels: input.labels.clone(),
-                    timeout_ms: input.timeout_ms,
+                    timing: input.timing.clone(),
                     lease: None,
                     result: None,
                     outputs: BTreeMap::new(),

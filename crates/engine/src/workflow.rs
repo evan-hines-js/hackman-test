@@ -367,11 +367,70 @@ pub struct JobSpec {
     pub defaults: BTreeMap<String, String>,
     pub outputs: Map,
     pub id_token: bool,
-    pub timeout_seconds: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
+    pub timing: JobTiming,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_on_error: bool,
+}
+
+/// Expression evaluation can fail for one matrix member while its siblings run.
+#[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
+pub enum JobTiming {
+    Ready(JobLimits),
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
+pub struct JobLimits {
+    pub timeout_seconds: std::num::NonZeroU32,
+    pub cancel_grace_seconds: Option<std::num::NonZeroU32>,
+}
+
+impl JobLimits {
+    pub fn timeout_ms(&self) -> i64 {
+        i64::from(self.timeout_seconds.get()) * 1000
+    }
+}
+
+impl JobTiming {
+    pub fn limits(&self) -> Result<&JobLimits> {
+        match self {
+            Self::Ready(limits) => Ok(limits),
+            Self::Invalid(reason) => anyhow::bail!("{reason}"),
+        }
+    }
+
+    fn resolve(job: &Job, contexts: &[(&str, &Value)]) -> Result<Self> {
+        let mut timeout = None;
+        let mut grace = None;
+        let mut issue = None;
+        for (field, setting, dest) in [
+            ("timeout-minutes", &job.timeout_minutes, &mut timeout),
+            (
+                "cancel-timeout-minutes",
+                &job.cancel_timeout_minutes,
+                &mut grace,
+            ),
+        ] {
+            let Some(setting) = setting else { continue };
+            *dest = match setting.seconds(contexts) {
+                Ok(seconds) => Some(seconds),
+                Err(error) if matches!(setting, JobTimeout::Template(text) if text.contains("${{")) =>
+                {
+                    issue.get_or_insert_with(|| format!("{field}: {error}"));
+                    None
+                }
+                Err(error) => return Err(error.context(field)),
+            };
+        }
+        if let Some(reason) = issue {
+            return Ok(Self::Invalid(reason));
+        }
+        let limits = JobLimits {
+            timeout_seconds: timeout.unwrap_or(std::num::NonZeroU32::new(21600).unwrap()),
+            cancel_grace_seconds: grace,
+        };
+        Ok(Self::Ready(limits))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, held_size::HeldSize)]
@@ -699,15 +758,6 @@ impl Workflow {
             )
         };
         let perm = job.permissions.as_ref().or(self.permissions.as_ref());
-        let resolve_timeout = |limit: &Option<JobTimeout>| {
-            limit
-                .as_ref()
-                .map(|value| value.seconds(contexts))
-                .transpose()
-        };
-        let timeout_seconds =
-            resolve_timeout(&job.timeout_minutes)?.map_or(21600, |seconds| seconds.get());
-        let cancel_grace_seconds = resolve_timeout(&job.cancel_timeout_minutes)?;
         let (runner_group, labels) = job
             .runs_on
             .as_ref()
@@ -767,8 +817,7 @@ impl Workflow {
             defaults,
             outputs: job.outputs.clone(),
             id_token: perm.is_some_and(crate::permissions::Permissions::permits_oidc),
-            timeout_seconds: u64::from(timeout_seconds),
-            cancel_grace_seconds,
+            timing: JobTiming::resolve(job, contexts)?,
         })
     }
 

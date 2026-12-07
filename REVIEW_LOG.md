@@ -199,3 +199,15 @@ The pinned workspace check passed. Two upstream admission differences closed, br
 The staging Gitea server pushed commit `f06bbe12e2732577388c6de638aafdf12df5f0ce` in `octo/push-check-d4edc8660a1e`. Hackman read the workflow at that SHA and ran it on the stock runner in run `6d0c36db-12a0-77f2-6297-bbb27fd0d539`. The workflow checked that the push payload matched the runner's commit. The harness independently matched the repository and commit in the step log. The receipt is in `repository-push/gitea.json`.
 
 Enabling internal webhook delivery restarted the disposable staging forge and exposed its ephemeral storage configuration. The checkout fixture was reseeded on a persistent claim and the staging manifest's fixture SHA and read credential were refreshed. The webhook test removed its own repository and broker connection after execution.
+
+### Job-level admission and replay
+
+The hosted job-concurrency fixture ran its independent build while another job's evaluated cancellation deadline failed. Hackman now records the invalid deadline on that matrix member, finishes it through the scheduler, and exposes the reason in the job view. An invalid member never leases a runner. A replay simulation checks the failed member, the successful sibling, and the final workflow result across two worker-queue restores. Case 96 exercises the same path on the stock and Playlet pools. [Hosted execution](https://github.com/evan-hines-js/hackman-test/actions/runs/47740333543)
+
+The fixed reader suite uses a single-forge fixture organization for the upstream reusable workflows. The broker's separate integration test checks trusted forge and enterprise membership for each call, including explicitly denied cross-organization inheritance. The current admission gate compares all 195 inputs and pins hosted evidence to the exact input bytes where upstream disagrees with GitHub. Six differences remain across background steps, deployment environments, runner image snapshots and numeric timeout overflow. The hosted overflow case executed all eight jobs. [Hosted overflow fixture](https://github.com/evan-hines-js/hackman-test/actions/runs/47741691952)
+
+The pinned workspace check, strict reader report, hosted run metadata and paired runner receipts are in `job-timing/` under the qualification evidence directory. Fresh PostgreSQL and Redpanda deployments in `actions-qual-b36df280` were used for the new job state format.
+
+### Rootless Docker provisioning
+
+In the isolated Kubernetes qualification namespace the Docker rootless entrypoint started as UID 1000 in a private user namespace. RootlessKit's child failed at making its root mount shared. A separate node rejected child process creation. The `crun` RuntimeClass also lacked a configured handler on the tested worker. Both user namespaces mapped 65,536 IDs in total. The container-image digest, namespace maps, runtime messages and events are in `rootless-engine/` under the qualification evidence directory. The four affected Playlet Docker cases remain open.

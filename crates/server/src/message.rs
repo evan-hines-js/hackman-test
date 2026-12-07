@@ -258,7 +258,7 @@ pub fn build(
     if !spec.services.is_empty() {
         msg["jobServiceContainers"] = mapping(&json!(spec.services))?;
     }
-    msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
+    msg["brokkrTimeoutSeconds"] = json!(spec.timing.limits()?.timeout_seconds);
     if let Some(task) = &spec.agent {
         // Missing predecessor output is a task failure, never a failed poll that strands a lease.
         let context = task

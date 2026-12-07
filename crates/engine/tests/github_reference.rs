@@ -15,8 +15,23 @@ struct Case {
     settings: String,
 }
 
+#[derive(Deserialize)]
+struct HostedVerdict {
+    workflow_sha256: String,
+    accept: bool,
+    evidence: String,
+}
+
 struct ReferenceFiles(BTreeMap<String, String>);
 impl Resolver for ReferenceFiles {
+    fn allows_secret_inheritance(&self, caller: &str, target: &str) -> anyhow::Result<bool> {
+        // The fixture resolver serves a single forge. Only repositories bundled with
+        // the case can be read, and their owner is given by the fixture path.
+        let caller_owner = caller.split_once('/').map(|(owner, _)| owner);
+        let target_owner = target.split_once('/').map(|(owner, _)| owner);
+        Ok(caller_owner.is_some() && caller_owner == target_owner)
+    }
+
     async fn read(&self, location: &Location) -> anyhow::Result<(String, String)> {
         let key = format!(
             "{}/.github/workflows/{}@{}",
@@ -33,9 +48,14 @@ impl Resolver for ReferenceFiles {
 #[tokio::test]
 async fn upstream_workflow_admission() {
     let mut differences = BTreeSet::new();
+    let mut hosted: BTreeMap<String, HostedVerdict> = serde_json::from_str(include_str!(
+        "../../../harness/reference/hosted-admission.json"
+    ))
+    .expect("invalid hosted admission evidence");
     for line in include_str!("../../../harness/reference/workflows.jsonl").lines() {
         let case: Case = serde_json::from_str(line).expect("invalid reference fixture");
-        let event = serde_json::json!({"name":"push","repo":"octo/caller","workflow_path":format!(".github/workflows/{}",case.name),"sha":"1111111111111111111111111111111111111111"});
+        // Upstream reusable workflows use the contoso organization for secret inheritance.
+        let event = serde_json::json!({"name":"push","repo":"contoso/caller","workflow_path":format!(".github/workflows/{}",case.name),"sha":"1111111111111111111111111111111111111111"});
         let options = serde_yaml::from_str(&case.settings).unwrap();
         let result = calls::compile_with_options(
             &case.workflow,
@@ -44,7 +64,27 @@ async fn upstream_workflow_admission() {
             &options,
         )
         .await;
-        if result.is_ok() == case.accept {
+        let current = hosted.remove(&case.name).map(|verdict| {
+            assert_eq!(
+                brando_crypto::sha256_hex(case.workflow.as_bytes()),
+                verdict.workflow_sha256,
+                "recheck hosted evidence after a fixture changes"
+            );
+            assert_eq!(
+                result.is_ok(),
+                verdict.accept,
+                "{}: {}",
+                case.name,
+                verdict.evidence
+            );
+            verdict.accept
+        });
+        let expected = if std::env::var_os("GHA_STRICT_REFERENCE").is_some() {
+            current.unwrap_or(case.accept)
+        } else {
+            case.accept
+        };
+        if result.is_ok() == expected {
             continue;
         }
         if let Err(reason) = &result {
@@ -57,6 +97,7 @@ async fn upstream_workflow_admission() {
         };
         differences.insert(format!("{kind} {}", case.name));
     }
+    assert!(hosted.is_empty(), "hosted evidence names a missing fixture");
     check_gaps(
         &differences,
         include_str!("../../../harness/reference/admission-gaps.txt"),

@@ -503,7 +503,15 @@ async fn show(
         } else {
             "queued"
         };
-        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":record["issues"],"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":j.timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps,"runner_steps":runner_steps}));
+        let (timeout_ms, issues) = match &j.timing {
+            brokkr_engine::workflow::JobTiming::Ready(limits) => {
+                (Some(limits.timeout_ms()), record["issues"].clone())
+            }
+            brokkr_engine::workflow::JobTiming::Invalid(reason) => {
+                (None, json!([{"type":"error","message":reason}]))
+            }
+        };
+        jobs.push(json!({"key":spec.key,"instruction":spec.agent.as_ref().map(|task| &task.prompt),"needs":header.needs,"phase":run.job_phase(index),"name":spec.name,"runner":record["workerName"].as_str().or_else(||j.lease.as_ref().map(|l|l.runner.as_str())),"log":log,"issues":issues,"agent":j.agent,"started_ms":j.lease.as_ref().map(|lease| lease.started),"timeout_ms":timeout_ms,"status":status,"conclusion":j.result,"outputs":j.outputs,"steps":steps,"runner_steps":runner_steps}));
     }
     let event = run.event.tree().map_err(unavailable)?;
     let outcome = run.outcome();

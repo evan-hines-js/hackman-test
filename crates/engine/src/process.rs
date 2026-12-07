@@ -255,7 +255,6 @@ impl CompiledWorkflow {
                 concurrency: spec.concurrency,
                 agent: spec.agent.is_some(),
                 header: JobHeader {
-                    cancel_grace_seconds: spec.cancel_grace_seconds,
                     name: (spec.name != spec.key).then_some(spec.name),
                     key: spec.key,
                     needs: spec.needs,
@@ -267,7 +266,7 @@ impl CompiledWorkflow {
                 },
                 runner_group: spec.runner_group,
                 labels: spec.labels,
-                timeout_ms: i64::try_from(spec.timeout_seconds * 1000)?,
+                timing: spec.timing,
             });
         }
         Ok(PreparedWorkflow {

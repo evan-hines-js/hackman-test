@@ -1,0 +1,17 @@
+{
+  "concurrency.yml": {
+    "accept": false,
+    "evidence": "https://github.com/evan-hines-js/hackman-test/actions/runs/47740331967",
+    "workflow_sha256": "495f6aaea42bc294d6d2b8b78c565a4bb0ee6f0f0c2a4d48339cc2a28bc4f70e"
+  },
+  "errors-anchor-tag.yml": {
+    "accept": true,
+    "evidence": "https://github.com/evan-hines-js/hackman-test/actions/runs/47742005176",
+    "workflow_sha256": "b6a17fedc93df487af0332a6adff50f37cc4ac19fe1f50b12fe57f8ae98342ed"
+  },
+  "misc-jobs.yml": {
+    "accept": false,
+    "evidence": "https://github.com/evan-hines-js/hackman-test/actions/runs/47741833932",
+    "workflow_sha256": "d6561d909db39bb578cd3236415df01bf58a4603b2ef0d62054f5a77a4091915"
+  }
+}

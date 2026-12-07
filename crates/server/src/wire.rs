@@ -305,8 +305,12 @@ async fn deliver(
         Reply::Stop { id } => {
             let run = s.read(org, &id.run).await?;
             let job = run.jobs.get(id.index).ok_or_else(missing)?;
-            let header: brokkr_engine::queue::JobHeader = job.spec.read().map_err(unavailable)?;
-            let seconds = header.cancel_grace_seconds.map_or(30, |grace| grace.get());
+            let seconds = job
+                .timing
+                .limits()
+                .map_err(unavailable)?
+                .cancel_grace_seconds
+                .map_or(30, |grace| grace.get());
             let clock = format!(
                 "{:02}:{:02}:{:02}",
                 seconds / 3600 % 24,

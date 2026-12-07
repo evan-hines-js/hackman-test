@@ -443,18 +443,37 @@ jobs:
 "#;
     let jobs = Workflow::parse(source).unwrap().plan().unwrap();
     assert_eq!(
-        jobs.iter().map(|j| j.timeout_seconds).collect::<Vec<_>>(),
+        jobs.iter()
+            .map(|j| j.timing.limits().unwrap().timeout_seconds.get())
+            .collect::<Vec<_>>(),
         [60, 150]
     );
     assert_eq!(
         jobs.iter()
-            .map(|j| j.cancel_grace_seconds.unwrap().get())
+            .map(|j| j
+                .timing
+                .limits()
+                .unwrap()
+                .cancel_grace_seconds
+                .unwrap()
+                .get())
             .collect::<Vec<_>>(),
         [60, 150]
     );
+    let invalid_literal = source
+        .replace("minutes: [1, 2.5]", "minutes: [bad]")
+        .replace(
+            "cancel-timeout-minutes: ${{ matrix.minutes }}",
+            "cancel-timeout-minutes: -1",
+        );
+    assert!(Workflow::parse(&invalid_literal).unwrap().plan().is_err());
     for invalid in ["0", "-3", "43201", "bad"] {
         let yaml = source.replace("2.5", invalid);
-        assert!(Workflow::parse(&yaml).unwrap().plan().is_err());
+        let jobs = Workflow::parse(&yaml).unwrap().plan().unwrap();
+        assert!(jobs[0].timing.limits().is_ok());
+        assert!(jobs[1].timing.limits().is_err());
+        let literal = source.replace("${{ matrix.minutes }}", invalid);
+        assert!(Workflow::parse(&literal).unwrap().plan().is_err());
     }
 }
 
