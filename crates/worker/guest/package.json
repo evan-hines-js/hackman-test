@@ -1,0 +1,9 @@
+{
+  "name": "brokkr-playlet-guest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@actions/expressions": "0.3.62",
+    "yaml": "2.8.2"
+  }
+}

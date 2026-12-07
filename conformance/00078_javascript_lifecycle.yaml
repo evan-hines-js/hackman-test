@@ -1,0 +1,29 @@
+name: Local JavaScript action cleanup
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Create stateful action
+        run: |
+          mkdir -p lifecycle
+          cat > lifecycle/action.yml <<'ACTION'
+          name: lifecycle
+          description: Exercise post execution and saved state
+          runs:
+            using: node20
+            main: main.cjs
+            post: post.cjs
+          ACTION
+          cat > lifecycle/main.cjs <<'JS'
+          require('node:fs').appendFileSync(process.env.GITHUB_STATE, 'token=from-main\n')
+          JS
+          cat > lifecycle/post.cjs <<'JS'
+          const fs = require('node:fs')
+          if (process.env.STATE_token !== 'from-main' || !fs.existsSync('later-step-ran')) process.exit(1)
+          console.log(['Action post hook verified', 'saved state and ran after the last step'].join(' '))
+          JS
+      - name: Run stateful action
+        uses: ./lifecycle
+      - name: Mark final step
+        run: touch later-step-ran

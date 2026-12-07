@@ -1,0 +1,27 @@
+[package]
+name = "brokkr-engine"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+[dependencies]
+brokkr-agent = { path = "../agent" }
+anyhow.workspace = true
+brando.workspace = true
+brando-core.workspace = true
+brando-derive.workspace = true
+brando-crypto.workspace = true
+held-size.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+libyaml = "0.2.0"
+regex = "1"
+github-actions-expressions = "1.33.1"
+[lints]
+workspace = true
+[dependencies.niro]
+path = "../../../pledge/crates/niro"
+[dev-dependencies]
+brando-sim = { path = "../../../pledge/crates/brando-sim" }
+ford = { path = "../../../pledge/crates/ford" }
+tokio = { version = "1", features = ["macros","test-util"] }

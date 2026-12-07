@@ -1,0 +1,18 @@
+name: Supersede a deployment job
+on: push
+jobs:
+  deploy:
+    strategy:
+      matrix:
+        target: [staging]
+    runs-on: self-hosted
+    concurrency:
+      group: deploy-${{ github.ref }}-${{ matrix.target }}
+      cancel-in-progress: true
+    steps:
+      - name: Deploy revision
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          if [ "$REVISION" = "1111111111111111111111111111111111111111" ]; then sleep 90; fi
+          echo "Deployed $REVISION"

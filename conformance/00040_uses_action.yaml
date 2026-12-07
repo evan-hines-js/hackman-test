@@ -1,0 +1,12 @@
+name: uses-action
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Greet
+        uses: actions/hello-world-javascript-action@main
+        with:
+          who-to-greet: Brokkr

@@ -1,0 +1,12 @@
+name: step-env
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Echo env
+        env:
+          GREETING: hello-from-env
+        run: echo "$GREETING"

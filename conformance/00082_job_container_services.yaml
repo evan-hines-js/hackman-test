@@ -1,0 +1,23 @@
+name: Job container and service networking
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    container:
+      image: alpine:3.20
+      env:
+        IN_CONTAINER: configured
+    services:
+      web:
+        image: nginx:alpine
+    steps:
+      - name: Verify container and service DNS
+        run: |
+          test -f /etc/alpine-release
+          test "$IN_CONTAINER" = configured
+          for i in 1 2 3 4 5; do
+            if wget -q -O response http://web/; then break; fi
+            sleep 1
+          done
+          grep -q 'Welcome to nginx' response
+          echo "Job container reached its service"

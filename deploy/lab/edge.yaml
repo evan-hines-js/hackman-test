@@ -1,0 +1,65 @@
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-faultdomain
+spec:
+  acme:
+    email: ops@faultdomain.io
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: {name: letsencrypt-account}
+    solvers:
+      - selector: {dnsZones: [demo.faultdomain.io]}
+        dns01:
+          cloudDNS:
+            project: hip-runner-503617-d9
+            hostedZoneName: faultdomain-demo
+            serviceAccountSecretRef: {name: clouddns-sa, key: key.json}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: brokkr-faultdomain
+  namespace: brokkr-lab
+spec:
+  secretName: brokkr-faultdomain-tls
+  dnsNames: [brokkr.demo.faultdomain.io]
+  issuerRef: {name: letsencrypt-faultdomain, kind: ClusterIssuer}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: brokkr
+  namespace: brokkr-lab
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [brokkr.demo.faultdomain.io]
+      secretName: brokkr-faultdomain-tls
+  rules:
+    - host: brokkr.demo.faultdomain.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: brokkr, port: {name: http}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: brokkr-conformance
+  annotations: {traefik.ingress.kubernetes.io/router.priority: "200"}
+  namespace: brokkr-lab
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [brokkr.demo.faultdomain.io]
+      secretName: brokkr-faultdomain-tls
+  rules:
+    - host: brokkr.demo.faultdomain.io
+      http:
+        paths:
+          - path: /conformance
+            pathType: Prefix
+            backend:
+              service: {name: conformance-report, port: {name: http}}

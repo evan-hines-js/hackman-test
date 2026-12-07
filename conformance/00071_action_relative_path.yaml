@@ -1,0 +1,43 @@
+name: Action in the workspace
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Create action in a subdirectory
+        run: |
+          mkdir -p packages/formatter
+          cat > packages/formatter/action.yaml <<'ACTION'
+          name: formatter
+          description: Format the caller's input
+          inputs:
+            greeting:
+              description: Greeting to format
+              default: hello
+          outputs:
+            reply:
+              description: Formatted greeting
+          runs:
+            using: node20
+            main: index.js
+          ACTION
+          cat > packages/formatter/index.js <<'JS'
+          const fs = require('node:fs');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'reply=' + process.env.INPUT_GREETING.toUpperCase() + '\n');
+          JS
+      - name: Invoke with default input
+        id: first
+        uses: ./packages/formatter
+      - name: Invoke with previous output
+        id: second
+        uses: ./packages/formatter
+        with:
+          greeting: ${{ steps.first.outputs.reply }} again
+      - name: Verify outputs
+        env:
+          FIRST: ${{ steps.first.outputs.reply }}
+          SECOND: ${{ steps.second.outputs.reply }}
+        run: |
+          test "$FIRST" = HELLO
+          test "$SECOND" = "HELLO AGAIN"
+          echo "Workspace action outputs verified"

@@ -1,0 +1,23 @@
+[openshell]
+version = 2
+[openshell.gateway]
+name = "brokkr"
+compute_driver = "vm"
+driver_dir = "/usr/local/bin"
+disable_tls = true
+[openshell.gateway.auth]
+allow_unauthenticated_users = true
+[openshell.gateway.gateway_jwt]
+signing_key_path = "/state/tls/jwt/signing.pem"
+public_key_path = "/state/tls/jwt/public.pem"
+kid_path = "/state/tls/jwt/kid"
+gateway_id = "brokkr"
+[openshell.drivers.vm]
+sandbox_uid = ${sandbox_id}
+sandbox_gid = ${sandbox_id}
+allow_driver_config = true
+default_image = "nvcr.io/nvidia/base/ubuntu@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17"
+bootstrap_image = "nvcr.io/nvidia/base/ubuntu@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17"
+grpc_endpoint = "http://host.openshell.internal:17670"
+state_dir = "/state/vm"
+rootfs_tar_staging_dir = "/staging/archives"

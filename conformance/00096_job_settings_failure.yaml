@@ -1,0 +1,17 @@
+name: Independent jobs survive an invalid timeout expression
+on: push
+jobs:
+  build:
+    runs-on: self-hosted
+    steps:
+      - name: Build independent job
+        run: echo independent-build-complete
+  deploy:
+    runs-on: self-hosted
+    cancel-timeout-minutes: ${{ matrix.target }}
+    strategy:
+      matrix:
+        target: [staging]
+    steps:
+      - name: Never dispatched
+        run: exit 1

@@ -1,0 +1,29 @@
+name: Cache save and restore
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Prepare cache
+        run: mkdir -p sample && echo persisted > sample/value
+      - name: Save unique cache
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: sample
+          key: fixture-${{ github.run_id }}
+      - name: Remove original copy
+        run: rm sample/value
+      - name: Restore exact key
+        id: restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: sample
+          key: fixture-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Verify restored bytes
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          test "$HIT" = true
+          test "$(cat sample/value)" = persisted
+          echo "Cache round trip verified"

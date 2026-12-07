@@ -1,0 +1,98 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: qualification, namespace: brokkr-lab}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: qualification, namespace: brokkr-lab}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, delete, get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [brokkr]
+    verbs: [get, patch, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: qualification, namespace: brokkr-lab}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: qualification}
+subjects: [{kind: ServiceAccount, name: qualification, namespace: brokkr-lab}]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: qualification, namespace: brokkr-lab}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 256Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: qualification, namespace: brokkr-lab}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: qualification}}
+  template:
+    metadata: {labels: {app: qualification}}
+    spec:
+      nodeSelector: {pledge.io/workers: "true", kubernetes.io/arch: amd64}
+      serviceAccountName: qualification
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: controller
+          image: 10.0.0.206:5443/brokkr/qualification@sha256:656e24b02dfe23b7e80beb25dd745d182bf5e292851b1c9b526df4d5c4df0a48
+          command: [python3, -PBu, /app/harness/qualification.py]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PYTHONPATH, value: /app/harness}
+            - {name: PYTHONSAFEPATH, value: "1"}
+            - {name: QUALIFICATION_STATE, value: /state}
+            - {name: BROKKR_URL, value: "https://brokkr.demo.faultdomain.io"}
+            - {name: BROKKR_ADMIN_URL, value: "http://brokkr"}
+            - {name: QUALIFICATION_POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: QUALIFICATION_POD_UID, valueFrom: {fieldRef: {fieldPath: metadata.uid}}}
+            - {name: BROKKR_CONFIG, value: /broker/config.json}
+            - {name: BROKKR_KUBERNETES, value: "1"}
+            - {name: BROKKR_SUITE_GENERAL_RUNNERS, value: "9"}
+            - {name: BROKKR_SECOND_ORG, value: acme}
+            - {name: BROKKR_TEST_BROKER_CONTAINER, value: brokkr}
+            - {name: BROKKR_TEST_GIT_ORIGIN, valueFrom: {configMapKeyRef: {name: qualification-fixture, key: origin}}}
+            - {name: BROKKR_TEST_GIT_SHA, valueFrom: {configMapKeyRef: {name: qualification-fixture, key: sha}}}
+            - {name: BROKKR_QUALIFICATION_POLICY, value: /app/harness/qualification-policy.json}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 3}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: code, mountPath: /app/harness, readOnly: true}
+            - {name: cases, mountPath: /app/conformance, readOnly: true}
+            - {name: auth, mountPath: /broker, readOnly: true}
+            - {name: scratch, mountPath: /tmp}
+            - {name: state, mountPath: /state}
+      volumes:
+        - {name: code, configMap: {name: qualification-code}}
+        - {name: cases, configMap: {name: qualification-cases}}
+        - {name: auth, secret: {secretName: brokkr-config, items: [{key: config.json, path: config.json}]}}
+        - {name: scratch, emptyDir: {}}
+        - {name: state, persistentVolumeClaim: {claimName: qualification}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: qualification, namespace: brokkr-lab}
+spec: {selector: {app: qualification}, ports: [{port: 80, targetPort: 8080}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: qualification, namespace: brokkr-lab}
+spec:
+  podSelector: {matchLabels: {app: qualification}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: playlet-lab}}
+          podSelector: {matchLabels: {app: hackman}}
+      ports: [{port: 8080}]

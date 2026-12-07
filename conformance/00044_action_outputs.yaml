@@ -1,0 +1,15 @@
+name: action-outputs
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Greet
+        id: greet
+        uses: actions/hello-world-javascript-action@main
+        with:
+          who-to-greet: Brokkr
+      - name: Use output
+        run: echo "at=${{ steps.greet.outputs.time }}"

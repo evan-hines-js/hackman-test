@@ -1,0 +1,16 @@
+name: needs
+
+on: push
+
+jobs:
+  first:
+    runs-on: self-hosted
+    steps:
+      - name: First job
+        run: echo "first job"
+  second:
+    runs-on: self-hosted
+    needs: first
+    steps:
+      - name: Second job
+        run: echo "second job"

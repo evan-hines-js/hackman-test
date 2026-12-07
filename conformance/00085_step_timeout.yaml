@@ -1,0 +1,33 @@
+name: Step timeout
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Timed step
+        id: slow
+        timeout-minutes: 1
+        run: |
+          probe=$(mktemp -d "$RUNNER_TEMP/timeout.XXXXXXXX")
+          printf '%s\n' "$probe" > "$GITHUB_WORKSPACE/timeout-probe"
+          # The foreground shell owns the lock until it exits.
+          exec 9>"$probe/foreground.lock"
+          flock -x 9
+          date +%s > "$probe/start"
+          sleep 85 9>&-
+          touch "$probe/completed"
+        continue-on-error: true
+      - name: Verify step timed out
+        if: always()
+        env:
+          OUTCOME: ${{ steps.slow.outcome }}
+        run: |
+          test "$OUTCOME" = failure || test "$OUTCOME" = cancelled
+          probe=$(cat "$GITHUB_WORKSPACE/timeout-probe")
+          elapsed=$(( $(date +%s) - $(cat "$probe/start") ))
+          test "$elapsed" -ge 50
+          test -f "$probe/foreground.lock"
+          flock -n "$probe/foreground.lock" true
+          test ! -f "$probe/completed"
+          echo "Next step observed the timeout before the command finished"

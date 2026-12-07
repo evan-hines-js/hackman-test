@@ -1,0 +1,19 @@
+name: Matrix expansion
+on: push
+jobs:
+  build:
+    name: ${{ matrix.os }}-${{ matrix.version }}
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [a, b]
+        version: [one, two]
+        exclude: [{os: a, version: two}]
+        include: [{os: c, version: extra}]
+    steps:
+      - name: Emit combination
+        env:
+          ITEM: ${{ matrix.os }}-${{ matrix.version }}
+        run: echo "Matrix item $ITEM"

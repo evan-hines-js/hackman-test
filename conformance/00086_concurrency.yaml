@@ -1,0 +1,15 @@
+name: Supersede a running workflow
+on: push
+concurrency:
+  group: qualification-${{ github.ref }}
+  cancel-in-progress: ${{ github.sha != '1111111111111111111111111111111111111111' }}
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Hold first run
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          if [ "$REVISION" = "1111111111111111111111111111111111111111" ]; then sleep 90; fi
+          echo "Revision $REVISION finished"

@@ -1,0 +1,2336 @@
+{
+    "00000_echo": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "echo",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hello, brokkr"
+                            ],
+                            "name": "Say hello"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00010_reject_bad_registration_token": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {},
+        "expect_registration_rejected": true
+    },
+    "00011_continue_on_error": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Failing step"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "after"
+                            ],
+                            "name": "After"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00012_two_steps": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "first-line"
+                            ],
+                            "log_not_contains": [
+                                "second-line"
+                            ],
+                            "name": "First"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "second-line"
+                            ],
+                            "log_not_contains": [
+                                "first-line"
+                            ],
+                            "name": "Second"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00013_step_failure": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Boom"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "After"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00014_if_always": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Boom"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "ran anyway"
+                            ],
+                            "name": "Always"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00015_step_env": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hello-from-env"
+                            ],
+                            "name": "Echo env"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00016_run_expression": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "repo=octo/demo"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00017_if_context": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "branch=main event=push"
+                            ],
+                            "name": "On main"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "On other branch"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00018_if_functions": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "contains-ok"
+                            ],
+                            "name": "Contains"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "startswith-ok"
+                            ],
+                            "name": "StartsWith"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "Negative"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00019_env_levels": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "wf=workflow job=jobv step=stepv shared=from-job"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00020_needs": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "first",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "first job"
+                            ],
+                            "name": "First job"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "second",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "second job"
+                            ],
+                            "name": "Second job"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00021_cancel": {
+        "cancel_after": 12,
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "cancelled",
+                    "name": "job"
+                }
+            ],
+            "run": {
+                "conclusion": "cancelled",
+                "status": "completed"
+            }
+        }
+    },
+    "00022_timeout": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "timed_out",
+                    "name": "job"
+                }
+            ],
+            "run": {
+                "conclusion": "timed_out",
+                "status": "completed"
+            }
+        }
+    },
+    "00023_runner_lost": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "job"
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        },
+        "kill_runner_after": 15
+    },
+    "00024_broker_restart": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "first",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "first-done"
+                            ],
+                            "name": "Slow"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "second",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "second-after-restart"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "restart_scheduler_after": 3
+    },
+    "00025_secret_masking": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "v="
+                            ],
+                            "log_not_contains": [
+                                "s3cr3t-brokkr-value"
+                            ],
+                            "name": "Reveal"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "secrets": [
+            {
+                "name": "CONF_SECRET",
+                "value": "s3cr3t-brokkr-value"
+            }
+        ]
+    },
+    "00026_unauthenticated_wire": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {},
+        "expect_unauthorized_wire": true
+    },
+    "00027_cross_tenant": {
+        "cross_tenant": true,
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {}
+    },
+    "00030_matrix": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "build (apple)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "fruit=apple"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "build (banana)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "fruit=banana"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00040_uses_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Hello, Brokkr!"
+                            ],
+                            "name": "Greet"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00041_step_outputs": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Generate"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "picked blue"
+                            ],
+                            "name": "Consume"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00042_job_outputs": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "producer"
+                },
+                {
+                    "conclusion": "success",
+                    "name": "consumer",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "got green"
+                            ],
+                            "name": "Consume"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00043_vars": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "region=us-east-1"
+                            ],
+                            "name": "Show"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "variables": [
+            {
+                "name": "REGION",
+                "value": "us-east-1"
+            }
+        ]
+    },
+    "00044_action_outputs": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Greet"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_matches": [
+                                "at=\\d{2}:\\d{2}:\\d{2}"
+                            ],
+                            "name": "Use output"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00045_defaults": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "/tmp"
+                            ],
+                            "name": "Where"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00046_github_event": {
+        "event": {
+            "actor": "brokkr",
+            "head_commit": {
+                "message": "hello from brokkr"
+            },
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "msg=hello from brokkr"
+                            ],
+                            "name": "Echo"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00047_published_javascript": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "GitHub Script read the event repository"
+                            ],
+                            "name": "Read repository with GitHub Script v7"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Consume the action output with GitHub Script v8"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Verified published JavaScript actions for "
+                            ],
+                            "name": "Check both action outputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00050_oidc": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "\"aud\":\"brokkr-test\"",
+                                "repo:octo/demo:ref:refs/heads/main"
+                            ],
+                            "name": "Fetch id-token"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00051_provenance": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "build",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Build"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "provenance": {
+            "subject": "artifact.txt"
+        }
+    },
+    "00052_attest_noop": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "build",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "brokkr-attest-shim"
+                            ],
+                            "name": "Attest"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00060_checkout": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/checkout-demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "checkout",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Checkout"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "# checkout-demo"
+                            ],
+                            "name": "Read repo file"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00061_local_composite": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/checkout-demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Checkout"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hello from composite octo/checkout-demo"
+                            ],
+                            "name": "Greet"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00062_docker_run": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hello from docker"
+                            ],
+                            "name": "Run container"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true
+    },
+    "00063_docker_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/checkout-demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Checkout"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "docker-action hello Brokkr",
+                                "# checkout-demo"
+                            ],
+                            "name": "Docker action"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true,
+        "needs_git_repo": true
+    },
+    "00070_artifacts": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "server_url": "http://host.docker.internal:3100"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "producer"
+                },
+                {
+                    "conclusion": "success",
+                    "name": "consumer",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Download"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hello-artifact-content"
+                            ],
+                            "name": "Read"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00071_action_relative_path": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create action in a subdirectory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Invoke with default input"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Invoke with previous output"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Workspace action outputs verified"
+                            ],
+                            "name": "Verify outputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00072_file_commands": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Export environment, multiline output and path"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "All three command files took effect"
+                            ],
+                            "name": "Verify command files in next step"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00073_outcome_conclusion": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Allowed failure"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "Failure only"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Outcome differs from conclusion"
+                            ],
+                            "name": "Check status contexts"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00074_local_nested_composite": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create two actions"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Call outer action"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Nested output verified"
+                            ],
+                            "name": "Verify nested output"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00075_step_isolation": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create workspace directory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Write in working directory"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "File persisted and shell state reset"
+                            ],
+                            "name": "Read file in fresh shell"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00076_docker_registry_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Write from container"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Registry action wrote to the workspace"
+                            ],
+                            "name": "Verify mounted workspace"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true
+    },
+    "00077_cache_roundtrip": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Prepare cache"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Save unique cache"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Remove original copy"
+                        },
+                        {
+                            "conclusion": "success",
+                            "name": "Restore exact key"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Cache round trip verified"
+                            ],
+                            "name": "Verify restored bytes"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00078_javascript_lifecycle": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Action post hook verified saved state and ran after the last step"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00079_hash_files": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Create file"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Hash and empty match verified"
+                            ],
+                            "name": "Verify hashes"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00080_job_condition": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "build"
+                },
+                {
+                    "conclusion": "skipped",
+                    "name": "deploy"
+                },
+                {
+                    "conclusion": "success",
+                    "name": "inspect",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Always job observed both conclusions"
+                            ],
+                            "name": "Check dependency results"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00081_matrix_include_exclude": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "a-one",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item a-one"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "b-one",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item b-one"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "b-two",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item b-two"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "c-extra",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix item c-extra"
+                            ],
+                            "name": "Emit combination"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00082_job_container_services": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Job container reached its service"
+                            ],
+                            "name": "Verify container and service DNS"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_docker": true
+    },
+    "00083_workflow_dispatch_inputs": {
+        "event": {
+            "actor": "brokkr",
+            "inputs": {
+                "count": "7",
+                "enabled": "false"
+            },
+            "name": "workflow_dispatch",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "Check count 7",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Typed inputs and event strings verified"
+                            ],
+                            "name": "Check typed inputs"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00084_reusable_workflow": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/checkout-demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Reusable workflow returned its input"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00085_step_timeout": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Timed step"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Next step observed the timeout before the command finished"
+                            ],
+                            "name": "Verify step timed out"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00086_concurrency": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Revision 2222222222222222222222222222222222222222 finished"
+                            ],
+                            "name": "Hold first run"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "supersede_running": true
+    },
+    "00087_missing_action": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "job",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Missing action"
+                        },
+                        {
+                            "conclusion": "skipped",
+                            "name": "Must be skipped"
+                        },
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Missing local action failed its step"
+                            ],
+                            "name": "Inspect action failure"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "failure",
+                "status": "completed"
+            }
+        }
+    },
+    "00088_published_reusable": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Reusable workflow returned its input"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00089_published_action_lifecycle": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Published action completed pre, main and post in order"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "needs_git_repo": true
+    },
+    "00090_job_continue_on_error": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "failure",
+                    "name": "experimental",
+                    "steps": [
+                        {
+                            "conclusion": "failure",
+                            "name": "Check lane"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "stable",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Check lane"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "verify",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "name": "Check dependency result"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00091_mapping_insert": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Verified mapping insertion across workflow, job and step"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00092_yaml_anchors": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Verified scalar and mapping aliases"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00093_named_job_status": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "name": "built",
+                    "conclusion": "success"
+                },
+                {
+                    "name": "skipped",
+                    "conclusion": "skipped"
+                },
+                {
+                    "name": "selected",
+                    "conclusion": "success"
+                },
+                {
+                    "name": "both",
+                    "conclusion": "skipped"
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00094_job_concurrency": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "deploy (staging)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Deployed 2222222222222222222222222222222222222222"
+                            ],
+                            "name": "Deploy revision"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        },
+        "supersede_running": true
+    },
+    "00095_yaml_scalars": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "check",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix value: null"
+                            ],
+                            "name": "Check scalar values"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "check (null)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix value: \"null\""
+                            ],
+                            "name": "Check scalar values"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
+    },
+    "00096_job_settings_failure": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "failure"
+            },
+            "logs_contain": [
+                "independent-build-complete"
+            ],
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Build independent job",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                {
+                    "name": "deploy (staging)",
+                    "conclusion": "failure",
+                    "steps": [
+                        {
+                            "name": "Never dispatched",
+                            "conclusion": null
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    "00097_numeric_timeouts": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "positive-infinity-numeric",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "negative-infinity-numeric",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "positive-infinity-decimal",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "NaN",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "integer-regular",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "positive-infinity-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "negative-infinity-numeric-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "integer-verbose-serialzation",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    "00098_job_environments": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "prod",
+                            "deployment": {
+                                "url": null
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build2",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                },
+                {
+                    "name": "build3",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "myenv",
+                            "deployment": {
+                                "url": "http://localhost"
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build4",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                },
+                {
+                    "name": "build5",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": null
+                }
+            ]
+        }
+    },
+    "00099_environment_deployments": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "build",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "production",
+                            "deployment": null
+                        },
+                        "review": "unrestricted"
+                    }
+                },
+                {
+                    "name": "build2",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run echo hi",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "hi"
+                            ]
+                        }
+                    ],
+                    "environment": {
+                        "target": {
+                            "name": "staging",
+                            "deployment": {
+                                "url": null
+                            }
+                        },
+                        "review": "unrestricted"
+                    }
+                }
+            ]
+        }
+    },
+    "00100_background_handoff": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo",
+            "sha": "0000000000000000000000000000000000000000"
+        },
+        "expect": {
+            "run": {
+                "status": "completed",
+                "conclusion": "success"
+            },
+            "jobs": [
+                {
+                    "name": "handoff",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Start producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Release producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Join producer",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Check joined output",
+                            "conclusion": "success",
+                            "log_contains": [
+                                "BACKGROUND_JOIN_OK"
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+  "00101_snapshot_image": {
+    "event": {
+      "actor": "brokkr",
+      "name": "push",
+      "ref": "refs/heads/main",
+      "repo": "octo/demo",
+      "sha": "0000000000000000000000000000000000000000"
+    },
+    "expect": {
+      "run": {
+        "conclusion": "failure"
+      },
+      "jobs": [
+        {
+          "name": "build",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  },
+  "00102_snapshot_condition": {
+    "event": {
+      "actor": "brokkr",
+      "name": "push",
+      "ref": "refs/heads/main",
+      "repo": "octo/demo",
+      "sha": "0000000000000000000000000000000000000000"
+    },
+    "expect": {
+      "run": {
+        "conclusion": "failure"
+      },
+      "jobs": [
+        {
+          "name": "build",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  }
+}

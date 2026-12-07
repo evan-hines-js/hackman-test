@@ -1,0 +1,15 @@
+name: Registry action with arguments
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Write from container
+        uses: docker://alpine:3.20
+        with:
+          entrypoint: sh
+          args: -c "echo container-action > /github/workspace/container-result"
+      - name: Verify mounted workspace
+        run: |
+          test "$(cat container-result)" = container-action
+          echo "Registry action wrote to the workspace"

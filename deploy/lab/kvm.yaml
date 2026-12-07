@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: brokkr-kvm, namespace: brokkr-lab}
+spec:
+  selector: {matchLabels: {app: brokkr-kvm}}
+  template:
+    metadata: {labels: {app: brokkr-kvm}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {pledge.io/workers: "true", kubernetes.io/arch: amd64}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+      containers:
+        - name: plugin
+          image: squat/generic-device-plugin@sha256:6fd8023741b24c0302a97153605ff77f4d55535a4b5a8b0c8502b208e8310525
+          # /dev/kvm is shareable. Advertise one slot per kubelet pod slot on these lab nodes.
+          args: ["--device", '{"name":"brokkr-kvm","groups":[{"count":110,"paths":[{"path":"/dev/kvm"}]}]}']
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          resources: {requests: {cpu: 10m, memory: 10Mi}, limits: {memory: 32Mi}}
+          volumeMounts:
+            - {name: devices, mountPath: /var/lib/kubelet/device-plugins}
+            - {name: kvm, mountPath: /dev/kvm, readOnly: true}
+      volumes:
+        - {name: devices, hostPath: {path: /var/lib/kubelet/device-plugins, type: Directory}}
+        - {name: kvm, hostPath: {path: /dev/kvm, type: CharDevice}}

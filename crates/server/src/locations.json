@@ -1,0 +1,115 @@
+{
+  "count": 11,
+  "value": [
+    {
+      "id": "a8c47e17-4d56-4a56-92bb-de7ea7dc65be",
+      "resourceName": "pools",
+      "routeTemplate": "_apis/distributedtask/pools/{poolId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "e298ef32-5878-4cab-993c-043836571f42",
+      "resourceName": "agents",
+      "routeTemplate": "_apis/distributedtask/pools/{poolId}/agents/{agentId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "134e239e-2df3-4794-a6f6-24f1f19ec8dc",
+      "resourceName": "sessions",
+      "routeTemplate": "_apis/distributedtask/pools/{poolId}/sessions/{sessionId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "c3a054f6-7a8a-49c0-944e-3a8e5d7adfd7",
+      "resourceName": "messages",
+      "routeTemplate": "_apis/distributedtask/pools/{poolId}/messages/{messageId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "fc825784-c92a-4299-9221-998a02d1b54f",
+      "resourceName": "jobrequests",
+      "routeTemplate": "_apis/distributedtask/pools/{poolId}/jobrequests/{requestId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "83597576-cc2c-453c-bea6-2882ae6a1653",
+      "resourceName": "Timelines",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/timelines/{timelineId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "8893bc5b-35b2-4be7-83cb-99e683551db4",
+      "resourceName": "TimelineRecords",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/timelines/{timelineId}/records/{recordId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "46f5667d-263a-4684-91b1-dff7fdcf64e2",
+      "resourceName": "Logs",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/logs/{logId}",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "557624af-b29e-4c20-8ab0-0399d2204f3f",
+      "resourceName": "PlanEvents",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/events",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "858983e4-19bd-4c5e-864c-507b59b58b12",
+      "resourceName": "TimelineRecordFeeds",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/timelines/{timelineId}/records/{recordId}/feed",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    },
+    {
+      "id": "27d7f831-88c1-4719-8ca1-6a061dad90eb",
+      "resourceName": "ActionDownloadInfo",
+      "routeTemplate": "_apis/distributedtask/{scopeIdentifier}/{hubName}/plans/{planId}/actions/downloadinfo",
+      "area": "distributedtask",
+      "resourceVersion": 1,
+      "minVersion": "1.0",
+      "maxVersion": "6.0",
+      "releasedVersion": "6.0"
+    }
+  ]
+}

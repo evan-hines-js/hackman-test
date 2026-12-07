@@ -1,0 +1,25 @@
+name: Allowed matrix failure
+on: push
+jobs:
+  build:
+    name: ${{ matrix.lane }}
+    runs-on: self-hosted
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        lane: [experimental, stable]
+    continue-on-error: ${{ matrix.lane == 'experimental' }}
+    steps:
+      - name: Check lane
+        env:
+          LANE: ${{ matrix.lane }}
+        run: test "$LANE" = stable
+  verify:
+    needs: build
+    runs-on: self-hosted
+    steps:
+      - name: Check dependency result
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: test "$RESULT" = success

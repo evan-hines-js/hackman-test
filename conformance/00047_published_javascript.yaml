@@ -1,0 +1,38 @@
+name: published-javascript
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Read repository with GitHub Script v7
+        id: repo
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          github-token: fixture-only-no-access
+          debug: 'false'
+          result-encoding: string
+          script: |
+            core.info('GitHub Script read the event repository')
+            return context.repo.owner + '/' + context.repo.repo
+      - name: Consume the action output with GitHub Script v8
+        id: verify
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          PREVIOUS_RESULT: ${{ steps.repo.outputs.result }}
+        with:
+          github-token: fixture-only-no-access
+          debug: 'false'
+          result-encoding: string
+          script: |
+            if (!process.env.PREVIOUS_RESULT || process.env.PREVIOUS_RESULT !== process.env.GITHUB_REPOSITORY) {
+              throw new Error('Expected the repository returned by the previous action')
+            }
+            return process.env.PREVIOUS_RESULT.toUpperCase()
+      - name: Check both action outputs
+        env:
+          REPOSITORY: ${{ steps.repo.outputs.result }}
+          VERIFIED: ${{ steps.verify.outputs.result }}
+        run: |
+          test "$REPOSITORY" = "$GITHUB_REPOSITORY"
+          test "$VERIFIED" = "$(printf %s "$GITHUB_REPOSITORY" | tr '[:lower:]' '[:upper:]')"
+          echo "Verified published JavaScript actions for $REPOSITORY"

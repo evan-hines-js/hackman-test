@@ -1,0 +1,31 @@
+opencode:
+  model: lab/qwen3:4b-instruct-2507-q4_K_M
+  enabled_providers: [lab]
+  provider:
+    lab:
+      npm: "@ai-sdk/openai-compatible"
+      name: Northline lab
+      options:
+        baseURL: http://review-model.brokkr-lab.svc.cluster.local:11434/v1
+        apiKey: unused
+      models:
+        qwen3:4b-instruct-2507-q4_K_M: {}
+  default_agent: analyst
+  agent:
+    analyst:
+      mode: primary
+      description: Analyze supplied evidence
+      prompt: Answer the assigned task using the supplied evidence. Cite specific records or code when supporting a conclusion. State any gaps.
+      permission:
+        "*": deny
+network_policy:
+  endpoints:
+    - host: review-model.brokkr-lab.svc.cluster.local
+      port: 11434
+      protocol: rest
+      enforcement: enforce
+      rules:
+        - allow: {method: POST, path: /v1/chat/completions}
+  binaries:
+    - {path: /opt/brokkr/opencode}
+    - {path: /usr/local/bin/opencode}

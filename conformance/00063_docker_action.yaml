@@ -1,0 +1,14 @@
+name: docker-action
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Docker action
+        uses: ./.github/actions/dockeraction
+        with:
+          who: Brokkr

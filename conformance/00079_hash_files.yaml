@@ -1,0 +1,17 @@
+name: Workspace hashes and expressions
+on: push
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Create file
+        run: mkdir -p pkg && printf abc > pkg/input.txt
+      - name: Verify hashes
+        env:
+          HASH: ${{ hashFiles('pkg/*.txt') }}
+          MISSING: ${{ hashFiles('nothing-matches/**') }}
+        run: |
+          want=4f8b42c22dd3729b519ba6f68d2da7cc5b2d606d05daed5ad5128cc03e6c6358
+          test "$HASH" = "$want"
+          test -z "$MISSING"
+          echo "Hash and empty match verified"

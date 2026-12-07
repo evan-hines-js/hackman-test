@@ -1,0 +1,42 @@
+name: Background step handoff
+on: push
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Start producer
+        id: producer
+        background: true
+        run: |
+          touch producer-ready
+          for i in $(seq 1 80); do
+            if test -e release-producer; then break; fi
+            sleep 0.25
+          done
+          test -e release-producer
+          echo "parcel=delivered" >> "$GITHUB_OUTPUT"
+          echo "BG_READY=joined" >> "$GITHUB_ENV"
+      - name: Release producer
+        env:
+          BEFORE_JOIN: ${{ steps.producer.outputs.parcel }}
+        run: |
+          test -z "$BEFORE_JOIN"
+          test -z "$BG_READY"
+          for i in $(seq 1 80); do
+            if test -e producer-ready; then break; fi
+            sleep 0.25
+          done
+          test -e producer-ready
+          touch release-producer
+      - name: Join producer
+        wait: producer
+      - name: Check joined output
+        env:
+          PARCEL: ${{ steps.producer.outputs.parcel }}
+        run: |
+          test "$PARCEL" = delivered
+          test "$BG_READY" = joined
+          echo BACKGROUND_JOIN_OK
