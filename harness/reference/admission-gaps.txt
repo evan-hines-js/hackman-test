@@ -1,6 +1,5 @@
 accepted-invalid errors-anchor-tag.yml
 rejected-valid background-steps.yml
-rejected-valid coercion-to-string.yml
 rejected-valid concurrency.yml
 rejected-valid job-concurrency.yml
 rejected-valid job-environment-deployment.yml
@@ -11,4 +10,3 @@ rejected-valid misc-jobs.yml
 rejected-valid reusable-workflow-job-basic.yml
 rejected-valid reusable-workflow-secrets.yml
 rejected-valid round-to-infinity.yml
-rejected-valid yaml-schema-null.yml

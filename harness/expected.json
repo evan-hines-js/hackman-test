@@ -1885,5 +1885,47 @@
             }
         },
         "supersede_running": true
+    },
+    "00095_yaml_scalars": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "jobs": [
+                {
+                    "conclusion": "success",
+                    "name": "check",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix value: null"
+                            ],
+                            "name": "Check scalar values"
+                        }
+                    ]
+                },
+                {
+                    "conclusion": "success",
+                    "name": "check (null)",
+                    "steps": [
+                        {
+                            "conclusion": "success",
+                            "log_contains": [
+                                "Matrix value: \"null\""
+                            ],
+                            "name": "Check scalar values"
+                        }
+                    ]
+                }
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
     }
 }

@@ -31,7 +31,7 @@ pub struct Step {
     pub id: Option<String>,
     #[serde(flatten)]
     pub operation: StepOperation,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
     pub env: Map,
     #[serde(rename = "if")]
     pub condition: Option<Value>,
@@ -51,7 +51,7 @@ pub enum StepOperation {
     },
     Uses {
         uses: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
         with: Map,
     },
 }
@@ -90,9 +90,9 @@ struct Job {
     with: Option<Value>,
     secrets: Option<Value>,
     strategy: Option<Strategy>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
     outputs: Map,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
     env: Map,
     defaults: Option<Defaults>,
     permissions: Option<crate::permissions::Permissions>,
@@ -137,7 +137,11 @@ pub enum ContainerSpec {
 #[serde(deny_unknown_fields)]
 pub struct ContainerDefinition {
     image: String,
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Map::is_empty",
+        deserialize_with = "crate::workflow_yaml::string_map"
+    )]
     env: Map,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ports: Vec<ContainerPort>,
@@ -319,7 +323,7 @@ pub struct Workflow {
     pub(crate) concurrency: Option<Concurrency>,
     #[serde(default)]
     pub on: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::workflow_yaml::string_map")]
     env: Map,
     defaults: Option<Defaults>,
     pub(crate) permissions: Option<crate::permissions::Permissions>,
@@ -585,8 +589,7 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
 
 impl Workflow {
     pub fn parse(yaml: &str) -> Result<Self> {
-        crate::yaml_tags::validate(yaml)?;
-        Ok(serde_yaml::from_str(yaml)?)
+        crate::calls::CompileOptions::default().read_workflow(yaml, "", &mut 0)
     }
 
     pub fn plan(&self) -> Result<Vec<JobSpec>> {
@@ -682,12 +685,17 @@ impl Workflow {
         let base = job.name.as_deref().unwrap_or(key);
         let name = if base.contains("${{") {
             job_text(base, contexts)?
-        } else if matrix.is_empty() {
+        } else if matrix.values().all(Value::is_null) {
             base.into()
         } else {
             format!(
                 "{base} ({})",
-                matrix.values().map(scalar).collect::<Vec<_>>().join(", ")
+                matrix
+                    .values()
+                    .filter(|v| !v.is_null())
+                    .map(scalar)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         };
         let perm = job.permissions.as_ref().or(self.permissions.as_ref());

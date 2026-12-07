@@ -16,4 +16,4 @@ pub mod template;
 pub mod workflow;
 pub mod workspace;
 
-mod yaml_tags;
+mod workflow_yaml;

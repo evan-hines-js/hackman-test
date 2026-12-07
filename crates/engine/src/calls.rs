@@ -218,47 +218,18 @@ impl Default for CompileOptions {
         }
     }
 }
-fn string_bytes(s: &str) -> usize {
-    26 + 2 * s.encode_utf16().count()
-}
-fn measure(value: &serde_yaml::Value, depth: usize, max: usize) -> Result<usize> {
-    use serde_yaml::Value::*;
-    let mut bytes = 24;
-    match value {
-        Mapping(map) => {
-            ensure!(depth < max, "maximum object depth exceeded");
-            for (k, v) in map {
-                bytes += measure(k, depth + 1, max)? + measure(v, depth + 1, max)?;
-            }
-        }
-        Sequence(seq) => {
-            ensure!(depth < max, "maximum object depth exceeded");
-            for v in seq {
-                bytes += measure(v, depth + 1, max)?;
-            }
-        }
-        Tagged(v) => return measure(&v.value, depth, max),
-        String(s) => bytes += string_bytes(s),
-        _ => {}
-    }
-    Ok(bytes)
-}
-
 impl CompileOptions {
-    fn read_workflow(&self, source: &str, file: &str, used: &mut usize) -> Result<Workflow> {
+    pub(crate) fn read_workflow(
+        &self,
+        source: &str,
+        file: &str,
+        used: &mut usize,
+    ) -> Result<Workflow> {
         ensure!(
             source.encode_utf16().count() <= self.max_file_size,
             "workflow exceeds maximum file size"
         );
-        // The upstream template reader charges 24 bytes per token and a UTF-16 string
-        // allocation (26 bytes plus contents) for file names, strings and expressions.
-        let doc: serde_yaml::Value = serde_yaml::from_str(source)?;
-        *used += string_bytes(file) + measure(&doc, 0, self.max_depth)?;
-        ensure!(
-            *used <= self.max_result_size,
-            "maximum workflow object size exceeded"
-        );
-        Workflow::parse(source)
+        crate::workflow_yaml::read(source, file, used, self.max_result_size, self.max_depth)
     }
 }
 

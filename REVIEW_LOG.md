@@ -187,3 +187,9 @@ Case 94 passed on stock 2.335.0 (run `df244447-a9de-dbac-6803-953a0b745857`) and
 Jobs join the repository's concurrency group when their dependencies open. Jobs and workflow runs share the same ordering, replacement and cancellation logic. An active job holds its place until completion or lease expiry. Simulations restart the scheduler during cancellation, acknowledge the stop, and verify the replacement still waits. A late success report from the cancelled job cannot publish its outputs or start its dependent job.
 
 The pinned upstream admission comparison agrees on 181 of 195 fixtures. Concurrency spanning a reusable workflow call still requires group ownership for the whole call. Admission rejects that case explicitly. The paired receipts, image digests and strict comparison are under `job-concurrency/` in the private qualification bundle.
+
+### YAML scalars across repository and direct submissions
+
+Case 95 passed on GitHub-hosted Ubuntu, stock (run `28c645f2-32b4-700e-a282-d4dfe80c649f`) and Playlet (run `a592164b-7d28-96af-0c19-017d81b3aecc`). Each executed two jobs, distinguished YAML null from the string `null`, and checked seven environment values including rounded numbers, infinities and NaN. Both Hackman submission paths now use the same bounded YAML reader.
+
+The pinned workspace check passed. Two upstream admission differences closed, bringing agreement to 183 of 195. The qualification receipts, image digests and workspace log are under `workflow-scalars/` in the private evidence bundle. [GitHub-hosted run](https://github.com/evan-hines-js/hackman-test/actions/runs/47737665735)
