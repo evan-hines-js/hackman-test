@@ -1,0 +1,359 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kimai-payroll-config
+  namespace: playlet-lab
+data:
+  local.yaml: "kimai:\n    permissions:\n        roles:\n            ROLE_TEAMLEAD:\
+    \ [view_team]\nframework:\n    trusted_headers: [x-forwarded-proto, x-forwarded-port]\n"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kimai-db
+  namespace: playlet-lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kimai-db
+  namespace: playlet-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: kimai-db
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: kimai-db
+        image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+        ports:
+        - containerPort: 3306
+        env:
+        - name: MARIADB_DATABASE
+          value: kimai
+        - name: MARIADB_USER
+          value: kimai
+        - name: MARIADB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: kimai-db-password
+        - name: MARIADB_RANDOM_ROOT_PASSWORD
+          value: '1'
+        resources:
+          requests:
+            cpu: 100m
+            memory: 160Mi
+        readinessProbe:
+          tcpSocket:
+            port: 3306
+          periodSeconds: 5
+        volumeMounts:
+        - name: state
+          mountPath: /var/lib/mysql
+      volumes:
+      - name: state
+        persistentVolumeClaim:
+          claimName: kimai-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kimai-db
+  namespace: playlet-lab
+spec:
+  selector:
+    app: kimai-db
+  ports:
+  - port: 3306
+    targetPort: 3306
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kimai
+  namespace: playlet-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: kimai
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: kimai
+        image: kimai/kimai2:2.74.0@sha256:66538f228da652fb14ae5ec4046af76472200acc10c4c1825cf5cba4a3607a2b
+        ports:
+        - containerPort: 8001
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: kimai-db-url
+        - name: APP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: kimai-app-secret
+        - name: ADMINMAIL
+          value: operator@example.invalid
+        - name: ADMINPASS
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: kimai-admin-password
+        - name: TRUSTED_HOSTS
+          value: ^(kimai\.demo\.faultdomain\.io|kimai|localhost|127\.0\.0\.1)$
+        - name: TRUSTED_PROXIES
+          value: 10.62.0.0/16,127.0.0.1
+        - name: MAILER_URL
+          value: null://localhost
+        - name: TZ
+          value: America/Detroit
+        resources:
+          requests:
+            cpu: 100m
+            memory: 160Mi
+        readinessProbe:
+          tcpSocket:
+            port: 8001
+          periodSeconds: 5
+        volumeMounts:
+        - name: config
+          mountPath: /opt/kimai/config/packages/local.yaml
+          subPath: local.yaml
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: kimai-payroll-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kimai
+  namespace: playlet-lab
+spec:
+  selector:
+    app: kimai
+  ports:
+  - port: 8001
+    targetPort: 8001
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mattermost-db
+  namespace: playlet-lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mattermost-db
+  namespace: playlet-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: mattermost-db
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: mattermost-db
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_DB
+          value: mattermost
+        - name: POSTGRES_USER
+          value: mattermost
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: mattermost-db-password
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        resources:
+          requests:
+            cpu: 100m
+            memory: 160Mi
+        readinessProbe:
+          tcpSocket:
+            port: 5432
+          periodSeconds: 5
+        volumeMounts:
+        - name: state
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: state
+        persistentVolumeClaim:
+          claimName: mattermost-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mattermost-db
+  namespace: playlet-lab
+spec:
+  selector:
+    app: mattermost-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mattermost
+  namespace: playlet-lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mattermost
+  namespace: playlet-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: mattermost
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: mattermost
+        image: mattermost/mattermost-team-edition:11.11@sha256:d12e6429a818e0ba4b5350364ab998a2d9786217a2d5808914c32aedbe79790a
+        ports:
+        - containerPort: 8065
+        env:
+        - name: MM_SQLSETTINGS_DATASOURCE
+          valueFrom:
+            secretKeyRef:
+              name: payroll-apps
+              key: mattermost-db-url
+        - name: MM_SERVICESETTINGS_SITEURL
+          value: https://mattermost.demo.faultdomain.io
+        - name: MM_SERVICESETTINGS_ENABLELOCALMODE
+          value: 'true'
+        - name: MM_TEAMSETTINGS_MAXUSERSPERTEAM
+          value: '100'
+        - name: MM_TEAMSETTINGS_ENABLEOPENSERVER
+          value: 'false'
+        - name: MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS
+          value: 'true'
+        - name: MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS
+          value: 'false'
+        - name: MM_LOGSETTINGS_ENABLEFILE
+          value: 'false'
+        - name: MM_PLUGINSETTINGS_ENABLE
+          value: 'false'
+        resources:
+          requests:
+            cpu: 100m
+            memory: 160Mi
+        readinessProbe:
+          httpGet:
+            path: /api/v4/system/ping
+            port: 8065
+          periodSeconds: 5
+        volumeMounts:
+        - name: state
+          mountPath: /mattermost/data
+      securityContext:
+        fsGroup: 2000
+      volumes:
+      - name: state
+        persistentVolumeClaim:
+          claimName: mattermost
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mattermost
+  namespace: playlet-lab
+spec:
+  selector:
+    app: mattermost
+  ports:
+  - port: 8065
+    targetPort: 8065
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kimai-db
+  namespace: playlet-lab
+spec:
+  podSelector:
+    matchLabels:
+      app: kimai-db
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: kimai
+    ports:
+    - port: 3306
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mattermost-db
+  namespace: playlet-lab
+spec:
+  podSelector:
+    matchLabels:
+      app: mattermost-db
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: mattermost
+    ports:
+    - port: 5432

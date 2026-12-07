@@ -1,0 +1,10 @@
+name: cancel
+
+on: push
+
+jobs:
+  job:
+    runs-on: self-hosted
+    steps:
+      - name: Sleep
+        run: sleep 120

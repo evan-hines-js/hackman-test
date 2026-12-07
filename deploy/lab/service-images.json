@@ -1,0 +1,14 @@
+{
+  "python": "10.0.0.206:5443/hackman/timesheets@sha256:1f352a472571f212a3c30bdac536cb8c05a97126a81623473b847b2df82342c7",
+  "opencode": "10.0.0.206:5443/hackman/opencode@sha256:c77b731df67d630a0e328992a1cd18ecb7e9c31fda867bee0d9ac112759934dd",
+  "payroll": "10.0.0.206:5443/hackman/timesheets@sha256:37305314ce51e87da8d266fb69575efbab62e1f04c2e8ec1429e67595aff22bf",
+  "actions": {
+    "image": "10.0.0.206:5443/hackman/java-actions@sha256:95eb5171ee4b7670b4d21f4df91569f3d9af6bfa5bec4649335a1e0d074fe7f1",
+    "command": [
+      "/usr/local/bin/node",
+      "/opt/actions/runner.cjs"
+    ],
+    "workdir": "/sandbox",
+    "env": []
+  }
+}

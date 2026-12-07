@@ -1,0 +1,10 @@
+<cmmn:definitions xmlns:cmmn="http://www.omg.org/spec/CMMN/20151109/MODEL" xmlns:cmmndi="http://www.omg.org/spec/CMMN/20151109/CMMNDI" xmlns:dc="http://www.omg.org/spec/CMMN/20151109/DC" id="Definitions" targetNamespace="urn:hackman:cases">
+  <cmmn:case id="review_case"><cmmn:casePlanModel id="plan" name="Document review" autoComplete="true">
+    <cmmn:planItem id="assess" definitionRef="assess_def"/>
+    <cmmn:humanTask id="assess_def" name="Assess document"/>
+  </cmmn:casePlanModel></cmmn:case>
+  <cmmndi:CMMNDI><cmmndi:CMMNDiagram id="diagram">
+    <cmmndi:CMMNShape id="plan_di" cmmnElementRef="plan"><dc:Bounds x="80" y="40" width="470" height="260"/></cmmndi:CMMNShape>
+    <cmmndi:CMMNShape id="assess_di" cmmnElementRef="assess"><dc:Bounds x="168" y="125" width="145" height="70"/></cmmndi:CMMNShape>
+  </cmmndi:CMMNDiagram></cmmndi:CMMNDI>
+</cmmn:definitions>

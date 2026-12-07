@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {namespace: playlet-lab, name: hackman-models}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {namespace: playlet-lab, name: playlet-images}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 12Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: playlet-lab, name: hackman}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: hackman}}
+  template:
+    metadata: {labels: {app: hackman}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        supplementalGroups: [993]
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: prepare-studio
+          image: 10.0.0.206:5443/brokkr/openshell-worker@sha256:a3df38211f906a9529e3b4d0ccbb7f3c314a61b7a52d207434221f6272bd2f71
+          securityContext: &restricted {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              cat /etc/ssl/certs/ca-certificates.crt /config/registry-ca.crt > /out/ca-bundle.crt
+              cp /etc/passwd /out/passwd
+              if ! awk -F: '$3 == 65532 { found=1 } END { exit !found }' /out/passwd; then
+                echo 'studio:x:65532:65532:Hackman:/tmp:/bin/sh' >> /out/passwd
+              fi
+          volumeMounts: [{name: rootfs, mountPath: /out}, {name: config, mountPath: /config, readOnly: true}]
+        - name: gateway
+          restartPolicy: Always
+          image: 10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc
+          securityContext: *restricted
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              mkdir -p /state/vm /staging/archives
+              chmod 700 /staging/archives
+              cp /config/gateway.toml /state/gateway.toml
+              chmod 600 /state/gateway.toml
+              if [ ! -f /state/tls/jwt/signing.pem ]; then
+                openshell-gateway generate-certs --output-dir /state/tls --server-san localhost --server-san host.openshell.internal >/dev/null
+              fi
+              exec openshell-gateway --config /state/gateway.toml --bind-address 127.0.0.1 --db-url 'sqlite:/state/gateway.db?mode=rwc' --port 17670 --compute-driver vm --disable-tls
+          env:
+            - {name: HOME, value: /state}
+            - &endpoint {name: OPENSHELL_GATEWAY_ENDPOINT, value: 'http://127.0.0.1:17670'}
+          startupProbe: {exec: {command: [openshell, sandbox, list]}, periodSeconds: 5, failureThreshold: 36}
+          readinessProbe: {exec: {command: [openshell, sandbox, list]}, periodSeconds: 10, timeoutSeconds: 4}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {devic.es/playlet-kvm: 1, memory: 5Gi}}
+          volumeMounts:
+            - {name: images, mountPath: /state}
+            - &stage {name: staging, mountPath: /staging}
+            - &config {name: config, mountPath: /config, readOnly: true}
+            - {name: gateway-tmp, mountPath: /tmp}
+      containers:
+        - name: studio
+          image: 10.0.0.206:5443/hackman/studio@sha256:50d8e4fae9826a19dd12e6691fdf27509a1a80a5f4cbf75292bec27dcf49e5f6
+          securityContext: *restricted
+          command: [/opt/hackman/lib/ld-linux-x86-64.so.2, --library-path, /opt/hackman/lib, /opt/hackman/hackman]
+          env:
+            - *endpoint
+            - {name: HOME, value: /tmp}
+            - {name: PATH, value: /opt/hackman/transport:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+            - {name: HACKMAN_SECURITY_ADMIN_TOKEN, valueFrom: {secretKeyRef: {name: hackman-security, key: token}}}
+            - {name: HACKMAN_REPOSITORY_CI_ORIGIN, value: "https://brokkr.demo.faultdomain.io"}
+            - {name: HACKMAN_DEMO_SCENARIOS, value: /config/demo-scenarios.json}
+            - {name: HACKMAN_DATA, value: /data}
+            - {name: HACKMAN_IMAGE_GOVERNANCE, value: /config/sandbox-governance.yaml}
+            - {name: HACKMAN_IMAGE_REGISTRIES, value: "docker.io,ghcr.io,quay.io,registry.k8s.io,10.0.0.206:5443"}
+            - {name: PLAYLET_CRANE, value: /opt/hackman/crane}
+            - {name: PLAYLET_GUEST_LAUNCHER, value: /opt/hackman/playlet-task}
+            - {name: PLAYLET_ROOTFS_TOOL, value: /opt/hackman/playlet-image-rootfs}
+            - {name: HACKMAN_CRANE, value: /opt/hackman/crane}
+            - {name: HACKMAN_ARTIFACT_SIGNING_KEY, valueFrom: {secretKeyRef: {name: java-artifact-access, key: ARTIFACT_SIGNING_KEY}}}
+            - {name: HACKMAN_ACTIONS_GOVERNANCE, value: /config/sandbox-governance.yaml}
+            - {name: HACKMAN_PAYROLL_GOVERNANCE, value: /config/sandbox-governance.yaml}
+            - {name: HACKMAN_SERVICE_IMAGES, value: /config/service-images.json}
+            - {name: HACKMAN_GOVERNANCE, value: /config/sandbox-governance.yaml}
+          volumeMounts:
+            - *stage
+            - *config
+            - {name: rootfs, mountPath: /etc/passwd, subPath: passwd, readOnly: true}
+            - {name: rootfs, mountPath: /etc/ssl/certs/ca-certificates.crt, subPath: ca-bundle.crt, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: app-tmp, mountPath: /tmp}
+        - name: http
+          image: nginx:1.28-alpine
+          securityContext: *restricted
+          command: [nginx, -c, /config/nginx.conf, -g, 'daemon off;']
+          ports: [{containerPort: 8080}]
+          readinessProbe: {tcpSocket: {port: 8080}}
+          volumeMounts:
+            - *config
+            - {name: login, mountPath: /login, readOnly: true}
+            - {name: proxy-tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: hackman-config}}
+        - {name: login, secret: {secretName: hackman-login, defaultMode: 0440}}
+        - {name: images, persistentVolumeClaim: {claimName: playlet-images}}
+        - {name: data, persistentVolumeClaim: {claimName: hackman-models}}
+        - {name: rootfs, emptyDir: {}}
+        - {name: staging, emptyDir: {}}
+        - {name: gateway-tmp, emptyDir: {}}
+        - {name: app-tmp, emptyDir: {}}
+        - {name: proxy-tmp, emptyDir: {}}

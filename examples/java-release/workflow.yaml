@@ -1,0 +1,40 @@
+name: Java JAR release
+on: workflow_dispatch
+jobs:
+  build:
+    name: Build and test executable JAR
+    runs-on: self-hosted
+    steps:
+      - name: Compile, unit test and package
+        run: |
+          cp -r /opt/demo/src /opt/demo/pom.xml .
+          cp -r /opt/maven-repo /tmp/repository
+          mvn -o -B -ntp -Dmaven.repo.local=/tmp/repository verify > build.log 2>&1 || { tail -60 build.log; exit 1; }
+          grep -E 'Tests run:|BUILD SUCCESS' build.log
+      - name: Run packaged application and stage JAR
+        run: |
+          cp target/release-label-1.0.0.jar release-label.jar
+          test "$(java -jar release-label.jar ' Java   17 ')" = 'Release Java 17'
+          sha256sum release-label.jar
+          artifact put release-label.jar
+  scan:
+    name: Scan packaged JAR with Trivy
+    needs: build
+    runs-on: self-hosted
+    steps:
+      - name: Identify Java packages and vulnerabilities
+        run: |
+          artifact get release-label.jar
+          sha256sum release-label.jar | cut -d' ' -f1 > scanned.sha256
+          curl --fail-with-body --silent --show-error --max-time 210 -H "X-Run: $GITHUB_RUN_ID" -H "Authorization: Bearer $ARTIFACT_TOKEN" -H 'X-Action: scan' -d '' http://java-artifacts.playlet-lab.svc.cluster.local:8083/object --output trivy.json
+          node /opt/actions/report.cjs trivy.json scan.html
+          artifact put trivy.json
+          artifact put scan.html
+          artifact put scanned.sha256
+  publish:
+    name: Publish release to MinIO
+    needs: scan
+    runs-on: self-hosted
+    steps:
+      - name: Verify scanned digest and publish artifacts
+        run: artifact publish

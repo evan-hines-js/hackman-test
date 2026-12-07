@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: months-end, namespace: playlet-lab}
+spec:
+  schedule: "0 9 * * *"
+  timeZone: America/Detroit
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 180
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: start-workflow
+              image: curlimages/curl:8.12.1
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              command: [/bin/sh, -ec]
+              args:
+                - |
+                  day=$(date -u +%F)
+                  for period in current previous; do
+                    printf '{"model_id":"months-end","variables":{"as_of":"%s","period":"%s"}}' "$day" "$period" |
+                      curl --fail-with-body --silent --show-error --max-time 60 --netrc-file /auth/netrc \
+                        -H 'Content-Type: application/json' --data-binary @- https://hackman.demo.faultdomain.io/api/runs
+                  done
+              volumeMounts: [{name: auth, mountPath: /auth, readOnly: true}]
+          volumes: [{name: auth, secret: {secretName: months-end-trigger, defaultMode: 0440}}]

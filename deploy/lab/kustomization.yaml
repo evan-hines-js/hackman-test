@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: playlet-lab
+resources: [studio-kvm.yaml, model.yaml, inference.yaml, worker.yaml, studio-edge.yaml, schedule.yaml, payroll, java-release]
+configMapGenerator:
+  - name: hackman-config
+    files: [demo-scenarios.json, nginx.conf, gateway.toml, sandbox-governance.yaml, service-images.json, registry-ca.crt]
+  - name: hackman-inference
+    files: [inference-proxy.conf.template]

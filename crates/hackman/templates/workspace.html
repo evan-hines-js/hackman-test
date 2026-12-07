@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Hackman</title>
+<link id="diagram-style" rel="stylesheet" href="/vendor/bpmn/assets/diagram-js.css">
+<link rel="stylesheet" href="/vendor/bpmn/assets/bpmn-js.css"><link rel="stylesheet" href="/vendor/bpmn/assets/bpmn-font/css/bpmn.css">
+<link rel="stylesheet" href="/vendor/cmmn/assets/cmmn-font/css/cmmn.css"><link rel="stylesheet" href="/assets/studio.css">
+</head><body>
+<aside class="shelf"><div class="brand"><i aria-hidden="true">⌁</i> Hackman</div><div class="section-label">Workspace</div>
+{% let section = "studio" %}{% include "navigation.html" %}
+<div class="section-label">BPMN studio</div><nav aria-label="BPMN studio"><a href="/models" class="nav-link" id="models-tab">Models</a><a href="/executions" class="nav-link" id="runs-tab">Executions</a></nav>
+<header class="shelf-title"><span>Models</span><button id="new" title="Create model" aria-label="Create model">+</button></header><div id="library"></div><button id="import">Import workflow</button>
+<footer>Niro <span> / </span> local workspace</footer></aside>
+<main><header class="top"><div><small id="crumb">Workspace / Model studio</small><h1 id="heading">Model studio</h1></div><div id="commands"></div></header>
+<div id="feedback" role="status" hidden></div>
+<section class="studio" id="studio"><section id="workbench"><header class="canvas-head"><strong id="diagram-label">Diagram</strong><div id="tools"></div></header><div id="canvas" aria-label="Workflow diagram"></div><div id="canvas-footer"><span id="revision"></span><div><button id="minus" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="plus" aria-label="Zoom in">+</button></div></div></section>
+<aside class="inspector" id="inspector"><section id="elements"><h2>Elements</h2><p>Drag an element onto the canvas.</p><div id="palette"></div></section><section id="property-section"><h2 id="properties-title">Properties</h2><div id="properties"></div></section></aside></section>
+<section id="results" aria-label="Execution results" hidden>
+<header class="results-head"><nav aria-label="Execution details" id="result-views"></nav><div class="result-downloads"><a id="ci-build" hidden>CI build</a><a id="ci-artifacts" hidden>View published build artifacts</a><button id="export-output">Download outputs</button><a id="export-log" download>Download execution log</a></div></header>
+<div id="result-body"><div class="result-filter"><label for="result-step">Task output</label><select id="result-step"><option value="">All steps</option></select></div><div id="result-content"></div></div>
+</section>
+<section id="runs" hidden><h2>Execution history</h2><div id="run-list"></div></section></main>
+<dialog id="dialog"><form id="form"><h2 id="dialog-title"></h2><div id="fields"></div><p id="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" id="close">Cancel</button><button class="primary" id="confirm">Continue</button></div></form></dialog>
+<script src="/vendor/bpmn/bpmn-modeler.production.min.js"></script>
+<script src="/vendor/cmmn/cmmn-modeler.production.min.js"></script>
+<script type="module" src="/assets/studio.js"></script></body></html>

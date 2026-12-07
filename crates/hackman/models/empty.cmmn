@@ -1,0 +1,7 @@
+<cmmn:definitions xmlns:cmmn="http://www.omg.org/spec/CMMN/20151109/MODEL" xmlns:cmmndi="http://www.omg.org/spec/CMMN/20151109/CMMNDI" xmlns:dc="http://www.omg.org/spec/CMMN/20151109/DC" id="Definitions" targetNamespace="urn:hackman:cases">
+  <cmmn:case id="NEW_ID"><cmmn:casePlanModel id="plan" name="Case plan" autoComplete="true">
+  </cmmn:casePlanModel></cmmn:case>
+  <cmmndi:CMMNDI><cmmndi:CMMNDiagram id="diagram">
+    <cmmndi:CMMNShape id="plan_di" cmmnElementRef="plan"><dc:Bounds x="80" y="40" width="470" height="260"/></cmmndi:CMMNShape>
+  </cmmndi:CMMNDiagram></cmmndi:CMMNDI>
+</cmmn:definitions>

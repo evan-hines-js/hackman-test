@@ -1,5 +1,13 @@
+.DEFAULT_GOAL := check
+.PHONY: check check-ui
+UI := crates/hackman
+ASSETS := $(UI)/node_modules/.studio/layout.js
+
+$(ASSETS): $(UI)/package.json $(UI)/package-lock.json
+	npm ci --prefix $(UI)
+
 .PHONY: check guard stock-runner conformance
-check:
+check: $(ASSETS)
 	cargo fmt --all -- --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace
@@ -22,6 +30,7 @@ check:
 	node --check crates/server/assets/view.js
 	node --check crates/server/examples/preview.js
 	python3 -B harness/lab_run.py --render > /dev/null
+	$(MAKE) check-ui
 
 guard:
 	@rg -n 'tokio::|sqlx::|reqwest::|std::(fs|net|time|env)::' crates/engine/src; test $$? -eq 1
@@ -63,3 +72,7 @@ expression-conformance:
 
 reference-conformance: expression-conformance
 	GHA_STRICT_REFERENCE=1 cargo test --locked --no-fail-fast -p brokkr-engine --test github_reference --test workflows -- --nocapture
+
+check-ui: $(ASSETS)
+	cargo build --locked -p hackman
+	HACKMAN_BIN="$$(cargo metadata --no-deps --format-version 1 | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])')/debug/hackman" npm test --prefix $(UI)

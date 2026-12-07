@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:niro="urn:niro:bpmn:1" id="Definitions" targetNamespace="urn:hackman:studio">
+  <bpmn:process id="intake" name="Request triage" isExecutable="true">
+    <bpmn:documentation textFormat="application/schema+yaml">type: object
+required: [route]
+properties:
+  route:
+    title: Execution path
+    type: string
+    default: native
+    oneOf:
+      - {const: native, title: Summarize text, x-worker: summarize-text}
+      - {const: human, title: Send to human review}
+      - {const: agent, title: Run sandboxed agent, x-worker: agent-review}
+  text:
+    type: string
+    title: Request text
+    default: Review the submitted request.
+if: {properties: {route: {const: native}}}
+then: {required: [text]}
+</bpmn:documentation>
+    <bpmn:startEvent id="received" name="Request received"></bpmn:startEvent>
+    <bpmn:exclusiveGateway id="route" name="Choose path" default="straight"></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="native" name="Summarize text" niro:jobType="summarize-text"></bpmn:serviceTask>
+    <bpmn:userTask id="review" name="Review submission"></bpmn:userTask>
+    <bpmn:serviceTask id="agent" name="Analyze with agent" niro:jobType="agent-review"><bpmn:documentation>Review the submission. Summarize the request, identify missing evidence, and give a concise recommendation.</bpmn:documentation></bpmn:serviceTask>
+    <bpmn:endEvent id="automatic_end" name="Recorded"></bpmn:endEvent>
+    <bpmn:endEvent id="review_end" name="Reviewed"></bpmn:endEvent>
+    <bpmn:endEvent id="agent_end" name="Analyzed"></bpmn:endEvent>
+    <bpmn:sequenceFlow id="begin" sourceRef="received" targetRef="route"></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="straight" sourceRef="route" targetRef="native"></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="to_human" sourceRef="route" targetRef="review"><bpmn:conditionExpression>route = "human"</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="to_agent" sourceRef="route" targetRef="agent"><bpmn:conditionExpression>route = "agent"</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="record" sourceRef="native" targetRef="automatic_end"></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="accept" sourceRef="review" targetRef="review_end"></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="analyze" sourceRef="agent" targetRef="agent_end"></bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram"><bpmndi:BPMNPlane id="plane" bpmnElement="intake">
+    <bpmndi:BPMNShape id="shape_received" bpmnElement="received"><dc:Bounds x="88" y="202" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_route" bpmnElement="route"><dc:Bounds x="190" y="195" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_native" bpmnElement="native"><dc:Bounds x="365" y="47" width="156" height="70"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review" bpmnElement="review"><dc:Bounds x="365" y="185" width="156" height="70"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_agent" bpmnElement="agent"><dc:Bounds x="365" y="323" width="156" height="70"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_automatic_end" bpmnElement="automatic_end"><dc:Bounds x="637" y="64" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_review_end" bpmnElement="review_end"><dc:Bounds x="637" y="202" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_agent_end" bpmnElement="agent_end"><dc:Bounds x="637" y="340" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_begin" bpmnElement="begin"><di:waypoint x="124" y="220"/><di:waypoint x="190" y="220"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_straight" bpmnElement="straight"><di:waypoint x="215" y="195"/><di:waypoint x="215" y="82"/><di:waypoint x="365" y="82"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_to_human" bpmnElement="to_human"><di:waypoint x="240" y="220"/><di:waypoint x="365" y="220"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_to_agent" bpmnElement="to_agent"><di:waypoint x="215" y="245"/><di:waypoint x="215" y="358"/><di:waypoint x="365" y="358"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_record" bpmnElement="record"><di:waypoint x="521" y="82"/><di:waypoint x="637" y="82"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_accept" bpmnElement="accept"><di:waypoint x="521" y="220"/><di:waypoint x="637" y="220"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_analyze" bpmnElement="analyze"><di:waypoint x="521" y="358"/><di:waypoint x="637" y="358"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>

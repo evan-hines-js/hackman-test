@@ -1,0 +1,302 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: java-artifacts-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: java-minio
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: java-minio
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: java-artifacts-data
+      - name: tmp
+        emptyDir: {}
+      containers:
+      - name: java-minio
+        image: docker.io/dappros/minio:RELEASE.2025-09-07T16-13-09Z@sha256:624bad2fe79a8613aa3c5c9b765ebcab365080b8445cf1b05c357cc7753725f0
+        command:
+        - minio
+        args:
+        - server
+        - /data
+        - --address
+        - :9000
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          tcpSocket:
+            port: 9000
+          periodSeconds: 3
+        envFrom:
+        - secretRef:
+            name: java-minio-access
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: java-minio
+spec:
+  selector:
+    app: java-minio
+  ports:
+  - port: 9000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: java-minio
+spec:
+  podSelector:
+    matchLabels:
+      app: java-minio
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: java-artifacts
+    ports:
+    - port: 9000
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: java-trivy-cache
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 6Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: java-trivy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: java-trivy
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: java-trivy-cache
+      - name: tmp
+        emptyDir: {}
+      - name: app
+        configMap:
+          name: java-trivy-scanner
+      - name: tools
+        emptyDir: {}
+      initContainers:
+      - name: install-trivy
+        image: docker.io/aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+        command: [/bin/sh, -ec, 'cp /usr/local/bin/trivy /tools/trivy']
+        volumeMounts:
+        - name: tools
+          mountPath: /tools
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+      containers:
+      - name: java-trivy
+        image: python:3.12-bookworm
+        command: [python, -I, /app/scanner.py]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: app
+          mountPath: /app
+        - name: tools
+          mountPath: /tools
+        - name: data
+          mountPath: /cache
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          tcpSocket:
+            port: 4954
+          periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: java-trivy
+spec:
+  selector:
+    app: java-trivy
+  ports:
+  - port: 4954
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: java-trivy
+spec:
+  podSelector:
+    matchLabels:
+      app: java-trivy
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: java-artifacts
+    ports:
+    - port: 4954
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: java-artifacts
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &id001
+      app: java-artifacts
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: app
+        configMap:
+          name: java-artifact-viewer
+      - name: tools
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+      containers:
+      - name: java-artifacts
+        image: python:3.12-bookworm
+        command:
+        - python
+        - -I
+        - /app/artifacts.py
+        args: []
+        securityContext: &id002
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: app
+          mountPath: /app
+        - name: tools
+          mountPath: /tools
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          tcpSocket:
+            port: 8083
+          periodSeconds: 3
+        envFrom:
+        - secretRef:
+            name: java-artifact-access
+        - secretRef:
+            name: java-minio-access
+      initContainers:
+      - name: copy-mc
+        image: docker.io/dappros/minio:RELEASE.2025-09-07T16-13-09Z@sha256:624bad2fe79a8613aa3c5c9b765ebcab365080b8445cf1b05c357cc7753725f0
+        command:
+        - /bin/sh
+        - -ec
+        - cp "$(command -v mc)" /tools/mc
+        securityContext: *id002
+        volumeMounts:
+        - name: tools
+          mountPath: /tools
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: java-artifacts
+spec:
+  selector:
+    app: java-artifacts
+  ports:
+  - port: 8083
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: java-artifacts
+spec:
+  podSelector:
+    matchLabels:
+      app: java-artifacts
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: hackman
+    ports:
+    - port: 8083

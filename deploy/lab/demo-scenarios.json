@@ -1,0 +1,10 @@
+{
+  "months-end": [
+    {"name":"Send weekly member reminders","inputs":{"as_of":"2026-12-28","period":"2026-12"}},
+    {"name":"Send month-end member reminders","inputs":{"as_of":"2026-12-27","period":"2026-12"}},
+    {"name":"Notify HR about missing time","inputs":{"as_of":"2026-12-29","period":"2026-12"}},
+    {"name":"Hold payroll for missing time","inputs":{"as_of":"2027-01-01","period":"2026-12"}},
+    {"name":"Review clean payroll and notify accountant on approval","inputs":{"as_of":"2026-12-01","period":"2026-11"}},
+    {"name":"No notification due","inputs":{"as_of":"2026-12-30","period":"2026-12"}}
+  ]
+}

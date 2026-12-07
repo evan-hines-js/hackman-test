@@ -1,0 +1,12 @@
+<bpmn:definitions id="code_test_definition" targetNamespace="urn:studio:code"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:niro="urn:niro:bpmn:1">
+  <bpmn:process id="code_test_{{ id }}" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="execute"/>
+    <bpmn:serviceTask id="execute" name="Run code" niro:jobType="{{ runtime }}">
+      <bpmn:documentation textFormat="{{ binding_format }}">{{ handle }}</bpmn:documentation>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f2" sourceRef="execute" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+  </bpmn:process>
+</bpmn:definitions>

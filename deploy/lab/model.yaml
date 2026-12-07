@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: review-model, namespace: playlet-lab}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 6Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: review-model, namespace: playlet-lab}
+spec:
+  selector: {app: review-model}
+  ports: [{port: 11434, targetPort: 11434}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: review-model, namespace: playlet-lab}
+spec:
+  podSelector: {matchLabels: {app: review-model}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: hackman}}}]
+      ports: [{protocol: TCP, port: 11434}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: review-model, namespace: playlet-lab}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: review-model}}
+  template:
+    metadata: {labels: {app: review-model}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 65532, runAsUser: 65532, runAsNonRoot: true}
+      containers:
+        - name: ollama
+          image: ollama/ollama:0.13.2@sha256:ceaad0844eda02ddc59d9b40551de7264a564ba7a16a90e241d1c582f0df992d
+          env:
+            - {name: HOME, value: /models}
+            - {name: OLLAMA_MODELS, value: /models/weights}
+            - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
+            - {name: OLLAMA_NUM_PARALLEL, value: "4"}
+            - {name: OLLAMA_CONTEXT_LENGTH, value: "16384"}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              ollama serve & server=$!
+              trap 'kill "$server" 2>/dev/null || true' EXIT
+              until ollama list >/dev/null 2>&1; do kill -0 "$server"; sleep 1; done
+              model=qwen2.5:0.5b-instruct
+              digest=a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67
+              manifest=/models/weights/manifests/registry.ollama.ai/library/qwen2.5/0.5b-instruct
+              if ! echo "$digest  $manifest" | sha256sum -c --status; then ollama pull "$model"; fi
+              echo "$digest  $manifest" | sha256sum -c --status
+              touch /tmp/model-ready
+              wait "$server"
+          readinessProbe: {exec: {command: [/bin/sh, -ec, 'test -f /tmp/model-ready && ollama list >/dev/null']}, periodSeconds: 10}
+          resources: {requests: {cpu: "4", memory: 8Gi}, limits: {cpu: "12", memory: 16Gi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: weights, mountPath: /models}]
+      volumes: [{name: weights, persistentVolumeClaim: {claimName: review-model}}]
