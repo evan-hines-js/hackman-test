@@ -13,6 +13,10 @@ cargo run --locked -p hackman
 
 For repository-backed CI, set `HACKMAN_REPOSITORY_CI_ORIGIN` to the public URL of the runner service before starting Hackman (for example, `http://localhost:4000`). In **CI → Repositories**, register a GitHub or Gitea repository and install the signed push webhook shown by the form. A matching push runs the workflow from `.github/workflows` at the pushed commit. **Repository runs** opens those jobs and their logs using your repository workspace session.
 
+Studio is published on `hackman/ci-studio`. The repository webhook service and paired qualification harness are on [hackman/gha-runner](https://github.com/evan-hines-js/hackman-test/tree/hackman/gha-runner#repository-ci-and-integration-status). As of December 7, 2026, Hackman’s `main` contains the hosted reference workflows. Studio uses Playlet’s framed image-task launcher at `5ebb898`. The repository runner uses command sessions at `617a314`. Use each checkout’s own `playlet.rev` until the combined Playlet revision has been validated with both clients.
+
+**CI → Runner conformance** compares the repository runner with the stock GitHub Actions runner. The December 7 sweep and follow-up checks verified 64 of 68 Playlet fixtures and all 68 stock fixtures. The remaining cases cover Docker commands, local and registry Docker actions, and job containers with services. The repository runner shares one sandbox across the steps of a job. Workflows launched from Studio’s upload path use the per-step sandbox and checkpoint behavior described below.
+
 Open [Hackman CI](http://127.0.0.1:4178). Select **BPMN studio** in the sidebar to use the model editor and its examples.
 
 - **Request triage** offers an execution path picker and a request text field. The sandboxed path shows its worker availability. Custom inputs accept a JSON object with `text` and `route`. The existing route values are `native` for the word-count image, `human` for a review, and `agent` for the OpenCode image. Open an execution to see its diagram, activity, variables and pending actions.
