@@ -1199,6 +1199,38 @@ async fn finalized_build_subjects_are_signed_and_a_retry_returns_the_same_envelo
 }
 
 #[tokio::test]
+async fn repository_history_filters_before_pagination_and_keeps_the_delivered_revision() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let admin = format!("Bearer {ADMIN}");
+    let url = "/api/orgs/octo/runs";
+    for (repo, sha) in [("octo/demo", "a"), ("octo/other", "b"), ("octo/demo", "c")] {
+        let body = json!({
+            "workflow": include_str!("../../../conformance/00000_echo.yaml"),
+            "event": {"name":"push","repo":repo,"ref":"refs/heads/topic","sha":sha.repeat(40)}
+        });
+        ok(&app, "POST", url, &admin, body.to_string()).await;
+    }
+    let url = format!("{url}?repository=octo%2Fdemo&limit=1");
+    let first = ok(&app, "GET", &url, &admin, "").await;
+    let before = first["next"].as_str().unwrap();
+    let last = ok(&app, "GET", &format!("{url}&before={before}"), &admin, "").await;
+    assert!(last["next"].is_null());
+    let mut revisions = Vec::new();
+    for page in [first, last] {
+        let rows = page["runs"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["repository"], "octo/demo");
+        assert_eq!(rows[0]["git_ref"], "refs/heads/topic");
+        revisions.push(rows[0]["sha"].as_str().unwrap().to_owned());
+    }
+    revisions.sort();
+    assert_eq!(revisions, ["a".repeat(40), "c".repeat(40)]);
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn run_history_is_tenant_scoped_and_live_lines_survive_reordered_callbacks() {
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();

@@ -17,9 +17,10 @@ function link(label, href) {
   a.href = href;
   return a;
 }
-function runsPath(id = "", before = "") {
+function runsPath(id = "", before = "", repository = query.get("repository")) {
   const q = new URLSearchParams({org});
   if (before) q.set("before", before);
+  if (repository) q.set("repository", repository);
   return "/runs" + (id ? "/" + encodeURIComponent(id) : "") + "?" + q;
 }
 async function request(path, options) {
@@ -48,12 +49,18 @@ function historyView(page, path = runsPath) {
     const panel = el("div", undefined, "panel");
     const table = el("table");
     const headings = table.createTHead().insertRow();
-    for (const label of ["Workflow", "Repository", "Status", "Submitted"]) headings.append(el("th", label));
+    for (const label of ["Workflow", "Repository", "Revision", "Status", "Submitted"]) headings.append(el("th", label));
     const body = table.createTBody();
     for (const run of page.runs) {
       const row = body.insertRow();
       row.insertCell().append(link(run.workflow || run.id, path(run.id)));
-      row.insertCell().textContent = run.repository || "—";
+      const repoCell = row.insertCell();
+      if (run.repository) repoCell.append(link(run.repository, path("", "", run.repository)));
+      else repoCell.textContent = "—";
+      const gitRef = run.git_ref?.replace(/^refs\/(heads|tags)\//, "");
+      const revision = row.insertCell();
+      revision.textContent = [gitRef, run.sha?.slice(0, 8)].filter(Boolean).join(" · ") || "—";
+      if (run.sha) revision.title = run.sha;
       row.insertCell().append(badge(run.search_outcome || run.conclusion || run.status));
       const when = el("time", date.format(new Date(run.submitted_ms)));
       when.dateTime = new Date(run.submitted_ms).toISOString();
@@ -249,14 +256,24 @@ async function init() {
   if (page==="repositories") return repositoriesPage();
   if (page==="runners") return runnersPage();
   if (page==="policies") return policiesPage();
-  titled("Workflow runs");
+  const repository = query.get("repository");
+  titled(repository ? repository + " runs" : "Workflow runs");
   endpoint = "/api/orgs/" + encodeURIComponent(org) + "/runs";
   if (runId) {
     byId("back").hidden = false;
     byId("back-link").href = runsPath();
+    if (repository) byId("back-link").textContent = "← " + repository + " runs";
     endpoint += "/" + encodeURIComponent(runId);
-  } else if (query.has("before")) {
-    endpoint += "?" + new URLSearchParams({before:query.get("before")});
+  } else {
+    const filters = new URLSearchParams();
+    if (repository) {
+      filters.set("repository", repository);
+      byId("back").hidden = false;
+      byId("back-link").href = runsPath("", "", null);
+      byId("back-link").textContent = "← All workflow runs";
+    }
+    if (query.has("before")) filters.set("before", query.get("before"));
+    if (filters.size) endpoint += "?" + filters;
   }
   follow();
 }

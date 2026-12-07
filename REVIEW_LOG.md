@@ -211,3 +211,7 @@ The pinned workspace check, strict reader report, hosted run metadata and paired
 ### Rootless Docker provisioning
 
 In the isolated Kubernetes qualification namespace the Docker rootless entrypoint started as UID 1000 in a private user namespace. RootlessKit's child failed at making its root mount shared. A separate node rejected child process creation. The `crun` RuntimeClass also lacked a configured handler on the tested worker. Both user namespaces mapped 65,536 IDs in total. The container-image digest, namespace maps, runtime messages and events are in `rootless-engine/` under the qualification evidence directory. The four affected Playlet Docker cases remain open.
+
+### Repository run navigation
+
+A Gitea push of commit `42c4d5ac074b8ae025c6d8bc315ddaf0f80141bc` produced stock run `007736d7-4fe7-1b67-d24c-6050229a461e`. Chromium opened the connected repository, selected Workflow runs, matched the revision, opened the workflow and its step log, checked the BPMN link, and navigated back to the repository's runs. The repository filter applies before pagination and shares the organization's history query. The workspace check passed. The browser, webhook, build and test receipts are under `repository-run-history/` in the qualification evidence directory.

@@ -178,22 +178,27 @@ pub(crate) struct Paging {
     active: bool,
     limit: Option<usize>,
     before: Option<String>,
+    repository: Option<String>,
 }
 async fn history(
     State(s): State<App>,
     Path(org): Path<String>,
     h: HeaderMap,
-    Query(p): Query<Paging>,
+    Query(mut page): Query<Paging>,
 ) -> Result<Json<Value>> {
     s.authorize(&org, &h, crate::access::Action::View, false)
         .await?;
-    history_page(&s, &org, p, None).await
+    let scope = page.repository.take().map_or(
+        brokkr_engine::history::Scope::Organization,
+        brokkr_engine::history::Scope::Repository,
+    );
+    history_page(&s, &org, page, scope).await
 }
 pub(crate) async fn history_page(
     s: &Api,
     org: &str,
     p: Paging,
-    repository: Option<String>,
+    scope: brokkr_engine::history::Scope,
 ) -> Result<Json<Value>> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     let limit = p.limit.unwrap_or(50);
@@ -213,7 +218,7 @@ pub(crate) async fn history_page(
         .query(
             org,
             Selection::History {
-                repository,
+                scope,
                 active: p.active,
                 before,
                 size: limit + 1,

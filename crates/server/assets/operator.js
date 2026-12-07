@@ -120,7 +120,7 @@ function dispatchField(form, name, declaration) {
   return field(form, name, control, description);
 }
 
-function workflowLauncher(prefix, revision, workflow, status) {
+function workflowLauncher(prefix, revision, workflow, repository, status) {
   const container = el("div");
   const open = button("Run workflow…", async () => {
     open.disabled = true;
@@ -142,7 +142,7 @@ function workflowLauncher(prefix, revision, workflow, status) {
           if (selected !== previousInputs) { previousInputs = selected; key = crypto.randomUUID(); }
           const payload = {workflow, branch:revision.branch, sha:revision.sha, inputs};
           const result = await (await request(prefix + "/runs", jsonPost(payload, {"Idempotency-Key":key}))).json();
-          location.assign(runsPath(result.run_id));
+          location.assign(runsPath(result.run_id, "", repository));
         } catch (err) { status.textContent = err.message; submit.disabled = cancel.disabled = false; }
       };
       container.replaceChildren(form);
@@ -156,7 +156,7 @@ function workflowLauncher(prefix, revision, workflow, status) {
 async function repositoryDetail(conn, secret) {
   titled(conn.repository);
   const area=byId("content");
-  byId("page-actions").replaceChildren();
+  byId("page-actions").replaceChildren(link("Workflow runs", runsPath("", "", conn.repository)));
   byId("back").hidden=false;
   byId("back-link").href=orgPage("/repositories");
   byId("back-link").textContent="← Repositories";
@@ -191,7 +191,7 @@ async function repositoryDetail(conn, secret) {
         const row=el("div",undefined,"item");
         row.append(el("strong",workflow));
         if(["owner","admin"].includes(role)) {
-          row.append(workflowLauncher(prefix, data, workflow, status));
+          row.append(workflowLauncher(prefix, data, workflow, conn.repository, status));
         }
         files.append(row);
       }

@@ -29,7 +29,13 @@ async fn jobs(
     Query(page): Query<crate::api::Paging>,
 ) -> Result<Json<Value>> {
     s.authorize(&org, &h, Action::View, false).await?;
-    crate::api::history_page(&s, &org, page, Some(repository(&org))).await
+    crate::api::history_page(
+        &s,
+        &org,
+        page,
+        brokkr_engine::history::Scope::KnowledgeSearch(repository(&org)),
+    )
+    .await
 }
 
 async fn sources(

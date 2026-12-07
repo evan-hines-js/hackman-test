@@ -408,7 +408,7 @@ pub enum Selection {
     History {
         #[serde(default)]
         active: bool,
-        repository: Option<String>,
+        scope: crate::history::Scope,
         before: Option<crate::history::Cursor>,
         size: usize,
     },
@@ -471,14 +471,8 @@ impl Queried<Inspect> for Queue {
                 active,
                 before,
                 size,
-                repository,
-            } => View::History(crate::history::page(
-                items,
-                before,
-                *size,
-                repository.as_deref(),
-                *active,
-            )),
+                scope,
+            } => View::History(crate::history::page(items, before, *size, scope, *active)),
             Selection::Evidence(run) => View::Evidence {
                 pending: items.get(State::PENDING, run).cloned(),
                 signed: items.get(State::ATTESTATION, run).cloned(),

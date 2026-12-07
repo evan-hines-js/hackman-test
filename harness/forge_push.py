@@ -4,7 +4,7 @@ from contextlib import ExitStack
 import os
 import secrets
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from conformance import api, match
@@ -49,9 +49,10 @@ jobs:
         commit = api(repo_api + "/contents/.github/workflows/repository-push.yml", "POST", {
             "branch": repo["default_branch"], "message": "Qualify signed push",
             "content": base64.b64encode(source.encode()).decode()}, forge_auth)["commit"]["sha"]
+        history = "/runs?" + urlencode({"repository": full_name})
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            matches = [run for run in tenant.call("/runs")["runs"]
+            matches = [run for run in tenant.call(history)["runs"]
                        if run["repository"] == full_name and run["workflow"] == "Verify repository push"]
             if matches:
                 break
@@ -60,6 +61,8 @@ jobs:
             raise TimeoutError("Gitea push did not create a Hackman run for " + full_name)
         if len(matches) != 1:
             raise AssertionError("one push created multiple runs")
+        if matches[0]["sha"] != commit or matches[0]["git_ref"] != "refs/heads/" + repo["default_branch"]:
+            raise AssertionError("repository run history reported a different revision")
         result = tenant.wait("/runs/" + matches[0]["id"])
         match(result, {"run": {"conclusion": "success"}, "jobs": [{
             "name": "Pushed commit " + commit, "conclusion": "success",

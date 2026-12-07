@@ -5,11 +5,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type Cursor = (i64, String);
+#[derive(Serialize, Deserialize)]
+pub enum Scope {
+    Organization,
+    Repository(String),
+    KnowledgeSearch(String),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Summary {
     pub id: String,
     pub workflow: String,
     pub repository: Option<String>,
+    pub git_ref: Option<String>,
+    pub sha: Option<String>,
     pub status: String,
     pub conclusion: Option<Outcome>,
     pub search_outcome: Option<String>,
@@ -20,7 +29,7 @@ pub fn page(
     items: &Items<State>,
     before: &Option<Cursor>,
     size: usize,
-    search_repository: Option<&str>,
+    scope: &Scope,
     active: bool,
 ) -> Vec<Summary> {
     let mut page = BTreeMap::new();
@@ -41,17 +50,18 @@ pub fn page(
         {
             continue;
         }
-        let repository = run
-            .event
-            .tree()
-            .ok()
-            .and_then(|v| v["repo"].as_str().map(str::to_owned));
-        if search_repository.is_some_and(|repo| run.search_job(repo).is_none()) {
-            continue;
+        let event = run.event.tree().unwrap_or_default();
+        let repository = event["repo"].as_str();
+        match scope {
+            Scope::Repository(full) if repository != Some(full.as_str()) => continue,
+            Scope::KnowledgeSearch(repo) if run.search_job(repo).is_none() => continue,
+            _ => {}
         }
         let summary = Summary {
             workflow: run.name.clone(),
-            repository,
+            repository: repository.map(str::to_owned),
+            git_ref: event["ref"].as_str().map(str::to_owned),
+            sha: event["sha"].as_str().map(str::to_owned),
             status: run.status().into(),
             conclusion: run.outcome(),
             search_outcome: match run.jobs.as_slice() {
