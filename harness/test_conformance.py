@@ -77,7 +77,9 @@ class SuitePoolTest(unittest.TestCase):
 
         specs = {"restart": {"restart_scheduler_after": 2}, "ordinary": {},
                  "loss": {"kill_runner_after": 1}, "secret": {"secrets": {}},
-                 "vars": {"variables": {}}}
+                 "vars": {"variables": {}}, "supersede": {"supersede_running": True},
+                 "cancel": {"cancel_after": 3}, "isolation": {"cross_tenant": True},
+                 "wire": {"expect_unauthorized_wire": True}, "registration": {"expect_registration_rejected": True}}
         report = Mock()
         with patch.dict(conformance.os.environ, BROKKR_URL="http://localhost", BROKKR_ADMIN_TOKEN="test"), \
              patch.object(conformance.Tenant, "runner", return_value=nullcontext(None)), \
@@ -85,7 +87,9 @@ class SuitePoolTest(unittest.TestCase):
             self.assertEqual(conformance.run_suite(list(specs), specs, report), 0)
         self.assertEqual([c.args for c in report.begin.call_args_list], [
             ("ordinary", "parallel"), ("restart", "sequential"), ("loss", "sequential"),
-            ("secret", "sequential"), ("vars", "sequential"),
+            ("secret", "sequential"), ("vars", "sequential"), ("supersede", "sequential"),
+            ("cancel", "sequential"), ("isolation", "sequential"), ("wire", "sequential"),
+            ("registration", "sequential"),
         ])
 
     def test_shared_runners_span_cases_and_are_released_after_failure(self):

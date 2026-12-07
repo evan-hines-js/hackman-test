@@ -22,6 +22,10 @@ from uuid import uuid4
 FIXTURES = Path(__file__).absolute().parents[1] / "conformance"
 IMAGE = os.getenv("BROKKR_RUNNER_IMAGE", "brokkr-stock-runner:2.335.0")
 
+CONTROL_CASES = {"expect_registration_rejected", "cancel_after", "kill_runner_after",
+                 "restart_scheduler_after", "expect_unauthorized_wire", "cross_tenant", "supersede_running"}
+SEQUENTIAL_CASES = CONTROL_CASES | {"secrets", "variables"}
+
 
 def equal(actual, expected, field):
     if actual != expected:
@@ -369,7 +373,7 @@ def run_suite(selected, specs, report, backend="stock", *, start_gate=None, rest
         parallel = []
         for name in selected:
             spec = specs[name]
-            group = serial if spec.keys() & {"secrets", "variables", "kill_runner_after", "restart_scheduler_after"} else parallel
+            group = serial if not SEQUENTIAL_CASES.isdisjoint(spec) else parallel
             group.append(name)
         with ThreadPoolExecutor(max_workers=1 + int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))) as executor:
             failed = sum(executor.map(partial(case, phase="parallel"), parallel))

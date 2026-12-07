@@ -11,13 +11,11 @@ import time
 from urllib import error, parse, request
 from uuid import uuid4
 
-from conformance import HTTP, match
+from conformance import CONTROL_CASES, HTTP, match
 
 PAUSE = 15
 COPIES = (10, 15, 20)
 CLIENTS = 8
-CONTROL_CASES = {"expect_registration_rejected", "cancel_after", "kill_runner_after",
-                 "restart_scheduler_after", "expect_unauthorized_wire", "cross_tenant", "supersede_running"}
 ROOT = Path("/config")
 STATE = Path("/state/waves.json")
 SUITE = Path("/qualification/status.json")
