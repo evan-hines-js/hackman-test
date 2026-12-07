@@ -1,0 +1,10 @@
+on: push
+permissions: {}
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - id: fg
+        run: echo hi
+      - wait: fg

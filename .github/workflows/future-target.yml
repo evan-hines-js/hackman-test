@@ -1,0 +1,11 @@
+on: push
+permissions: {}
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - wait: future
+      - id: future
+        background: true
+        run: echo hello
