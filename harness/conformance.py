@@ -354,13 +354,15 @@ def run_suite(selected, specs, report, backend="stock", *, start_gate=None, rest
 
     with ExitStack() as cleanup:
         ready = 0
+        capacity = {}
         for kind, maximum in [("general", int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))), ("docker", 1)]:
             # One workflow can fan out into several runnable jobs.
             eligible = sum(max(1, len(specs[n].get("expect", {}).get("jobs", [])))
                            for n in selected if pool_kind(specs[n]) == kind
                            and not specs[n].get("expect_unauthorized_wire"))
             tenant = Tenant("octo", token, pool=suite + "-" + kind)
-            for _ in range(min(maximum, eligible)):
+            capacity[kind] = min(maximum, eligible)
+            for _ in range(capacity[kind]):
                 worker = cleanup.enter_context(tenant.runner(dind=kind == "docker"))
                 wait_ready(worker)
                 ready += 1
@@ -379,8 +381,12 @@ def run_suite(selected, specs, report, backend="stock", *, start_gate=None, rest
             spec = specs[name]
             group = serial if not SEQUENTIAL_CASES.isdisjoint(spec) else parallel
             group.append(name)
-        with ThreadPoolExecutor(max_workers=1 + int(os.getenv("BROKKR_SUITE_GENERAL_RUNNERS", "2"))) as executor:
-            failed = sum(executor.map(partial(case, phase="parallel"), parallel))
+        with ExitStack() as workers:
+            executors = {kind: workers.enter_context(ThreadPoolExecutor(count))
+                         for kind, count in capacity.items() if count}
+            parallel_jobs = [executors[pool_kind(specs[name])].submit(case, name, phase="parallel")
+                             for name in parallel]
+            failed = sum(job.result() for job in parallel_jobs)
         for name in serial:
             if start_gate and "restart_scheduler_after" in specs[name]:
                 # Only arm the bounded restart rendezvous once both suites reach this fixture.

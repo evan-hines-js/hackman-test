@@ -70,6 +70,31 @@ class MatcherTest(unittest.TestCase):
 
 
 class SuitePoolTest(unittest.TestCase):
+    def test_busy_general_runner_does_not_start_a_second_timer_or_block_docker(self):
+        from contextlib import nullcontext
+        from threading import Event
+        from unittest.mock import patch
+        import conformance
+
+        docker_started = Event()
+        first_finished = Event()
+        specs = {"first": {}, "second": {}, "container": {"needs_docker": True}}
+
+        def check(tenant, name, spec):
+            if name == "container":
+                docker_started.set()
+            elif name == "first":
+                self.assertTrue(docker_started.wait(3))
+                first_finished.set()
+            else:
+                self.assertTrue(first_finished.is_set())
+
+        with patch.dict(conformance.os.environ, BROKKR_URL="http://localhost",
+                        BROKKR_ADMIN_TOKEN="test", BROKKR_SUITE_GENERAL_RUNNERS="1"), \
+             patch.object(conformance.Tenant, "runner", return_value=nullcontext(None)), \
+             patch.object(conformance, "wait_ready"), patch.object(conformance, "check_case", check):
+            self.assertEqual(conformance.run_suite(list(specs), specs, None), 0)
+
     def test_single_workflow_uses_available_job_slots(self):
         from contextlib import nullcontext
         from unittest.mock import patch
