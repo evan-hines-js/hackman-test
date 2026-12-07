@@ -36,6 +36,9 @@ pub struct Organization {
     pub gitea_actions: BTreeMap<String, url::Url>,
     #[serde(default)]
     pub git_connections: BTreeMap<String, Connection>,
+    /// Forge URL -> lowercase repository owner -> operator-attested enterprise.
+    #[serde(default)]
+    pub workflow_enterprises: BTreeMap<url::Url, BTreeMap<String, String>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -144,14 +147,21 @@ impl Organization {
             ensure!(
                 brokkr_engine::workflow::repository_parts(repo).is_some()
                     && repo == &repo.to_ascii_lowercase()
-                    && matches!(origin.scheme(), "http" | "https")
-                    && origin.host().is_some()
-                    && origin.path() == "/"
-                    && origin.query().is_none()
-                    && origin.fragment().is_none()
-                    && origin.username().is_empty()
-                    && origin.password().is_none(),
+                    && valid_forge_url(origin)
+                    && origin.path() == "/",
                 "invalid Gitea action repository or origin"
+            );
+        }
+        for (forge, owners) in &self.workflow_enterprises {
+            ensure!(
+                valid_forge_url(forge)
+                    && owners
+                        .iter()
+                        .all(|(owner, group)| owner == &owner.to_ascii_lowercase()
+                            && brokkr_engine::workflow::valid_repository_component(owner)
+                            && !group.trim().is_empty()
+                            && group.trim() == group),
+                "invalid forge, owner or enterprise in workflow_enterprises"
             );
         }
         for (source, target) in &self.runner_pool_routes {
@@ -206,15 +216,18 @@ impl Organization {
 impl Connection {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.origin.scheme(), "http" | "https")
-                && self.origin.host_str().is_some()
-                && self.origin.username().is_empty()
-                && self.origin.password().is_none()
-                && self.origin.query().is_none()
-                && self.origin.fragment().is_none()
-                && self.webhook_secret.len() >= 32,
+            valid_forge_url(&self.origin) && self.webhook_secret.len() >= 32,
             "invalid git connection"
         );
         Ok(())
     }
+}
+
+fn valid_forge_url(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }

@@ -88,6 +88,11 @@ impl Location {
     }
 }
 pub trait Resolver: Sync {
+    /// Resolvers with trusted forge membership information may authorize inter-repository inheritance.
+    fn allows_secret_inheritance(&self, caller: &str, target: &str) -> Result<bool> {
+        Ok(caller == target)
+    }
+
     /// Fetch through a trusted forge, returning the immutable commit and the source at that commit.
     fn read(&self, location: &Location) -> impl Future<Output = Result<(String, String)>> + Send;
 }
@@ -436,6 +441,7 @@ impl<R: Resolver> Compiler<'_, R> {
                     interface,
                     call.secrets.as_ref(),
                     scope,
+                    self.resolver,
                     repo,
                     &target.repository,
                 )?;
@@ -601,13 +607,14 @@ fn bind_secrets(
     schema: &Value,
     passed: Option<&Value>,
     parent: Option<&Scope>,
-    repo: &str,
+    resolver: &impl Resolver,
+    caller: &str,
     target: &str,
 ) -> Result<Option<BTreeMap<String, String>>> {
     if passed.is_some_and(|v| v == "inherit") {
         ensure!(
-            repo.split('/').next() == target.split('/').next(),
-            "secret inheritance requires the same organization"
+            resolver.allows_secret_inheritance(caller, target)?,
+            "secret inheritance requires the same forge and organization or enterprise"
         );
         return Ok(parent.and_then(|s| s.secrets.clone()));
     }

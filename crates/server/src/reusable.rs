@@ -11,32 +11,65 @@ pub(crate) struct Forge<'a> {
     pub caller: &'a str,
     pub connection: Option<&'a Connection>,
 }
-impl Resolver for Forge<'_> {
-    async fn read(&self, location: &Location) -> Result<(String, String)> {
+impl Forge<'_> {
+    fn connection_for(&self, repo: &str) -> Result<Cow<'_, Connection>> {
+        // Only the authenticated repository entry point may supply its forge credential.
+        if let Some(conn) = self.connection.filter(|conn| {
+            repo == self.caller && conn.repository.as_ref().is_none_or(|bound| bound == repo)
+        }) {
+            return Ok(Cow::Borrowed(conn));
+        }
         let settings = self
             .api
             .config
             .organizations
             .get(self.org)
             .context("unknown organization")?;
-        let repo = &location.repository;
-        // Only the authenticated repository entry point may supply its forge credential.
-        let bound = self.connection.filter(|conn| {
-            repo == self.caller && conn.repository.as_ref().is_none_or(|bound| bound == repo)
-        });
-        let conn = match bound {
-            Some(conn) => Cow::Borrowed(conn),
-            None => Cow::Owned(Connection {
-                origin: settings
-                    .gitea_actions
-                    .get(&repo.to_ascii_lowercase())
-                    .cloned()
-                    .unwrap_or(url::Url::parse("https://github.com/")?),
-                repository: None,
-                webhook_secret: String::new(),
-                api_token: None,
-            }),
+        Ok(Cow::Owned(Connection {
+            origin: settings
+                .gitea_actions
+                .get(&repo.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or(url::Url::parse("https://github.com/")?),
+            repository: None,
+            webhook_secret: String::new(),
+            api_token: None,
+        }))
+    }
+}
+
+impl Resolver for Forge<'_> {
+    fn allows_secret_inheritance(&self, caller: &str, target: &str) -> Result<bool> {
+        let source = self.connection_for(caller)?;
+        let destination = self.connection_for(target)?;
+        if source.origin != destination.origin {
+            return Ok(false);
+        }
+        let owner = |repo: &str| {
+            brokkr_engine::workflow::repository_parts(repo)
+                .map(|(owner, _)| owner.to_ascii_lowercase())
+                .context("invalid workflow repository")
         };
+        let caller = owner(caller)?;
+        let target = owner(target)?;
+        let settings = self
+            .api
+            .config
+            .organizations
+            .get(self.org)
+            .context("unknown organization")?;
+        let enterprise = settings.workflow_enterprises.get(&source.origin);
+        Ok(caller == target
+            || enterprise.is_some_and(|owners| {
+                owners
+                    .get(&caller)
+                    .is_some_and(|group| owners.get(&target) == Some(group))
+            }))
+    }
+
+    async fn read(&self, location: &Location) -> Result<(String, String)> {
+        let repo = &location.repository;
+        let conn = self.connection_for(repo)?;
         let (owner, name) = repo
             .split_once('/')
             .context("missing workflow repository")?;

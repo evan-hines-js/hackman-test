@@ -1511,6 +1511,96 @@ async fn workspace_and_suite_runners_only_claim_work_from_their_own_pool() {
 }
 
 #[tokio::test]
+async fn reusable_secret_inheritance_uses_the_resolved_forge_on_every_call() {
+    use axum::routing::get;
+    let pin = "a".repeat(40);
+    let relay = format!(
+        "on: workflow_call\njobs:\n  next:\n    uses: outsider/tools/.github/workflows/child.yml@{pin}\n    secrets: inherit"
+    );
+    let source = Router::new()
+        .route(
+            "/api/v1/repos/{owner}/{repo}/raw/.github/workflows/child.yml",
+            get(async || "on: workflow_call\njobs: {work: {runs-on: linux, steps: [{run: echo}]}}"),
+        )
+        .route(
+            "/api/v1/repos/partner/tools/raw/.github/workflows/relay.yml",
+            get(async move || relay),
+        );
+    let mut cfg = config();
+    let settings = cfg.organizations.get_mut("octo").unwrap();
+    let mut servers = Vec::new();
+    for repos in [
+        &[
+            "octo/demo",
+            "octo/tools",
+            "partner/tools",
+            "outsider/tools",
+            "unmapped/tools",
+        ][..],
+        &["octo/mirror", "partner/mirror"],
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin: url::Url = format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        for repo in repos {
+            settings
+                .gitea_actions
+                .insert((*repo).into(), origin.clone());
+        }
+        settings.workflow_enterprises.insert(
+            origin,
+            [
+                ("octo".into(), "acme".into()),
+                ("partner".into(), "acme".into()),
+                ("outsider".into(), "another".into()),
+            ]
+            .into(),
+        );
+        let source = source.clone();
+        servers.push(tokio::spawn(async move {
+            axum::serve(listener, source).await.unwrap()
+        }));
+    }
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    for (target, file, expected) in [
+        ("OCTO/tools", "child", 200),
+        ("partner/tools", "child", 200),
+        ("outsider/tools", "child", 422),
+        ("unmapped/tools", "child", 422),
+        ("octo/mirror", "child", 422),
+        ("partner/mirror", "child", 422),
+        ("partner/tools", "relay", 422),
+    ] {
+        let yaml = format!(
+            "on: push\njobs:\n  invoke:\n    uses: {target}/.github/workflows/{file}.yml@{pin}\n    secrets: inherit"
+        );
+        let body = json!({"event":{"repo":"octo/demo","name":"push","sha":pin},"workflow":yaml});
+        let (status, reply) = http(
+            &app,
+            "POST",
+            "/api/orgs/octo/runs",
+            &format!("Bearer {ADMIN}"),
+            body.to_string(),
+        )
+        .await;
+        assert_eq!(status, expected, "{target}/{file}: {reply}");
+        if status == 422 {
+            assert!(
+                reply.to_string().contains("secret inheritance requires"),
+                "{reply}"
+            );
+        }
+    }
+    for server in servers {
+        server.abort();
+    }
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn conflicting_concurrency_policy_is_a_workflow_validation_error() {
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();

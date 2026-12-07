@@ -415,17 +415,17 @@ impl Job {
 }
 
 /// The two path components shared by action and reusable-workflow references.
+pub fn valid_repository_component(part: &str) -> bool {
+    !part.is_empty()
+        && !matches!(part, "." | "..")
+        && part
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
 pub fn repository_parts(full: &str) -> Option<(&str, &str)> {
     let (owner, repo) = full.split_once('/')?;
-    [owner, repo]
-        .iter()
-        .all(|p| {
-            !p.is_empty()
-                && !matches!(*p, "." | "..")
-                && p.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-        .then_some((owner, repo))
+    (valid_repository_component(owner) && valid_repository_component(repo)).then_some((owner, repo))
 }
 
 fn validate_id(id: &str, seen: &mut BTreeSet<String>) -> Result<()> {
