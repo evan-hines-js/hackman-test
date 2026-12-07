@@ -1,0 +1,29 @@
+name: YAML scalar values
+on:
+  push:
+    branches: [qualification/yaml-scalars-v1]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        sample: [!!null , 'null']
+    env:
+      EMPTY_VALUE: !!null
+      FRACTION: !!float 0.84551240822557006
+      LARGE: !!float 1587106672383762434
+      ENABLED: !!bool true
+    steps:
+      - name: Check scalar values
+        env:
+          ITEM: ${{ toJSON(matrix.sample) }}
+          POSITIVE: !!float .inf
+          NEGATIVE: !!float -.inf
+          NAN_VALUE: !!float .nan
+        run: |
+          test "$EMPTY_VALUE" = ""
+          test "$FRACTION" = "0.84551240822557"
+          test "$LARGE" = "1.58710667238376E+18"
+          test "$ENABLED" = "true"
+          test "$POSITIVE/$NEGATIVE/$NAN_VALUE" = "Infinity/-Infinity/NaN"
+          echo "Matrix value: $ITEM"
