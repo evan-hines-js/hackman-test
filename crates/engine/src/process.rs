@@ -64,7 +64,9 @@ impl Process {
                     })?,
                 }),
             });
-            let completed = if job.needs.is_empty() && job.condition != Some(false) {
+            let completed = if job.needs.is_empty()
+                && job.condition == crate::job_condition::JobGate::always()
+            {
                 graph.link(&entry, &task)?;
                 task
             } else {
@@ -176,21 +178,11 @@ impl Graph {
             format!("merge{index}"),
             Gateway::Exclusive { default: None },
         )?;
-        let condition = job.condition.map_or_else(
-            || {
-                needs
-                    .iter()
-                    .map(|i| format!("ok{i} = true"))
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            },
-            |run| run.to_string(),
-        );
         self.flow(
             ElementId::new(format!("take{index}"))?,
             &guard,
             task,
-            Some(Expression::new(condition)?),
+            Some(Expression::new(job.condition.expression())?),
         );
         self.flow(skip, &guard, &merge, None);
         self.link(task, &merge)?;

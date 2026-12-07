@@ -53,7 +53,7 @@ impl brokkr_engine::calls::Resolver for FixtureRepo {
     }
 }
 #[tokio::test]
-async fn every_runtime_fixture_has_a_known_admission_result() {
+async fn every_runtime_fixture_is_admitted() {
     let mut gaps = std::collections::BTreeSet::new();
     for path in std::fs::read_dir("../../conformance").unwrap() {
         let path = path.unwrap().path();
@@ -72,17 +72,9 @@ async fn every_runtime_fixture_has_a_known_admission_result() {
             assert_eq!(process.definition, restored, "{}", path.display());
         }
     }
-    let expected = if std::env::var_os("GHA_STRICT_REFERENCE").is_some() {
-        std::collections::BTreeSet::new()
-    } else {
-        include_str!("../../../harness/reference/runtime-admission-gaps.txt")
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    };
-    assert_eq!(
-        gaps, expected,
-        "runtime fixtures rejected before runner dispatch"
+    assert!(
+        gaps.is_empty(),
+        "runtime fixtures rejected before runner dispatch: {gaps:?}"
     );
 }
 
@@ -132,6 +124,104 @@ fn a_matrix_join_opens_release_once_and_cancellation_withdraws_it() {
     run.apply(niro::engine::Input::Cancel, 3).unwrap();
     run.restore();
     assert!(!run.open(2).unwrap());
+}
+
+#[test]
+fn named_success_waits_for_all_predecessors_and_selects_matrix_results_after_replay() {
+    use brokkr_engine::runtime::{complete, start};
+    let yaml = r#"
+jobs:
+  build:
+    runs-on: linux
+    strategy: {matrix: {edition: [one, two]}}
+    steps: [{run: build}]
+  lint:
+    runs-on: linux
+    steps: [{run: lint}]
+  release:
+    needs: [build, lint]
+    if: success('build')
+    runs-on: linux
+    steps: [{run: release}]
+"#;
+    let jobs = Workflow::parse(yaml).unwrap().plan().unwrap();
+    let process = Process::compile(&jobs).unwrap();
+    for (second_build, lint, expected) in [(true, false, true), (false, true, false)] {
+        let mut execution = Simulation::new(&process);
+        execution.apply(start(jobs.len()).unwrap(), 0).unwrap();
+        execution.apply(complete(0, true).unwrap(), 1).unwrap();
+        execution
+            .apply(complete(1, second_build).unwrap(), 2)
+            .unwrap();
+        execution.restore();
+        assert!(!execution.open(3).unwrap());
+        execution.apply(complete(2, lint).unwrap(), 3).unwrap();
+        assert_eq!(execution.open(3).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_skipped_reusable_call_also_skips_its_always_jobs_after_replay() {
+    use brokkr_engine::calls::{Location, Resolver, compile};
+    use brokkr_engine::runtime::{complete, start};
+    struct Child;
+    impl Resolver for Child {
+        async fn read(&self, _: &Location) -> Result<(String, String)> {
+            Ok((
+                "a".repeat(40),
+                r#"
+on: workflow_call
+jobs:
+  work:
+    runs-on: linux
+    steps: [{run: work}]
+  report:
+    needs: work
+    if: always()
+    runs-on: linux
+    steps: [{run: report}]
+"#
+                .into(),
+            ))
+        }
+    }
+    let yaml = r#"
+on: push
+jobs:
+  build:
+    runs-on: linux
+    steps: [{run: build}]
+  lint:
+    runs-on: linux
+    steps: [{run: lint}]
+  release:
+    needs: [build, lint]
+    if: success('build')
+    uses: example/tools/.github/workflows/child.yml@main
+"#;
+    let event = serde_json::json!({"repo":"example/app","name":"push","sha":"a".repeat(40)});
+    let compiled = compile(yaml, &event, &Child).await.unwrap();
+    let xml = compiled.process_xml().to_owned();
+    let process = Process {
+        definition: niro::compile(niro::Xml::new(&xml)).unwrap(),
+        xml,
+    };
+    for build in [false, true] {
+        let mut execution = Simulation::new(&process);
+        execution.apply(start(4).unwrap(), 0).unwrap();
+        execution.apply(complete(0, build).unwrap(), 1).unwrap();
+        execution.restore();
+        assert!(!execution.open(2).unwrap());
+        execution.apply(complete(1, false).unwrap(), 2).unwrap();
+        assert_eq!(execution.open(2).unwrap(), build);
+        if build {
+            execution.apply(complete(2, false).unwrap(), 3).unwrap();
+            assert!(execution.open(3).unwrap());
+        } else {
+            assert!(matches!(execution.state(), InstanceState::Completed { .. }));
+            assert!(!execution.open(3).unwrap());
+        }
+    }
 }
 
 #[test]

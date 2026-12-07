@@ -1,24 +1,91 @@
 //! Evaluate event-dependent job guards before compiling dependency edges.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use github_actions_expressions::{Expr, SpannedExpr, call::Function, literal::Literal};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
-pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<bool>> {
+/// The scheduler waits for every dependency edge. This predicate determines
+/// which of their conclusions are required once the join is complete.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(crate) enum JobGate {
+    Never,
+    Succeeded(BTreeSet<usize>),
+}
+
+impl JobGate {
+    pub fn always() -> Self {
+        Self::Succeeded(BTreeSet::new())
+    }
+
+    pub fn and(self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Succeeded(mut required), Self::Succeeded(parent)) => {
+                required.extend(parent);
+                Self::Succeeded(required)
+            }
+            _ => Self::Never,
+        }
+    }
+
+    pub fn rebase(&self, members: impl Fn(usize) -> BTreeSet<usize>) -> Self {
+        match self {
+            Self::Never => Self::Never,
+            Self::Succeeded(ids) => {
+                Self::Succeeded(ids.iter().copied().flat_map(members).collect())
+            }
+        }
+    }
+
+    pub fn expression(&self) -> String {
+        match self {
+            Self::Never => "false".into(),
+            Self::Succeeded(ids) if ids.is_empty() => "true".into(),
+            Self::Succeeded(ids) => ids
+                .iter()
+                .map(|i| format!("ok{i} = true"))
+                .collect::<Vec<_>>()
+                .join(" and "),
+        }
+    }
+}
+
+pub(crate) fn condition(
+    value: Option<&Value>,
+    github: &Value,
+    dependencies: &BTreeMap<&str, Range<usize>>,
+) -> Result<JobGate> {
+    let implicit = || JobGate::Succeeded(dependencies.values().cloned().flatten().collect());
     let text = match value {
-        None | Some(Value::Null | Value::Bool(true)) => return Ok(None),
-        Some(Value::Bool(false)) => return Ok(Some(false)),
-        Some(Value::Number(number)) => return Ok((number.as_f64() == Some(0.)).then_some(false)),
+        None | Some(Value::Null | Value::Bool(true)) => return Ok(implicit()),
+        Some(Value::Bool(false)) => return Ok(JobGate::Never),
+        Some(Value::Number(number)) => {
+            return Ok(if number.as_f64() == Some(0.) {
+                JobGate::Never
+            } else {
+                implicit()
+            });
+        }
         Some(Value::String(text)) => text.trim(),
         _ => bail!("invalid job condition"),
     };
     let template = crate::template::expression(text)?;
     let inner = template.as_deref().unwrap_or(text);
     if inner.is_empty() {
-        return Ok(None);
+        return Ok(implicit());
     }
-    let mut expr = Expr::parse(inner)?;
+    let mut expr = match Expr::parse(inner) {
+        Ok(expr) => expr,
+        Err(github_actions_expressions::Error::Call(
+            github_actions_expressions::call::Error::Arity(Function::Success, _),
+        )) => {
+            return named_success(inner, github, dependencies);
+        }
+        Err(error) => return Err(error.into()),
+    };
     if matches!(&expr.inner, Expr::Call(call) if call.func == Function::Success) {
-        return Ok(None);
+        return Ok(implicit());
     }
     let has_status_check = bind_context(&mut expr, &[("github", github)])?;
     let value = expr
@@ -26,7 +93,71 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
         .ok_or_else(|| anyhow::anyhow!("unsupported job condition {text}"))?;
     // An explicit status check suppresses the implicit success() dependency gate.
     let run = value.as_boolean();
-    Ok((has_status_check || !run).then_some(run))
+    Ok(if !run {
+        JobGate::Never
+    } else if has_status_check {
+        JobGate::always()
+    } else {
+        implicit()
+    })
+}
+
+// The shared expression parser implements the step-level, zero-argument
+// status functions. Job-level success also accepts predecessor names.
+fn named_success(
+    source: &str,
+    github: &Value,
+    needs: &BTreeMap<&str, Range<usize>>,
+) -> Result<JobGate> {
+    let (func, tail) = source
+        .split_once('(')
+        .context("expected success(job, ...)")?;
+    ensure!(
+        func.trim().eq_ignore_ascii_case("success"),
+        "unsupported compound named status check"
+    );
+    let args = tail
+        .strip_suffix(')')
+        .context("unterminated success check")?;
+    let mut required = BTreeSet::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for (index, ch) in args
+        .char_indices()
+        .chain(std::iter::once((args.len(), ',')))
+    {
+        match ch {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth = depth
+                    .checked_sub(1)
+                    .context("unexpected closing parenthesis")?
+            }
+            ',' if !quoted && depth == 0 => {
+                let mut arg = Expr::parse(args[start..index].trim())?;
+                ensure!(
+                    !bind_context(&mut arg, &[("github", github)])?,
+                    "status check in job name"
+                );
+                let Some(github_actions_expressions::Evaluation::String(name)) = arg.consteval()
+                else {
+                    bail!("expected predecessor name in success check")
+                };
+                let indices = needs
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+                    .with_context(|| format!("success names unknown dependency {name}"))?
+                    .1;
+                required.extend(indices.clone());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    ensure!(!quoted && depth == 0, "unterminated success argument");
+    Ok(JobGate::Succeeded(required))
 }
 
 pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> Result<bool> {
@@ -141,9 +272,25 @@ mod tests {
             ("{${{ github.event['a-b'] }}} and it's ${{ true }}", None),
             ("${{ '' }}${{ '' }}", Some(false)),
         ] {
-            assert_eq!(condition(Some(&json!(expr)), &event).unwrap(), expected);
+            let deps = BTreeMap::from([("build", 2..3)]);
+            let gate = condition(Some(&json!(expr)), &event, &deps).unwrap();
+            assert_eq!(
+                gate,
+                match expected {
+                    Some(false) => JobGate::Never,
+                    Some(true) => JobGate::always(),
+                    None => JobGate::Succeeded(BTreeSet::from([2])),
+                }
+            );
         }
-        assert!(condition(Some(&json!("needs.previous.result")), &event).is_err());
+        assert!(
+            condition(
+                Some(&json!("needs.previous.result")),
+                &event,
+                &BTreeMap::new()
+            )
+            .is_err()
+        );
         assert!(boolean_setting(&json!("${{ !always() }}"), &event, &json!({})).is_err());
     }
 }

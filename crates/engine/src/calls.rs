@@ -330,7 +330,7 @@ pub async fn compile_with_options(
             None,
             &[],
             &allowed,
-            None,
+            &crate::job_condition::JobGate::always(),
         )
         .await?;
     CompiledWorkflow::with_jobs(yaml, workflow, compiler.jobs)
@@ -403,7 +403,7 @@ impl<R: Resolver> Compiler<'_, R> {
         scope: Option<&Scope>,
         before: &[usize],
         allowed: &Permissions,
-        gate: Option<bool>,
+        gate: &crate::job_condition::JobGate,
     ) -> Result<BTreeMap<String, Expansion>> {
         self.planned += jobs.len();
         ensure!(
@@ -459,7 +459,7 @@ impl<R: Resolver> Compiler<'_, R> {
                     Some(&child_scope),
                     &job.needs,
                     &permissions,
-                    job.condition,
+                    &job.condition,
                 ))
                 .await?;
                 result = Expansion::from_call(&children, interface)?;
@@ -507,7 +507,7 @@ fn bind_needs(
     job: &mut JobSpec,
     finished: &BTreeMap<usize, (String, Expansion)>,
     before: &[usize],
-    gate: Option<bool>,
+    gate: &crate::job_condition::JobGate,
 ) -> BTreeMap<String, Expansion> {
     let mut dependencies = BTreeMap::<String, Expansion>::new();
     for i in &job.needs {
@@ -520,15 +520,13 @@ fn bind_needs(
         .collect();
     if job.needs.is_empty() {
         job.needs.extend(before);
-        if gate == Some(true) && job.condition.is_none() {
-            job.condition = Some(true);
-        }
     }
     job.needs.sort_unstable();
     job.needs.dedup();
-    if gate == Some(false) {
-        job.condition = Some(false);
-    }
+    job.condition = job
+        .condition
+        .rebase(|i| finished[&i].1.indices.clone())
+        .and(gate);
     dependencies
 }
 fn expression(value: &Value) -> Option<&str> {

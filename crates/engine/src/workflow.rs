@@ -316,8 +316,7 @@ pub struct JobSpec {
     pub key: String,
     pub name: String,
     pub needs: Vec<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub condition: Option<bool>,
+    pub(crate) condition: crate::job_condition::JobGate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<ContainerSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -571,7 +570,8 @@ impl Workflow {
         ensure!(!self.jobs.is_empty(), "workflow has no jobs");
         validate_event_interfaces(&self.on)?;
         validate_map(&self.env)?;
-        let mut specs = Vec::new();
+        let mut batches = Vec::new();
+        let mut count = 0;
         let mut groups = BTreeMap::new();
         let mut job_ids = BTreeSet::new();
         for (key, job) in &self.jobs {
@@ -586,11 +586,34 @@ impl Workflow {
                 );
             }
             let matrix = combinations(job.strategy.as_ref())?;
-            let first = specs.len();
-            ensure!(first + matrix.len() <= 256, "workflow exceeds 256 jobs");
+            let first = count;
+            count += matrix.len();
+            ensure!(count <= 256, "workflow exceeds 256 jobs");
+            groups.insert(key.as_str(), first..count);
+            batches.push((key, job, matrix));
+        }
+        let mut specs = Vec::with_capacity(count);
+        for (key, job, matrix) in batches {
+            let mut dependencies = BTreeMap::new();
+            for name in job.needs.as_ref().map_or(&[][..], Strings::list) {
+                let range = groups
+                    .get(name.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("{key} needs unknown job {name}"))?;
+                dependencies.insert(name.as_str(), range.clone());
+            }
+            let gate =
+                crate::job_condition::condition(job.condition.as_ref(), github, &dependencies)?;
+            let needs: BTreeSet<_> = dependencies.values().cloned().flatten().collect();
             let total = matrix.len();
             for (index, values) in matrix.into_iter().enumerate() {
-                let mut spec = self.spec(key, job, values, github)?;
+                let mut spec = self.spec(
+                    key,
+                    job,
+                    values,
+                    github,
+                    needs.iter().copied().collect(),
+                    gate.clone(),
+                )?;
                 spec.strategy = job.strategy.as_ref().map(|strategy| MatrixGroup {
                     key: key.clone(),
                     index,
@@ -600,26 +623,20 @@ impl Workflow {
                 });
                 specs.push(spec);
             }
-            groups.insert(key.clone(), first..specs.len());
-        }
-        for spec in &mut specs {
-            let Some(needs) = &self.jobs[&spec.key].needs else {
-                continue;
-            };
-            for name in needs.list() {
-                let indices = groups
-                    .get(name)
-                    .ok_or_else(|| anyhow::anyhow!("{} needs unknown job {name}", spec.key))?;
-                spec.needs.extend(indices.clone());
-            }
-            spec.needs.sort_unstable();
-            spec.needs.dedup();
         }
         check_graph(&specs)?;
         Ok(specs)
     }
 
-    fn spec(&self, key: &str, job: &Job, matrix: Map, github: &Value) -> Result<JobSpec> {
+    fn spec(
+        &self,
+        key: &str,
+        job: &Job,
+        matrix: Map,
+        github: &Value,
+        needs: Vec<usize>,
+        condition: crate::job_condition::JobGate,
+    ) -> Result<JobSpec> {
         let mut defaults = BTreeMap::new();
         for level in [self.defaults.as_ref(), job.defaults.as_ref()]
             .into_iter()
@@ -684,8 +701,8 @@ impl Workflow {
             dependencies: None,
             key: key.into(),
             name,
-            needs: vec![],
-            condition: crate::job_condition::condition(job.condition.as_ref(), github)?,
+            needs,
+            condition,
             container: job.container.clone(),
             services: job.services.clone(),
             runner_group,
