@@ -2,6 +2,16 @@
 
 Hackman runs and supervises sandboxed agents on OpenShell. Niro coordinates the stages of each assignment and Brando stores their state. Knowledge search and pull request review are example applications of the same runtime.
 
+## Repository CI and integration status
+
+The runner accepts signed GitHub and Gitea webhooks, resolves workflows at the pushed commit, and exposes job results and step logs. In the companion Studio, set `HACKMAN_REPOSITORY_CI_ORIGIN` to the runner service, then open **CI → Repositories** to connect the repository and obtain its webhook URL. The [repository push qualification](harness/README.md#repository-push-qualification) exercises an actual signed Gitea delivery through to the runner log.
+
+As of December 7, 2026, the runner lives on `hackman/gha-runner` and the CI interface on [hackman/ci-studio](https://github.com/evan-hines-js/hackman-test/tree/hackman/ci-studio). On GitHub, `hackman-test/main` contains the hosted reference workflows and has independent Git history. The local development `main` at `a28de50` is an ancestor of both application branches. Both workflows already match the copies on the runner branch.
+
+For integration, first reconcile the two Playlet branches: the runner pins `sandbox-command-sessions` at `617a314`, while Studio pins `fix/image-task-framing` at `5ebb898`. Playlet PR #1 merged the earlier `394bc8d` command-session revision. Resolve the guest launcher and launcher-test conflicts and validate both command sessions and framed image tasks before updating the two `playlet.rev` files to the same tested revision. Then integrate the runner and Studio on a branch based on Hackman’s `main`, preserving the hosted workflows and both sets of workspace crates, build targets and tests. The two application branches have diverged at the workspace root.
+
+The December 7 sweep and follow-up checks verified 68/68 stock fixtures and 64/68 Playlet fixtures. The four outstanding Playlet cases need Docker inside the job sandbox. See the [qualification results](REVIEW_LOG.md#single-vm-qualification-on-december-7-2026) for the full-run counts and individual rechecks.
+
 ## Agent workspace
 
 Open **Agents** to see the organization's individual agent jobs. Select a stage to see its instructions, prerequisites, assigned worker, activity, and output. The worker streams inference turns and tool completions or failures into the activity log. The **Running** filter shows jobs with a worker lease. **Queued** jobs are ready for pickup and **Waiting on a stage** jobs still have dependencies. Each selection has its own URL and updates while you are viewing it.
