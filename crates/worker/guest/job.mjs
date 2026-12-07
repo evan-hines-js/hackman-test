@@ -648,7 +648,8 @@ async function runStep(step) {
     if (setupError) throw Error(setupError);
     if (pre && pre.result.status !== 0) throw Error(pre.result.log);
     if (!truthy(evaluate(step.condition))) return;
-    stepDeadline = step.timeoutInMinutes ? Date.now() + Number(value(step.timeoutInMinutes)) * 60000 : undefined;
+    // Managed calls carry their deadline in the Playlet command scope.
+    stepDeadline = !managed && step.timeoutInMinutes ? Date.now() + Number(value(step.timeoutInMinutes)) * 60000 : undefined;
     event({type:"started"});
     const files = commands();
     const env = {

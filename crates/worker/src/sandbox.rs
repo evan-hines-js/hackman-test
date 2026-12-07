@@ -120,6 +120,26 @@ enum JobCommand {
     Finish,
 }
 
+impl JobCommand {
+    fn timeout(
+        &self,
+        steps: &[Value],
+        job_timeout: std::num::NonZeroU32,
+    ) -> Result<std::num::NonZeroU32> {
+        let Self::Step { index } = self else {
+            return Ok(job_timeout);
+        };
+        let Some(value) = steps[*index].get("timeoutInMinutes") else {
+            return Ok(job_timeout);
+        };
+        let minutes: std::num::NonZeroU32 =
+            serde_json::from_value(value.clone()).context("invalid step timeout")?;
+        Ok(minutes
+            .saturating_mul(std::num::NonZeroU32::new(60).unwrap())
+            .min(job_timeout))
+    }
+}
+
 async fn run_steps(
     session: &mut playlet::ServiceSession,
     id: &str,
@@ -134,8 +154,11 @@ async fn run_steps(
     let commands = std::iter::once(JobCommand::Prepare)
         .chain((0..steps.len()).map(|index| JobCommand::Step { index }));
     for (sequence, phase) in commands.enumerate() {
+        let limit = phase
+            .timeout(steps, timeout)
+            .map_err(playlet::RunError::Dispatch)?;
         let request = json!({"job":job, "command":phase, "state":state});
-        let mut reply = command(session, &format!("{id}/{sequence}"), &request, timeout).await?;
+        let mut reply = command(session, &format!("{id}/{sequence}"), &request, limit).await?;
         state = reply
             .get_mut("state")
             .filter(|s| s.is_object())
@@ -216,6 +239,30 @@ fn activity_message(line: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_caps_each_step_at_the_shorter_of_its_budget_and_the_job_lifetime() {
+        let job = std::num::NonZeroU32::new(180).unwrap();
+        for (step, seconds) in [
+            (json!({}), 180),
+            (json!({"timeoutInMinutes":1}), 60),
+            (json!({"timeoutInMinutes":4294967295u32}), 180),
+        ] {
+            let steps = [step];
+            assert_eq!(
+                JobCommand::Step { index: 0 }
+                    .timeout(&steps, job)
+                    .unwrap()
+                    .get(),
+                seconds
+            );
+        }
+        assert!(
+            JobCommand::Step { index: 0 }
+                .timeout(&[json!({"timeoutInMinutes":0})], job)
+                .is_err()
+        );
+    }
 
     #[test]
     fn activity_only_accepts_tool_identifiers_and_known_events() {
