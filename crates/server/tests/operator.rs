@@ -119,6 +119,19 @@ async fn github_challenge_is_bound_to_a_secure_cookie_and_rejects_another_state(
 }
 
 #[tokio::test]
+async fn ordinary_runner_management_cannot_issue_group_membership() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    signed_in(&host, "octo", Role::Maintainer, SESSION).await;
+    let cookie = format!("brokkr_session={SESSION}");
+    let mut headers = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    let path = "/api/orgs/octo/registration-token";
+    assert_eq!(call(&app, "POST", path, &headers, Value::Null).await.0, 200);
+    headers.push(("x-brokkr-runner-group", "org/builders"));
+    assert_eq!(call(&app, "POST", path, &headers, Value::Null).await.0, 403);
+}
+
+#[tokio::test]
 async fn browser_key_observes_current_membership_and_can_be_revoked() {
     let host = Host::open(true).await.unwrap();
     let app = api::application(config(), &host).await.unwrap();

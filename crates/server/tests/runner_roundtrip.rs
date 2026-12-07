@@ -214,6 +214,10 @@ async fn register(app: &Router) -> String {
         "",
     )
     .await;
+    enroll(app, &reg).await
+}
+
+async fn enroll(app: &Router, reg: &Value) -> String {
     let token = format!("RemoteAuth {}", reg["token"].as_str().unwrap());
     let enrolled = ok(
         app,
@@ -321,6 +325,46 @@ async fn assert_action_download_resolves_pin(app: &Router, plan: &str, job_auth:
         info["actions"][format!("actions/hello-world-javascript-action@{pin}")]["resolvedSha"],
         pin
     );
+}
+
+#[tokio::test]
+async fn a_group_grant_reaches_assignment_through_stock_enrollment() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let admin = format!("Bearer {ADMIN}");
+    let request = Request::post("/api/orgs/octo/registration-token")
+        .header("authorization", &admin)
+        .header("x-brokkr-runner-group", "org/Builders")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let reg =
+        serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+    let listener = enroll(&app, &reg).await;
+    let yaml = "on: push\njobs:\n  build:\n    runs-on: {group: organization/builders, labels: self-hosted}\n    steps: [{run: echo}]";
+    let run = ok(
+        &app,
+        "POST",
+        "/api/orgs/octo/runs",
+        &admin,
+        json!({
+            "event":{"name":"push","repo":"octo/demo","ref":"refs/heads/main","sha":"f".repeat(40)},
+            "workflow":yaml
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(run["run_id"].is_string());
+    let message = ok(
+        &app,
+        "GET",
+        "/octo/_apis/distributedtask/pools/1/messages",
+        &listener,
+        "",
+    )
+    .await;
+    assert!(message["body"].is_string());
 }
 
 #[tokio::test]
