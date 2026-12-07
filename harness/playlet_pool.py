@@ -8,7 +8,7 @@ from string import Template
 
 NAME = "openshell-vm"
 IMAGE = "10.0.0.206:5443/brokkr/openshell-worker@sha256:7e545c5255fd7e9536124897386e2525b5f74ec9054b11d4b1b0a9687b9b83bc"
-LISTENER = "10.0.0.206:5443/brokkr/playlet-worker@sha256:e9c47546d2781f37a25b8a2a6c734464e3fe84803b37f1d1ae332af13f26de71"
+LISTENER = "10.0.0.206:5443/brokkr/playlet-worker@sha256:7ada4cdf652ee531044bee1a57c19284c503e7ac6cd5889254f078839519b541"
 ENDPOINT = "http://127.0.0.1:17670"
 # Virtiofs creates files using the gateway process's primary user and group.
 SANDBOX_ID = 65532

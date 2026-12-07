@@ -60,11 +60,8 @@ def kubernetes(tenant, token):
     name = "playlet-" + uuid4().hex[:12]
     meta = runner_metadata(name, {"app": "conformance-runner", "brokkr.io/backend": "playlet"})
     spec = pod_spec({"secret": {"secretName": name, "defaultMode": 0o440}}, {"emptyDir": {}}, 30)
-    # The lab KVM device plugin runs on amd64 worker nodes outside the control plane.
+    # The gateway's KVM resource request restricts placement to nodes serving the device.
     spec["nodeSelector"] = {"kubernetes.io/arch": "amd64", "pledge.io/workers": "true"}
-    spec["affinity"] = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
-        "nodeSelectorTerms": [{"matchExpressions": [{"key": "node-role.kubernetes.io/control-plane", "operator": "DoesNotExist"}]}]
-    }}}
     spec["initContainers"][0]["resources"]["requests"]["ephemeral-storage"] = "6Gi"
     spec["topologySpreadConstraints"] = [{
         "topologyKey": "kubernetes.io/hostname", "maxSkew": 2, "whenUnsatisfiable": "DoNotSchedule",
