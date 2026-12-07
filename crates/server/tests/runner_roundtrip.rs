@@ -682,6 +682,87 @@ async fn repository_manual_runs_use_the_selected_revision_and_declared_inputs() 
 }
 
 #[tokio::test]
+async fn signed_dispatch_resolves_default_and_explicit_branches_on_the_forge() {
+    use axum::{
+        Json,
+        extract::{Path, Query},
+        routing::get,
+    };
+    use std::collections::BTreeMap;
+
+    let forge = Router::new()
+        .route("/api/v1/repos/octo/demo", get(async || Json(json!({"default_branch":"trunk"}))))
+        .route("/api/v1/repos/octo/demo/branches/{branch}", get(async |Path(branch): Path<String>| {
+            let marker = match branch.as_str() {
+                "trunk" => "a",
+                "release/test" => "b",
+                _ => panic!("unexpected branch {branch}"),
+            };
+            Json(json!({"commit":{"id":marker.repeat(40)}}))
+        }))
+        .route("/api/v1/repos/octo/demo/contents/.github/workflows", get(async || {
+            Json(json!([{"type":"file","name":"notify.yml"}]))
+        }))
+        .route("/api/v1/repos/octo/demo/raw/.github/workflows/notify.yml", get(async |Query(q): Query<BTreeMap<String,String>>| {
+            format!("on: repository_dispatch\njobs:\n  notify:\n    name: '${{{{ github.ref }}}} at {}'\n    runs-on: linux\n    steps: [{{run: echo}}]", q["ref"])
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config();
+    cfg.organizations
+        .get_mut("octo")
+        .unwrap()
+        .git_connections
+        .get_mut("forge")
+        .unwrap()
+        .origin = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, forge).await.unwrap() });
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(cfg, &host).await.unwrap();
+    for (reference, branch, sha) in [
+        (None, "trunk", "a"),
+        (Some("refs/heads/release/test"), "release/test", "b"),
+        (Some("release/test"), "release/test", "b"),
+    ] {
+        let mut body = json!({"repo":"octo/demo","event_type":"notify"});
+        if let Some(reference) = reference {
+            body["ref"] = json!(reference);
+        }
+        let bytes = body.to_string();
+        let signature = hex::encode(brando_crypto::hmac_sha256(
+            ADMIN.as_bytes(),
+            bytes.as_bytes(),
+        ));
+        let req = Request::post("/webhooks/git_repo/octo/forge/dispatches")
+            .header("x-hub-signature-256", format!("sha256={signature}"))
+            .body(Body::from(bytes))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let result: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(result["dispatched"], 1);
+        let run = result["run_ids"][0].as_str().unwrap();
+        let detail = ok(
+            &app,
+            "GET",
+            &format!("/api/orgs/octo/runs/{run}"),
+            &format!("Bearer {ADMIN}"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            detail["jobs"][0]["name"],
+            format!("refs/heads/{branch} at {}", sha.repeat(40))
+        );
+    }
+    server.abort();
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_delivery() {
     use axum::{Json, extract::Query, routing::get};
     use std::collections::HashMap;

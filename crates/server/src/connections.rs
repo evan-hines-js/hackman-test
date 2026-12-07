@@ -245,14 +245,14 @@ async fn forge_json(
 struct Branch {
     branch: Option<String>,
 }
-async fn head(
+pub(crate) async fn branch_head(
     s: &Api,
     c: &Connection,
     org: &str,
     repo: &str,
     branch: Option<&str>,
 ) -> Result<(String, String)> {
-    let branch = match branch.filter(|v| !v.is_empty()) {
+    let branch = match branch {
         Some(v) => v.to_owned(),
         None => forge_json(s, c, org, repo, &[]).await?["default_branch"]
             .as_str()
@@ -291,7 +291,14 @@ async fn workflows(
             .as_deref()
             .ok_or_else(|| bad("select a repository connection"))?,
     )?;
-    let (branch, sha) = head(&s, &c, &org, repo, q.branch.as_deref()).await?;
+    let (branch, sha) = branch_head(
+        &s,
+        &c,
+        &org,
+        repo,
+        q.branch.as_deref().filter(|v| !v.is_empty()),
+    )
+    .await?;
     let files = crate::webhook::workflow_names(&s, &c, &org, repo, &sha).await?;
     Ok(Json(json!({"branch":branch,"sha":sha,"workflows":files})))
 }
@@ -365,7 +372,7 @@ async fn run_workflow(
         .as_deref()
         .ok_or_else(|| bad("select a repository connection"))?;
     let repo = crate::webhook::repository(&org, full)?;
-    let (branch, sha) = head(&s, &c, &org, repo, Some(&input.branch)).await?;
+    let (branch, sha) = branch_head(&s, &c, &org, repo, Some(&input.branch)).await?;
     if sha != input.sha {
         return Err(bad("branch changed; reload workflows and try again"));
     }

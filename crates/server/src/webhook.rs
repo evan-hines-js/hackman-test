@@ -161,21 +161,10 @@ async fn dispatch(
     bound(conn, full)?;
     let repo = repository(&org, full)?;
     let action = field(&body, "event_type")?;
-    let reference = body["ref"].as_str().unwrap_or("refs/heads/main");
-    let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-    if branch.is_empty() || branch == "." || branch == ".." {
-        return Err(bad("invalid branch"));
-    }
-    let head: Value = get(&s, conn, url(conn, &org, repo, &["branches", branch])?)
-        .send()
-        .await
-        .map_err(unavailable)?
-        .error_for_status()
-        .map_err(unavailable)?
-        .json()
-        .await
-        .map_err(unavailable)?;
-    let event = json!({"name":"repository_dispatch","repo":full,"ref":reference,"sha":field(&head["commit"], if github(conn) {"sha"} else {"id"})?,
+    let requested = body.get("ref").map(|_| field(&body, "ref")).transpose()?;
+    let branch = requested.map(|r| r.strip_prefix("refs/heads/").unwrap_or(r));
+    let (branch, sha) = crate::connections::branch_head(&s, conn, &org, repo, branch).await?;
+    let event = json!({"name":"repository_dispatch","repo":full,"ref":format!("refs/heads/{branch}"),"sha":sha,
         "github_event":body,"actor":body["actor"],"action":action,"client_payload":body.get("client_payload").cloned().unwrap_or_else(||json!({})),
         "server_url":conn.origin.as_str().trim_end_matches('/')});
     trigger(&s, &org, repo, conn, &headers, event).await
