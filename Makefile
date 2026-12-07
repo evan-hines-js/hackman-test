@@ -8,8 +8,8 @@ check:
 	bash -n harness/playlet_image.sh
 	bash -n harness/playlet_guest.sh
 	node --check crates/worker/guest/job.mjs
-	node --test crates/worker/guest/agent.test.mjs crates/worker/guest/job.test.mjs
 	$(MAKE) expression-conformance
+	node --test crates/worker/guest/agent.test.mjs crates/worker/guest/job.test.mjs
 	go test deploy/lab/construction/main.go deploy/lab/construction/main_test.go
 	node --check crates/server/assets/policies.js
 	node --check crates/server/assets/search.js
