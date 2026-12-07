@@ -11,7 +11,7 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use brokkr_engine::{
     queue::{Operation, Selection, View},
-    workspace::{DeliveryWorkspace, Kind, Settings, Update},
+    workspace::{DeliveryWorkspace, Kind, Settings, SettingsScope, Update},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,31 +33,44 @@ pub fn router() -> Router<App> {
         )
 }
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Scope {
     #[serde(default)]
     repo: String,
+    environment: Option<String>,
 }
 #[derive(Deserialize)]
 struct Setting {
     value: String,
 }
-fn scope(org: &str, repo: &str) -> Result<()> {
-    if !repo.is_empty()
-        && !repo
-            .split_once('/')
-            .is_some_and(|(owner, r)| owner == org && !r.is_empty() && !r.contains('/'))
-    {
-        return Err(bad("invalid repository scope"));
+impl Scope {
+    fn resolve(self, org: &str) -> Result<SettingsScope> {
+        if self.repo.is_empty() {
+            return if self.environment.is_none() {
+                Ok(SettingsScope::Organization)
+            } else {
+                Err(bad("an environment requires a repository"))
+            };
+        }
+        crate::webhook::repository(org, &self.repo)?;
+        Ok(match self.environment {
+            Some(name) => SettingsScope::Environment {
+                repository: self.repo,
+                name: name
+                    .try_into()
+                    .map_err(|e: anyhow::Error| bad(&e.to_string()))?,
+            },
+            None => SettingsScope::Repository(self.repo),
+        })
     }
-    Ok(())
 }
-async fn settings(s: &Api, org: &str, repo: &str) -> Result<Settings> {
-    let View::Settings(settings) = s.query(org, Selection::Settings(repo.into())).await? else {
+async fn settings(s: &Api, org: &str, scope: &SettingsScope) -> Result<Settings> {
+    let View::Settings(settings) = s.query(org, Selection::Settings(scope.clone())).await? else {
         return Err(unavailable("unexpected workspace view"));
     };
     Ok(settings)
 }
-async fn list(s: &Api, org: &str, repo: &str, h: &HeaderMap, kind: Kind) -> Result<Json<Value>> {
+async fn list(s: &Api, org: &str, scope: Scope, h: &HeaderMap, kind: Kind) -> Result<Json<Value>> {
     s.authorize(
         org,
         h,
@@ -68,13 +81,16 @@ async fn list(s: &Api, org: &str, repo: &str, h: &HeaderMap, kind: Kind) -> Resu
         false,
     )
     .await?;
-    scope(org, repo)?;
-    let stored = settings(s, org, repo).await?;
-    let configured = s
-        .config
-        .organizations
-        .get(org)
-        .and_then(|o| o.repositories.get(repo));
+    let scope = scope.resolve(org)?;
+    let stored = settings(s, org, &scope).await?;
+    let configured = match &scope {
+        SettingsScope::Repository(repo) => s
+            .config
+            .organizations
+            .get(org)
+            .and_then(|o| o.repositories.get(repo)),
+        _ => None,
+    };
     let mut values = configured
         .map(|ws| match kind {
             Kind::Secret => &ws.secrets,
@@ -98,7 +114,7 @@ async fn list_secrets(
     Query(scope): Query<Scope>,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    list(&s, &org, &scope.repo, &h, Kind::Secret).await
+    list(&s, &org, scope, &h, Kind::Secret).await
 }
 async fn list_vars(
     State(s): State<App>,
@@ -106,7 +122,7 @@ async fn list_vars(
     Query(scope): Query<Scope>,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    list(&s, &org, &scope.repo, &h, Kind::Variable).await
+    list(&s, &org, scope, &h, Kind::Variable).await
 }
 
 const SECRET: &str = "brokkr.workspace.secret.v1";
@@ -123,7 +139,7 @@ pub(crate) fn open(s: &Api, label: &str, aad: &[u8], value: &str) -> Result<Vec<
 async fn update(
     s: &Api,
     org: &str,
-    scope_name: &str,
+    scope: Scope,
     name: &str,
     h: &HeaderMap,
     kind: Kind,
@@ -139,7 +155,7 @@ async fn update(
         true,
     )
     .await?;
-    scope(org, scope_name)?;
+    let scope = scope.resolve(org)?;
     if name.is_empty()
         || name.len() > 255
         || name.starts_with(|c: char| c.is_ascii_digit())
@@ -155,13 +171,13 @@ async fn update(
         (Kind::Secret, Some(v)) => Some(seal(
             s,
             SECRET,
-            &serde_json::to_vec(&(org, scope_name, &name)).map_err(unavailable)?,
+            &serde_json::to_vec(&(org, &scope, &name)).map_err(unavailable)?,
             v.as_bytes(),
         )?),
         (_, v) => v,
     };
     let op = Operation::Workspace(Update::Set {
-        scope: scope_name.into(),
+        scope,
         kind,
         name,
         value,
@@ -177,7 +193,7 @@ async fn put_secret(
     h: HeaderMap,
     Json(v): Json<Setting>,
 ) -> Result<StatusCode> {
-    update(&s, &org, &sc.repo, &n, &h, Kind::Secret, Some(v.value)).await
+    update(&s, &org, sc, &n, &h, Kind::Secret, Some(v.value)).await
 }
 async fn put_var(
     State(s): State<App>,
@@ -186,7 +202,7 @@ async fn put_var(
     h: HeaderMap,
     Json(v): Json<Setting>,
 ) -> Result<StatusCode> {
-    update(&s, &org, &sc.repo, &n, &h, Kind::Variable, Some(v.value)).await
+    update(&s, &org, sc, &n, &h, Kind::Variable, Some(v.value)).await
 }
 async fn delete_secret(
     State(s): State<App>,
@@ -194,7 +210,7 @@ async fn delete_secret(
     Query(sc): Query<Scope>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
-    update(&s, &org, &sc.repo, &n, &h, Kind::Secret, None).await
+    update(&s, &org, sc, &n, &h, Kind::Secret, None).await
 }
 async fn delete_var(
     State(s): State<App>,
@@ -202,7 +218,7 @@ async fn delete_var(
     Query(sc): Query<Scope>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
-    update(&s, &org, &sc.repo, &n, &h, Kind::Variable, None).await
+    update(&s, &org, sc, &n, &h, Kind::Variable, None).await
 }
 const DEFAULTS: &str = "brokkr.workspace.defaults.v1";
 
@@ -244,10 +260,16 @@ async fn configured(
     Ok(repos.remove(repo))
 }
 
-fn overlay(s: &Api, org: &str, repo: &str, stored: &Settings, ws: &mut Workspace) -> Result<()> {
+fn overlay(
+    s: &Api,
+    org: &str,
+    scope: &SettingsScope,
+    stored: &Settings,
+    ws: &mut Workspace,
+) -> Result<()> {
     ws.vars.extend(stored.variables.clone());
     for (name, value) in &stored.secrets {
-        let aad = serde_json::to_vec(&(org, repo, name)).map_err(unavailable)?;
+        let aad = serde_json::to_vec(&(org, scope, name)).map_err(unavailable)?;
         ws.secrets.insert(
             name.clone(),
             String::from_utf8(open(s, SECRET, &aad, value)?).map_err(unavailable)?,
@@ -269,7 +291,7 @@ pub async fn resolve(
             repository,
         } => {
             let mut ws = Workspace::default();
-            overlay(s, org, "", organization, &mut ws)?;
+            overlay(s, org, &SettingsScope::Organization, organization, &mut ws)?;
             if let Some(reference) = defaults
                 && let Some(config) = configured(s, org, repo, reference).await?
             {
@@ -277,7 +299,13 @@ pub async fn resolve(
                 ws.secrets.extend(config.secrets);
                 ws.checkout_token = config.checkout_token;
             }
-            overlay(s, org, repo, repository, &mut ws)?;
+            overlay(
+                s,
+                org,
+                &SettingsScope::Repository(repo.to_owned()),
+                repository,
+                &mut ws,
+            )?;
             Ok(ws)
         }
     }

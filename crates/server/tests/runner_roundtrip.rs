@@ -1318,6 +1318,102 @@ async fn run_history_is_tenant_scoped_and_live_lines_survive_reordered_callbacks
 }
 
 #[tokio::test]
+async fn environment_settings_require_a_repository_and_stay_out_of_other_jobs() {
+    let host = Host::open(true).await.unwrap();
+    let app = api::application(config(), &host).await.unwrap();
+    let admin = format!("Bearer {ADMIN}");
+    let root = "/api/orgs/octo";
+    for (resource, name) in [("variables", "TARGET"), ("secrets", "DEPLOY_KEY")] {
+        let url = format!("{root}/{resource}/{name}");
+        for (scope, status) in [
+            ("environment=prod", 422),
+            ("repo=octo/demo&environment=", 422),
+            ("repo=other/demo&environment=prod", 403),
+        ] {
+            assert_eq!(
+                http(
+                    &app,
+                    "PUT",
+                    &format!("{url}?{scope}"),
+                    &admin,
+                    r#"{"value":"invalid"}"#
+                )
+                .await
+                .0,
+                status
+            );
+        }
+        let res = app
+            .clone()
+            .oneshot(
+                Request::put(format!("{url}?repo=octo/demo&enviroment=prod"))
+                    .header("authorization", &admin)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"value":"invalid"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400);
+
+        ok(
+            &app,
+            "PUT",
+            &format!("{url}?repo=octo/demo&environment=Prod"),
+            &admin,
+            r#"{"value":"only-production"}"#,
+        )
+        .await;
+        for scope in [
+            "",
+            "?repo=octo/demo",
+            "?repo=octo/demo&environment=staging",
+            "?repo=octo/another&environment=prod",
+        ] {
+            let v = ok(
+                &app,
+                "GET",
+                &format!("{root}/{resource}{scope}"),
+                &admin,
+                "",
+            )
+            .await;
+            assert_eq!(v["entries"], json!([]));
+        }
+        let v = ok(
+            &app,
+            "GET",
+            &format!("{root}/{resource}?repo=octo/demo&environment=PROD"),
+            &admin,
+            "",
+        )
+        .await;
+        let expected = if resource == "secrets" {
+            json!({"name":name})
+        } else {
+            json!({"name":name, "value":"only-production"})
+        };
+        assert_eq!(v["entries"], json!([expected]));
+    }
+    let runner = register(&app).await;
+    ok(
+        &app,
+        "POST",
+        "/api/orgs/octo/runs",
+        &admin,
+        json!({"workflow":"jobs: {build: {runs-on: self-hosted, steps: [{run: echo ready}]}}",
+               "event":{"name":"push","repo":"octo/demo"}})
+        .to_string(),
+    )
+    .await;
+    let (message, _) = delivered_job(&app, &runner).await;
+    assert!(message["variables"].get("DEPLOY_KEY").is_none());
+    assert!(!message.to_string().contains("only-production"));
+    host.stop.request();
+    host.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn secret_rotation_preserves_an_unacknowledged_delivery_and_repo_values_shadow_org_values() {
     let host = Host::open(true).await.unwrap();
     let configured = |checkout: &str| {

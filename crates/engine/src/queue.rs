@@ -359,7 +359,7 @@ pub enum State {
     Namespace(u64),
     #[keyed(String, most = 65536)]
     Grant(crate::accounts::Grant),
-    #[keyed(String, most = 65536)]
+    #[keyed(crate::workspace::SettingsScope, most = 65536)]
     Settings(crate::workspace::Settings),
     #[keyed(String, most = 65536)]
     Started(i64),
@@ -404,7 +404,7 @@ pub enum Selection {
     Stores,
     Connections,
     Account(crate::accounts::Lookup),
-    Settings(String),
+    Settings(crate::workspace::SettingsScope),
     History {
         #[serde(default)]
         active: bool,
@@ -1270,7 +1270,7 @@ fn pickup(
     backend: brokkr_agent::Backend,
     now: i64,
 ) -> Result<(Then<Queue>, Reply)> {
-    use crate::workspace::DeliveryWorkspace;
+    use crate::workspace::{DeliveryWorkspace, SettingsScope};
     let Some(credential) = items.get(State::RUNNER, runner) else {
         return Ok((Then::new(), Reply::Unregistered));
     };
@@ -1313,12 +1313,12 @@ fn pickup(
     } else {
         let workspace = DeliveryWorkspace::Layers {
             organization: items
-                .get(State::SETTINGS, &String::new())
+                .get(State::SETTINGS, &SettingsScope::Organization)
                 .cloned()
                 .unwrap_or_default(),
             defaults: defaults.cloned(),
             repository: items
-                .get(State::SETTINGS, &repo)
+                .get(State::SETTINGS, &SettingsScope::Repository(repo.clone()))
                 .cloned()
                 .unwrap_or_default(),
         };

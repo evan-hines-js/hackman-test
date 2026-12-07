@@ -13,7 +13,7 @@ use axum::{
 use brokkr_engine::{
     knowledge::{Catalog, Document, GitRevision, Source, valid_id, validate_records},
     queue::{Operation, Selection, View},
-    workspace::{Kind, Update},
+    workspace::{Kind, SettingsScope, Update},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -211,17 +211,17 @@ async fn save(
     .await?;
     Ok(Json(json!({"revision":digest})))
 }
-fn binding(s: &Api, org: &str, endpoint: &str, name: &str) -> Result<(String, Vec<u8>)> {
+fn binding(s: &Api, org: &str, endpoint: &str, name: &str) -> Result<(SettingsScope, Vec<u8>)> {
     if !valid_id(name) {
         return Err(bad("invalid bundle name"));
     }
     let Some(KnowledgeEndpoint::Https(url)) = endpoints(s, org)?.get(endpoint) else {
         return Err(bad("select an approved HTTPS endpoint"));
     };
-    let scope = format!(
-        "/knowledge/{endpoint}/{}",
-        brando_crypto::sha256_hex(url.as_str().as_bytes())
-    );
+    let scope = SettingsScope::Knowledge {
+        endpoint: endpoint.to_owned(),
+        origin_digest: brando_crypto::sha256_hex(url.as_str().as_bytes()),
+    };
     let aad = serde_json::to_vec(&(org, &scope, name)).map_err(unavailable)?;
     Ok((scope, aad))
 }
@@ -259,7 +259,7 @@ async fn remove_bundle(
 async fn store_bundle(
     s: &Api,
     org: &str,
-    scope: String,
+    scope: SettingsScope,
     name: String,
     value: Option<String>,
 ) -> Result<StatusCode> {

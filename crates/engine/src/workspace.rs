@@ -7,6 +7,41 @@ use held_size::HeldSize;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A setting belongs to exactly one scope, including in the actor key and
+/// authenticated encryption context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeldSize)]
+pub enum SettingsScope {
+    Organization,
+    Repository(String),
+    Environment {
+        repository: String,
+        name: EnvironmentName,
+    },
+    Knowledge {
+        endpoint: String,
+        origin_digest: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeldSize)]
+#[serde(try_from = "String")]
+pub struct EnvironmentName(String);
+
+impl TryFrom<String> for EnvironmentName {
+    type Error = anyhow::Error;
+
+    fn try_from(name: String) -> Result<Self> {
+        let name = name.to_lowercase();
+        ensure!(
+            !name.trim().is_empty()
+                && name.chars().count() <= 255
+                && !name.chars().any(char::is_control),
+            "invalid deployment environment name"
+        );
+        Ok(Self(name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Kind {
     Secret,
@@ -56,7 +91,7 @@ pub enum Update {
         sealed: Option<String>,
     },
     Set {
-        scope: String,
+        scope: SettingsScope,
         kind: Kind,
         name: String,
         value: Option<String>,

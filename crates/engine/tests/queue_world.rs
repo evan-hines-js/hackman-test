@@ -370,6 +370,54 @@ async fn queue_world_preserves_leases_and_terminal_results_across_replay() {
 }
 
 #[tokio::test]
+async fn rotating_an_environment_secret_during_replay_never_changes_a_repository_delivery() {
+    use brokkr_engine::workspace::{DeliveryWorkspace, Kind, SettingsScope, Update};
+
+    let mut world = QueueWorld::default();
+    let repo = "0/demo".to_owned();
+    let environment = SettingsScope::Environment {
+        repository: repo.clone(),
+        name: "Production".to_owned().try_into().unwrap(),
+    };
+    let setting = |scope, value: Option<&str>| {
+        Operation::Workspace(Update::Set {
+            scope,
+            kind: Kind::Secret,
+            name: "DEPLOY_KEY".into(),
+            value: value.map(str::to_owned),
+        })
+    };
+    world
+        .issue(
+            0,
+            setting(SettingsScope::Repository(repo), Some("repo-ciphertext")),
+        )
+        .unwrap();
+    world
+        .issue(0, setting(environment.clone(), Some("env-first")))
+        .unwrap();
+    world.step(&Action::Start(0)).await.unwrap();
+    world.step(&Action::Poll(0, 0)).await.unwrap();
+    for value in [Some("env-second"), None] {
+        world.issue(0, setting(environment.clone(), value)).unwrap();
+        world.step(&Action::Restart).await.unwrap();
+        world.step(&Action::Poll(0, 0)).await.unwrap();
+        let held = HeldRows::of(world.orgs[0].rows.clone());
+        let items = state::items(&held);
+        let DeliveryWorkspace::Layers { repository, .. } =
+            items.get(State::DELIVERY, &job(0)).unwrap();
+        assert_eq!(repository.secrets["DEPLOY_KEY"], "repo-ciphertext");
+        assert_eq!(
+            items
+                .get(State::SETTINGS, &environment)
+                .and_then(|s| s.secrets.get("DEPLOY_KEY"))
+                .map(String::as_str),
+            value
+        );
+    }
+}
+
+#[tokio::test]
 async fn workflow_concurrency_keeps_the_documented_pending_set_across_replay() {
     let event = serde_json::json!({"repo":"octo/demo","ref":"refs/heads/main"});
     for (options, count, winners) in [
