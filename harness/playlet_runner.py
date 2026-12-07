@@ -63,7 +63,19 @@ def kubernetes(tenant, token):
     gateway = spec["initContainers"][0]
     if cache := os.getenv("BROKKR_QUALIFICATION_IMAGE_CACHE_CLAIM"):
         spec["volumes"].append({"name": "image-cache", "persistentVolumeClaim": {"claimName": cache}})
-        gateway["volumeMounts"].append({"name": "image-cache", "mountPath": "/state/vm/images"})
+        # OpenShell atomically renames staged disks into the per-job VM state.
+        # Seed that filesystem before startup so staging and publication share a mount.
+        spec["initContainers"].insert(0, {
+            "name": "seed-images", "image": gateway["image"], "securityContext": gateway["securityContext"],
+            "command": ["sh", "-ec", """umask 077
+mkdir -p /state/vm/images
+for image in /seed/sandbox-bootstrap-rootfs-* /seed/sandbox-prepared-rootfs-*; do
+  [ -d "$image" ] || continue
+  cp -R --reflink=auto --sparse=always "$image" /state/vm/images/
+done"""],
+            "volumeMounts": [{"name": "state", "mountPath": "/state"},
+                             {"name": "image-cache", "mountPath": "/seed", "readOnly": True}],
+        })
     # The gateway's KVM resource request restricts placement to nodes serving the device.
     spec["nodeSelector"] = {"kubernetes.io/arch": "amd64", "pledge.io/workers": "true"}
     gateway["resources"]["requests"]["ephemeral-storage"] = "6Gi"

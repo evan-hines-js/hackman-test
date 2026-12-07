@@ -17,9 +17,9 @@ class PlayletPoolTest(unittest.TestCase):
                 spec = json.loads(kube.call_args.kwargs["input"])["spec"]
         volume = next(v for v in spec["volumes"] if "persistentVolumeClaim" in v)
         self.assertEqual(volume["persistentVolumeClaim"]["claimName"], "test-images")
-        mounts = [(c["name"], m["mountPath"]) for c in spec["initContainers"] + spec["containers"]
+        mounts = [(c["name"], m["mountPath"], m.get("readOnly")) for c in spec["initContainers"] + spec["containers"]
                   for m in c["volumeMounts"] if m["name"] == volume["name"]]
-        self.assertEqual(mounts, [("gateway", "/state/vm/images")])
+        self.assertEqual(mounts, [("seed-images", "/seed", True)])
         self.assertIn({"name": "state", "emptyDir": {}}, spec["volumes"])
 
     def test_vm_identity_matches_the_gateway_primary_identity(self):
