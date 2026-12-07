@@ -1,0 +1,31 @@
+on: push
+jobs:
+  build:
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  build2:
+    environment: ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  build3:
+    environment:
+      name: myenv
+      url: http://localhost
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  build4:
+    environment: ${{ inputs.env }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  build5:
+    environment:
+      name: ${{ inputs.env }}
+      url: http://localhost
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
