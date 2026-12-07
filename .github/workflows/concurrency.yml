@@ -1,0 +1,30 @@
+on: push
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - run: echo hi
+        continue-on-error: true
+    concurrency:
+      group: ${{ github.ref }}
+      cancel-in-progress: true
+  build2:
+    runs-on: linux
+    concurrency: ci-${{ github.ref }}
+  build3:
+    runs-on: linux
+    concurrency: staging
+  build4:
+    runs-on: macos-latest
+    concurrency:
+      group: ref
+      cancel-in-progress: ${{ github.ref }}
+  build5:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy
+      queue: max

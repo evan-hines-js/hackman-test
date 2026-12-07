@@ -1,0 +1,19 @@
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency: foo
+    steps:
+      - run: echo hi
+  build2:
+    strategy:
+      matrix:
+        include:
+          - runs-on: ubuntu-latest
+            concurrency: ubuntu
+          - runs-on: windows-latest
+            concurrency: windows
+    runs-on: ${{ matrix.runs-on }}
+    cancel-timeout-minutes: ${{ matrix.concurrency }}
+    steps:
+      - run: echo hi
