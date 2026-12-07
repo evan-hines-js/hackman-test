@@ -16,10 +16,10 @@ on:
         default: '["self-hosted"]'
 jobs:
   job:
-    name: Check count ${{ inputs.count || 0 }}
+    name: Check count ${{ inputs.count }}
     if: ${{ !inputs.enabled && inputs.count == 7 }}
-    runs-on: ${{ fromJSON(inputs.labels || '["self-hosted"]') }}
-    timeout-minutes: ${{ inputs.count || 2 }}
+    runs-on: ${{ fromJSON(inputs.labels) }}
+    timeout-minutes: ${{ inputs.count }}
     continue-on-error: ${{ inputs.enabled == true }}
     steps:
       - name: Check typed inputs

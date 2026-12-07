@@ -54,28 +54,49 @@ impl brokkr_engine::calls::Resolver for FixtureRepo {
 }
 #[tokio::test]
 async fn every_runtime_fixture_is_admitted() {
-    let mut gaps = std::collections::BTreeSet::new();
+    use brokkr_engine::{artifacts::Chunk, workflow::JobSpec};
+    use std::collections::BTreeMap;
+
+    let inventory: serde_json::Value =
+        serde_json::from_str(include_str!("../../../harness/expected.json")).unwrap();
     for path in std::fs::read_dir("../../conformance").unwrap() {
         let path = path.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
         let yaml = std::fs::read_to_string(&path).unwrap();
-        let event = serde_json::json!({"name":"push","repo":"octo/checkout-demo","sha":"1111111111111111111111111111111111111111"});
-        let plan = brokkr_engine::calls::compile(&yaml, &event, &FixtureRepo).await;
-        let Ok(plan) = plan else {
-            gaps.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
-            continue;
-        };
-        let restored = niro::compile(niro::Xml::new(plan.process_xml())).unwrap();
-        if let Ok(process) = Workflow::parse(&yaml)
-            .and_then(|w| w.plan())
-            .and_then(|j| Process::compile(&j))
-        {
-            assert_eq!(process.definition, restored, "{}", path.display());
+        let case = &inventory[name];
+        let mut event = case["event"].clone();
+        if case["needs_git_repo"] == true {
+            // The live harness supplies the commit of its seeded checkout at dispatch.
+            event["sha"] = "1".repeat(40).into();
         }
+        let plan = brokkr_engine::calls::compile(&yaml, &event, &FixtureRepo)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        let mut blobs = BTreeMap::new();
+        let prepared = plan
+            .prepare(|bytes| {
+                let sha = brando_crypto::sha256_hex(&bytes);
+                let chunk = Chunk {
+                    sha: sha.clone(),
+                    bytes: bytes.len() as u64,
+                };
+                blobs.insert(sha, bytes);
+                std::future::ready(Ok(chunk))
+            })
+            .await
+            .unwrap();
+        let jobs: Vec<JobSpec> = prepared
+            .jobs
+            .iter()
+            .map(|job| serde_json::from_slice(&blobs[&job.header.source.spec.sha]).unwrap())
+            .collect();
+        let restored = niro::compile(niro::Xml::new(&prepared.xml)).unwrap();
+        assert_eq!(
+            Process::compile(&jobs).unwrap().definition,
+            restored,
+            "{name}"
+        );
     }
-    assert!(
-        gaps.is_empty(),
-        "runtime fixtures rejected before runner dispatch: {gaps:?}"
-    );
 }
 
 #[test]
@@ -357,6 +378,34 @@ fn bpmn_and_typed_jobs_compile_to_the_same_definition() {
         .unwrap();
     let current = Process::compile(&jobs).unwrap();
     assert_eq!(reference, current.definition);
+}
+
+#[tokio::test]
+async fn dispatch_inputs_gate_the_job_after_replay() {
+    let workflow = include_str!("../../../conformance/00083_workflow_dispatch_inputs.yaml");
+    for (enabled, count, expected) in [
+        ("false", "7", true),
+        ("true", "7", false),
+        ("false", "8", false),
+    ] {
+        let event = serde_json::json!({
+            "repo": "octo/demo", "name": "workflow_dispatch", "inputs": {"enabled": enabled, "count": count}
+        });
+        let compiled = brokkr_engine::calls::compile(workflow, &event, &FixtureRepo)
+            .await
+            .unwrap();
+        let xml = compiled.process_xml();
+        let process = Process {
+            definition: niro::compile(niro::Xml::new(xml)).unwrap(),
+            xml: xml.into(),
+        };
+        let mut execution = Simulation::new(&process);
+        execution
+            .apply(brokkr_engine::runtime::start(1).unwrap(), 0)
+            .unwrap();
+        execution.restore();
+        assert_eq!(execution.open(0).unwrap(), expected);
+    }
 }
 
 #[test]
