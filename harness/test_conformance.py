@@ -36,6 +36,7 @@ class PlayletPoolTest(unittest.TestCase):
 class RunObservationTest(unittest.TestCase):
     def test_polling_the_same_run_recovers_from_transport_timeouts(self):
         import socket
+        import ssl
         from urllib.error import HTTPError, URLError
         from unittest.mock import Mock, patch
         from conformance import Tenant
@@ -43,11 +44,11 @@ class RunObservationTest(unittest.TestCase):
         tenant = object.__new__(Tenant)
         tenant.observe = None
         done = {"status": "completed", "conclusion": "success"}
-        tenant.call = Mock(side_effect=[URLError(socket.timeout()), ConnectionResetError(),
+        tenant.call = Mock(side_effect=[URLError(socket.timeout()), URLError(ssl.SSLEOFError()), ConnectionResetError(),
                                         HTTPError("/run", 502, "upstream unavailable", {}, None), done])
         with patch("conformance.time.sleep"):
             self.assertEqual(tenant.wait("/run"), done)
-        self.assertEqual([call.args for call in tenant.call.call_args_list], [("/run",)] * 4)
+        self.assertEqual([call.args for call in tenant.call.call_args_list], [("/run",)] * 5)
         tenant.call = Mock(side_effect=URLError("invalid transport configuration"))
         with self.assertRaises(URLError):
             tenant.wait("/run")

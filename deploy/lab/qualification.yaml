@@ -54,6 +54,7 @@ spec:
             - {name: PYTHONSAFEPATH, value: "1"}
             - {name: QUALIFICATION_STATE, value: /state}
             - {name: BROKKR_URL, value: "https://brokkr.demo.faultdomain.io"}
+            - {name: BROKKR_ADMIN_URL, value: "http://brokkr"}
             - {name: QUALIFICATION_POD, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
             - {name: QUALIFICATION_POD_UID, valueFrom: {fieldRef: {fieldPath: metadata.uid}}}
             - {name: BROKKR_CONFIG, value: /broker/config.json}

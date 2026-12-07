@@ -12,6 +12,7 @@ import re
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -161,11 +162,11 @@ class Tenant:
         while time.monotonic() < deadline:
             try:
                 last = self.call(run)
-            except (error.URLError, socket.timeout, ConnectionError) as exc:
+            except (error.URLError, socket.timeout, ConnectionError, ssl.SSLEOFError) as exc:
                 if isinstance(exc, error.HTTPError):
                     if exc.code not in (502, 503, 504):
                         raise
-                elif not isinstance(getattr(exc, "reason", exc), (TimeoutError, socket.timeout, ConnectionError)):
+                elif not isinstance(getattr(exc, "reason", exc), (TimeoutError, socket.timeout, ConnectionError, ssl.SSLEOFError)):
                     raise
                 # Poll the same run through transient broker unavailability. A
                 # persistent outage still fails at the original overall deadline.
