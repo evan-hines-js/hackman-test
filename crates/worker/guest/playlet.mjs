@@ -12,7 +12,9 @@ const service = process.argv[2];
 const program = services.get(service);
 if (!program) throw Error("Unknown Playlet service");
 const { input } = JSON.parse(fs.readFileSync(0, "utf8"));
-const child = spawn(process.execPath, [fileURLToPath(new URL(program, import.meta.url)), "--progress"], {
+const args = [fileURLToPath(new URL(program, import.meta.url)), "--progress"];
+if (service === "workflow") args.push("--command");
+const child = spawn(process.execPath, args, {
   stdio: ["pipe", "pipe", "inherit", "pipe"],
 });
 const exit = once(child, "close");

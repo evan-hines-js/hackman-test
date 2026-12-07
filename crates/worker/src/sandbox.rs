@@ -8,13 +8,6 @@ pub enum Workload {
 }
 
 impl Workload {
-    fn command(&self) -> (&'static str, Value) {
-        match self {
-            Self::Workflow(body) => ("workflow", body.clone()),
-            Self::Agent(input) => ("agent", json!(input)),
-        }
-    }
-
     fn complete(&self, response: Value) -> Result<Value> {
         match self {
             Self::Workflow(_) => {
@@ -63,7 +56,7 @@ pub async fn run(
     profile: brokkr_agent::policy::WorkerProfile,
     log: &crate::JobLog,
 ) -> Result<Value> {
-    let (service, input) = workload.command();
+    let task_id = crate::string(job, "jobId")?.to_owned();
     let seconds = job["brokkrTimeoutSeconds"]
         .as_u64()
         .context("missing job timeout")?;
@@ -78,16 +71,19 @@ pub async fn run(
         playlet::GatewayTarget::from_env()?,
     )?;
     let log = log.clone();
-    let workflow = matches!(workload, Workload::Workflow(_));
-    let completed = executor
+    let service = match &workload {
+        Workload::Workflow(_) => "workflow",
+        Workload::Agent(_) => "agent",
+    };
+    let session_id = task_id.clone();
+    executor
         .attempt()
-        .execute(
+        .with_service(
             service,
-            crate::string(job, "jobId")?,
-            playlet::Invocation::Service(&input),
+            &session_id,
             move |event| {
                 if let Some(activity) = event.strip_prefix("Workload progress ") {
-                    let text = if workflow {
+                    let text = if service == "workflow" {
                         workflow_progress(activity)
                     } else {
                         activity_message(activity.as_bytes())
@@ -99,6 +95,13 @@ pub async fn run(
                     log.write(event);
                 }
             },
+            move |session| Box::pin(async move {
+                let response = match &workload {
+                    Workload::Workflow(job) => run_steps(session, &task_id, job, timeout).await?,
+                    Workload::Agent(input) => command(session, &task_id, &json!(input), timeout).await?,
+                };
+                workload.complete(response).map_err(playlet::RunError::Output)
+            }),
         )
         .await
         .map_err(|error| {
@@ -106,10 +109,61 @@ pub async fn run(
                 return anyhow::Error::new(StageError("OpenShell could not provision the sandbox. Give platform ops the reference below to inspect the gateway events.")).context(error);
             }
             anyhow::Error::new(error)
-        })?;
-    let report = completed.report;
-    ensure!(report.failure_message().is_none(), "sandbox task failed");
-    workload.complete(report.data().context("missing sandbox result")?.clone())
+        })
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum JobCommand {
+    Prepare,
+    Step { index: usize },
+    Finish,
+}
+
+async fn run_steps(
+    session: &mut playlet::ServiceSession,
+    id: &str,
+    job: &Value,
+    timeout: std::num::NonZeroU32,
+) -> Result<Value, playlet::RunError> {
+    let steps = job["steps"]
+        .as_array()
+        .context("missing job steps")
+        .map_err(playlet::RunError::Dispatch)?;
+    let mut state = Value::Null;
+    let commands = std::iter::once(JobCommand::Prepare)
+        .chain((0..steps.len()).map(|index| JobCommand::Step { index }));
+    for (sequence, phase) in commands.enumerate() {
+        let request = json!({"job":job, "command":phase, "state":state});
+        let mut reply = command(session, &format!("{id}/{sequence}"), &request, timeout).await?;
+        state = reply
+            .get_mut("state")
+            .filter(|s| s.is_object())
+            .map(Value::take)
+            .context("missing job command state")
+            .map_err(playlet::RunError::Output)?;
+    }
+    let finish = json!({"job":job, "command":JobCommand::Finish, "state":state});
+    command(session, &format!("{id}/finish"), &finish, timeout).await
+}
+
+async fn command(
+    session: &mut playlet::ServiceSession,
+    id: &str,
+    input: &Value,
+    timeout: std::num::NonZeroU32,
+) -> Result<Value, playlet::RunError> {
+    let report = session.execute(id, input, timeout).await?.report;
+    if report.failure_message().is_some() {
+        return Err(playlet::RunError::Output(anyhow::anyhow!(
+            "sandbox task failed"
+        )));
+    }
+    report
+        .data()
+        .cloned()
+        .context("missing sandbox result")
+        .map_err(playlet::RunError::Output)
 }
 
 fn workflow_progress(payload: &str) -> Option<String> {

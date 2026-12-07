@@ -7,21 +7,24 @@ import { truthy } from "@actions/expressions/result";
 import { parse } from "yaml";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
-const job = JSON.parse(fs.readFileSync(0, "utf8"));
+const request = JSON.parse(fs.readFileSync(0, "utf8"));
+const managed = process.argv.includes("--command");
+const job = managed ? request.job : request;
+const state = managed ? request.state : undefined;
 const workspace = process.env.GITHUB_WORKSPACE || "/sandbox";
 const tempParent = process.env.RUNNER_TEMP || "/tmp";
 if (!path.isAbsolute(workspace) || !path.isAbsolute(tempParent))
   throw Error("Runner workspace and temporary directory must be absolute");
 fs.mkdirSync(tempParent, {recursive: true});
-const runnerTemp = fs.mkdtempSync(path.join(tempParent, "gha-"));
+const runnerTemp = state?.runnerTemp ?? fs.mkdtempSync(path.join(tempParent, "gha-"));
 const home = path.join(runnerTemp, "home");
 for (const dir of [workspace, home]) fs.mkdirSync(dir, { recursive: true });
 
-const records = [];
-const posts = [];
-const continuation = job.continuation;
+const records = state?.records ?? [];
+const posts = state?.posts ?? [];
+const continuation = state ?? job.continuation;
 let failed = continuation?.failed ?? false;
-let unsupported = false;
+let unsupported = state?.unsupported ?? false;
 
 function contextValue(v) {
   if (v?.t === 2)
@@ -316,11 +319,11 @@ function containerArgs(input) {
   return args;
 }
 const needsContainers = Boolean(job.jobContainer || job.jobServiceContainers);
-const serviceIds = [];
+const serviceIds = state?.serviceIds ?? [];
 const networkName = "gha-" + job.jobId;
-let networkCreated = false;
-let jobContainerId;
-let setupError;
+let networkCreated = state?.networkCreated ?? false;
+let jobContainerId = state?.jobContainerId;
+let setupError = state?.setupError;
 async function docker(args, env = environment) {
   const result = await execute(["docker", ...args], workspace, env);
   if (result.status !== 0) throw Error(result.log || "Docker command failed");
@@ -565,7 +568,7 @@ async function runAction(step, inputs, env, record, depth) {
     posts.push({
       node: "/usr/local/bin/" + runs.using,
       script: entrypoint(runs.post),
-      condition:runs["post-if"] || "always()", record,
+      condition:runs["post-if"] || "always()", recordId: record.id,
       env,
     });
   return executeStep(
@@ -598,47 +601,53 @@ const defaults =
   Object.assign({}, ...(job.defaults || []).map(value)).run || {};
 // Published JavaScript actions can register a job setup hook. Each use owns its
 // state, including when a job references the same action more than once.
-const setup = new Map();
-if (needsContainers) {
-  ctx.env = {...environment,...jobEnv};
-  try { await startJobContainers(); }
-  catch (error) { setupError = mask(error.message); failed = true; }
+const setup = new Map(state?.setup);
+if (state) {
+  ctx.job = state.jobContext;
+  ctx.env = state.envContext;
 }
-for (const step of job.steps) {
-  if (setupError || step.reference.repositoryType !== "GitHub") continue;
-  try {
-    const {metadata, entrypoint} = await actionMetadata(step.reference);
-    const {runs} = metadata;
-    if (!runs.pre) continue;
-    if (!["node20","node24"].includes(runs.using))
-      throw Error("Unsupported pre-action runtime " + runs.using);
-    ctx.env = {...environment, ...jobEnv};
-    if (!truthy(evaluate(runs["pre-if"] || "always()"))) continue;
-    const files = commands();
-    const env = {...ctx.env, ...value(step.environment), ...files};
-    const inputs = value(step.inputs) || {};
-    for (const [key, spec] of Object.entries(metadata.inputs || {}))
-      env["INPUT_" + key.toUpperCase().replaceAll(" ", "_")] = inputs[key] ?? template(spec.default ?? "");
-    const result = await executeStep(["/usr/local/bin/" + runs.using, entrypoint(runs.pre)], workspace, env);
-    Object.assign(jobEnv, fileCommands(files.GITHUB_ENV));
-    const extra = fs.readFileSync(files.GITHUB_PATH, "utf8").trim();
-    if (extra) jobEnv.PATH = extra.split("\n").reverse().join(":") + ":" + env.PATH;
-    setup.set(step, {result, state:files.GITHUB_STATE});
-    if (result.status !== 0) failed = true;
-  } catch (error) {
-    setup.set(step, {result:{status:1, log:error.message}});
-    failed = true;
+async function prepareJob() {
+  if (needsContainers) {
+    ctx.env = {...environment,...jobEnv};
+    try { await startJobContainers(); }
+    catch (error) { setupError = mask(error.message); failed = true; }
+  }
+  for (const step of job.steps) {
+    if (setupError || step.reference.repositoryType !== "GitHub") continue;
+    try {
+      const {metadata, entrypoint} = await actionMetadata(step.reference);
+      const {runs} = metadata;
+      if (!runs.pre) continue;
+      if (!["node20","node24"].includes(runs.using))
+        throw Error("Unsupported pre-action runtime " + runs.using);
+      ctx.env = {...environment, ...jobEnv};
+      if (!truthy(evaluate(runs["pre-if"] || "always()"))) continue;
+      const files = commands();
+      const env = {...ctx.env, ...value(step.environment), ...files};
+      const inputs = value(step.inputs) || {};
+      for (const [key, spec] of Object.entries(metadata.inputs || {}))
+        env["INPUT_" + key.toUpperCase().replaceAll(" ", "_")] = inputs[key] ?? template(spec.default ?? "");
+      const result = await executeStep(["/usr/local/bin/" + runs.using, entrypoint(runs.pre)], workspace, env);
+      Object.assign(jobEnv, fileCommands(files.GITHUB_ENV));
+      const extra = fs.readFileSync(files.GITHUB_PATH, "utf8").trim();
+      if (extra) jobEnv.PATH = extra.split("\n").reverse().join(":") + ":" + env.PATH;
+      setup.set(step.id, {result, state:files.GITHUB_STATE});
+      if (result.status !== 0) failed = true;
+    } catch (error) {
+      setup.set(step.id, {result:{status:1, log:error.message}});
+      failed = true;
+    }
   }
 }
-for (const step of job.steps) {
-  const pre = setup.get(step);
+async function runStep(step) {
+  const pre = setup.get(step.id);
   const record = { id: step.id, result: "Skipped", log: mask(pre?.result.log || "") };
   records.push(record);
   try {
     ctx.env = { ...jobEnv, ...environment };
     if (setupError) throw Error(setupError);
     if (pre && pre.result.status !== 0) throw Error(pre.result.log);
-    if (!truthy(evaluate(step.condition))) continue;
+    if (!truthy(evaluate(step.condition))) return;
     stepDeadline = step.timeoutInMinutes ? Date.now() + Number(value(step.timeoutInMinutes)) * 60000 : undefined;
     event({type:"started"});
     const files = commands();
@@ -693,30 +702,67 @@ for (const step of job.steps) {
     event({type:"finished", state:record.result});
   }
 }
-stepDeadline = undefined;
-for (const post of posts.reverse()) {
-  if (!truthy(evaluate(post.condition))) continue;
-  const env = { ...post.env };
-  for (const [key, val] of Object.entries(fileCommands(env.GITHUB_STATE)))
-    env["STATE_" + key] = val;
-  const result = await executeStep([post.node, post.script], workspace, env);
-  post.record.log += mask(result.log);
-  if (result.status !== 0) { failed = true; post.record.result = "Failed"; }
+async function finishJob() {
+  stepDeadline = undefined;
+  for (const post of posts.reverse()) {
+    if (!truthy(evaluate(post.condition))) continue;
+    const env = { ...post.env };
+    for (const [key, val] of Object.entries(fileCommands(env.GITHUB_STATE)))
+      env["STATE_" + key] = val;
+    const result = await executeStep([post.node, post.script], workspace, env);
+    const record = records.find(r => r.id === post.recordId);
+    record.log += mask(result.log);
+    if (result.status !== 0) { failed = true; record.result = "Failed"; }
+  }
+  if (needsContainers) {
+    for (const id of [jobContainerId,...serviceIds].filter(Boolean)) await docker(["rm","-f",id]);
+    if (networkCreated) await docker(["network","rm",networkName]);
+  }
+  const outputs = value(job.jobOutputs) || {};
+  for (const [k, v] of Object.entries(outputs))
+    if (mask(String(v)) !== String(v)) delete outputs[k];
+  return {
+      done: true,
+      records,
+      ...(job.saveContinuation ? {continuation:{failed,steps:ctx.steps,env:jobEnv,masks:[...masks]}} : {}),
+      outputs,
+      unsupported,
+      result: failed ? "Failed" : "Succeeded",
+  };
 }
-if (needsContainers) {
-  for (const id of [jobContainerId,...serviceIds].filter(Boolean)) await docker(["rm","-f",id]);
-  if (networkCreated) await docker(["network","rm",networkName]);
+
+function checkpoint() {
+  return {
+    runnerTemp, records, posts, failed, unsupported, steps:ctx.steps, masks:[...masks],
+    env:jobEnv, envContext:ctx.env, jobContext:ctx.job, setup:[...setup], setupError,
+    networkCreated, serviceIds, jobContainerId,
+  };
 }
-const outputs = value(job.jobOutputs) || {};
-for (const [k, v] of Object.entries(outputs))
-  if (mask(String(v)) !== String(v)) delete outputs[k];
-process.stdout.write(
-  JSON.stringify({
-    done: true,
-    records,
-    ...(job.saveContinuation ? {continuation:{failed,steps:ctx.steps,env:jobEnv,masks:[...masks]}} : {}),
-    outputs,
-    unsupported,
-    result: failed ? "Failed" : "Succeeded",
-  }) + "\n",
-);
+
+async function dispatch() {
+  if (!managed) {
+    await prepareJob();
+    for (const step of job.steps) await runStep(step);
+    return finishJob();
+  }
+  switch (request.command.kind) {
+    case "prepare":
+      if (state) throw Error("Unexpected state on job preparation");
+      await prepareJob();
+      break;
+    case "step": {
+      const index = request.command.index;
+      if (!state || !Number.isInteger(index) || index !== records.length || !job.steps[index])
+        throw Error("Step does not follow the completed job prefix");
+      await runStep(job.steps[index]);
+      break;
+    }
+    case "finish":
+      if (!state || records.length !== job.steps.length) throw Error("Job still has outstanding steps");
+      return finishJob();
+    default: throw Error("Unknown job command");
+  }
+  return {state:checkpoint()};
+}
+
+process.stdout.write(JSON.stringify(await dispatch()) + "\n");
