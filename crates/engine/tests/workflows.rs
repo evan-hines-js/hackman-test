@@ -280,18 +280,21 @@ jobs:
     runs-on: local
     steps: [{run: build}]
   publish:
-    if: github.repository == 'octo/app'
+    if: CONDITION
     needs: build
     runs-on: local
     steps: [{run: publish}]
 "#;
-    for (repo, build_passed, should_publish) in [
-        ("octo/app", true, true),
-        ("octo/app", false, false),
-        ("octo/fork", true, false),
+    for (guard, repo, build_passed, should_publish) in [
+        ("github.repository == 'octo/app'", "octo/app", true, true),
+        ("github.repository == 'octo/app'", "octo/app", false, false),
+        ("github.repository == 'octo/app'", "octo/fork", true, false),
+        ("release ${{ false }}", "octo/app", true, true),
+        ("release ${{ false }}", "octo/app", false, false),
+        ("${{ false }}", "octo/app", true, false),
     ] {
         let compiled = brokkr_engine::calls::compile(
-            workflow,
+            &workflow.replace("CONDITION", guard),
             &serde_json::json!({"repo":repo,"name":"push"}),
             &FixtureRepo,
         )
