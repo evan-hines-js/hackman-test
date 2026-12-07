@@ -8,7 +8,12 @@ jobs:
       - name: Timed step
         id: slow
         timeout-minutes: 1
-        run: sleep 85
+        run: |
+          probe=$(mktemp -d "$RUNNER_TEMP/timeout.XXXXXXXX")
+          printf '%s\n' "$probe" > "$GITHUB_WORKSPACE/timeout-probe"
+          date +%s > "$probe/start"
+          sleep 85
+          touch "$probe/completed"
         continue-on-error: true
       - name: Verify step timed out
         if: always()
@@ -16,4 +21,8 @@ jobs:
           OUTCOME: ${{ steps.slow.outcome }}
         run: |
           test "$OUTCOME" = failure || test "$OUTCOME" = cancelled
-          echo "Timed step did not finish successfully"
+          probe=$(cat "$GITHUB_WORKSPACE/timeout-probe")
+          elapsed=$(( $(date +%s) - $(cat "$probe/start") ))
+          test "$elapsed" -ge 50
+          test ! -f "$probe/completed"
+          echo "Next step observed the timeout before the command finished"

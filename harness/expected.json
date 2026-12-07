@@ -1628,7 +1628,7 @@
                         {
                             "conclusion": "success",
                             "log_contains": [
-                                "Timed step did not finish successfully"
+                                "Next step observed the timeout before the command finished"
                             ],
                             "name": "Verify step timed out"
                         }
