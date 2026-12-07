@@ -781,7 +781,7 @@ async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_del
             "/api/v1/repos/octo/demo/contents/.github/workflows",
             get(|Query(params): Query<HashMap<String, String>>| async move {
                 assert_eq!(params["ref"], SHA);
-                Json(json!([{"type":"file","name":"ci.yml"},{"type":"file","name":"build.yml"}]))
+                Json(json!([{"type":"file","name":"ci.yml"},{"type":"file","name":"build.yml"},{"type":"file","name":"a-invalid.yml"}]))
             }),
         )
         .route(
@@ -792,6 +792,7 @@ async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_del
                 assert_eq!(params["ref"], SHA);
                 assert_eq!(headers["authorization"], "token fixture-read-token");
                 match file.as_str() {
+                    "a-invalid.yml" => "on: [",
                     "ci.yml" => "on:\n  push:\n    branches: ['release/v[0-9]+']\n    paths: ['src/**/*.jsx?']\njobs:\n  call:\n    uses: ./.github/workflows/build.yml",
                     "build.yml" => "on: workflow_call\njobs:\n  verify:\n    runs-on: self-hosted\n    steps: [{run: echo connected}]",
                     _ => panic!("unexpected workflow"),
@@ -826,9 +827,13 @@ async fn signed_push_reads_matching_workflows_at_the_commit_and_deduplicates_del
             .body(Body::from(body.clone()))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), 200);
+        assert_eq!(res.status(), 422);
         let result: Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            result["errors"],
+            json!([{"workflow":"a-invalid.yml","status":422,"message":"invalid workflow file"}])
+        );
         assert_eq!(result["dispatched"], expected_runs);
         if expected_runs == 0 {
             continue;

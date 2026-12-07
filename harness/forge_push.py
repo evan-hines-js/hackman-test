@@ -22,6 +22,10 @@ def qualify(tenant, forge_api, forge_auth, forge_origin, webhook_origin=None):
         repo = api(forge_api + "/user/repos", "POST",
                    {"name": name, "auto_init": True, "private": False}, forge_auth)
         cleanup.callback(api, repo_api, "DELETE", auth=forge_auth)
+        # An unrelated broken workflow must not suppress the matching workflow on push.
+        api(repo_api + "/contents/.github/workflows/a-invalid.yml", "POST", {
+            "branch": repo["default_branch"], "message": "Add invalid sibling workflow",
+            "content": base64.b64encode(b"on: [").decode()}, forge_auth)
         connection = tenant.call("/repositories", "POST", {
             "origin": forge_origin, "repository": full_name, "webhook_secret": secret})
         cleanup.callback(tenant.call, "/connections/" + connection["id"], "DELETE")

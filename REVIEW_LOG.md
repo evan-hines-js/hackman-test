@@ -215,3 +215,9 @@ In the isolated Kubernetes qualification namespace the Docker rootless entrypoin
 ### Repository run navigation
 
 A Gitea push of commit `42c4d5ac074b8ae025c6d8bc315ddaf0f80141bc` produced stock run `007736d7-4fe7-1b67-d24c-6050229a461e`. Chromium opened the connected repository, selected Workflow runs, matched the revision, opened the workflow and its step log, checked the BPMN link, and navigated back to the repository's runs. The repository filter applies before pagination and shares the organization's history query. The workspace check passed. The browser, webhook, build and test receipts are under `repository-run-history/` in the qualification evidence directory.
+
+### Independent workflow files on the same push
+
+A malformed workflow sorted first used to abort the entire webhook. Signed push and repository dispatch now process each file at the pinned commit independently. The HTTP response retains the error status and identifies each failed file alongside the dispatched run IDs. The regression resubmits the same delivery and verifies that the matching workflow gets the same run ID.
+
+A real Gitea repository contained malformed `.github/workflows/a-invalid.yml` before installation of the push webhook. The next push added a valid workflow at commit `2699cdd945ce1dfc45b992a182c6e055f32d49e9`. The stock runner succeeded in run `3258deba-9a5b-093e-2828-1abd77994854`. Chromium opened the run and its logged revision from the repository page. Receipts and the passing workspace check are in `isolated-webhook-workflows/` under the qualification evidence directory.

@@ -123,7 +123,7 @@ async fn push(
     Path((org, id)): Path<(String, String)>,
     headers: HeaderMap,
     bytes: Bytes,
-) -> Result<Json<Value>> {
+) -> Result<(StatusCode, Json<Value>)> {
     let conn = &crate::connections::get(&s, &org, &id).await?;
     let (signature, kind) = if github(conn) {
         (
@@ -138,7 +138,7 @@ async fn push(
     };
     let body = verify(conn, signature, &bytes)?;
     if kind != Some("push") {
-        return Ok(Json(json!({"dispatched":0,"ignored":true})));
+        return Ok((StatusCode::OK, Json(json!({"dispatched":0,"ignored":true}))));
     }
     let full = field(&body["repository"], "full_name")?;
     bound(conn, full)?;
@@ -153,7 +153,7 @@ async fn dispatch(
     Path((org, id)): Path<(String, String)>,
     headers: HeaderMap,
     bytes: Bytes,
-) -> Result<Json<Value>> {
+) -> Result<(StatusCode, Json<Value>)> {
     let conn = &crate::connections::get(&s, &org, &id).await?;
     let signature = header(&headers, "x-hub-signature-256").and_then(|s| s.strip_prefix("sha256="));
     let body = verify(conn, signature, &bytes)?;
@@ -176,7 +176,7 @@ async fn trigger(
     conn: &Connection,
     h: &HeaderMap,
     event: Value,
-) -> Result<Json<Value>> {
+) -> Result<(StatusCode, Json<Value>)> {
     let sha = field(&event, "sha")?;
     if ![40, 64].contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad("invalid git revision"));
@@ -186,23 +186,41 @@ async fn trigger(
         .or_else(|| header(h, "idempotency-key"))
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let mut runs = vec![];
-    for name in workflow_names(s, conn, org, repo, sha).await? {
-        let yaml = workflow_file(s, conn, org, repo, sha, &name).await?;
+    let dispatch_file = async |name: &str| -> Result<Option<String>> {
+        let yaml = workflow_file(s, conn, org, repo, sha, name).await?;
         let wf = Workflow::parse(&yaml).map_err(|_| bad("invalid workflow file"))?;
-        if wf
+        if !wf
             .matches(&event)
             .map_err(|_| bad("invalid workflow filter"))?
         {
-            let key = format!("webhook/{repo}/{delivery}/{name}");
-            let mut invocation = event.clone();
-            invocation["workflow_path"] = json!(format!(".github/workflows/{name}"));
-            runs.push(
-                crate::api::dispatch(s, org, &key, yaml, &invocation, None, Some(conn)).await?,
-            );
+            return Ok(None);
+        }
+        let key = format!("webhook/{repo}/{delivery}/{name}");
+        let mut invocation = event.clone();
+        invocation["workflow_path"] = json!(format!(".github/workflows/{name}"));
+        crate::api::dispatch(s, org, &key, yaml, &invocation, None, Some(conn))
+            .await
+            .map(Some)
+    };
+    let mut runs = Vec::new();
+    let mut errors = Vec::new();
+    let mut status = StatusCode::OK;
+    for name in workflow_names(s, conn, org, repo, sha).await? {
+        match dispatch_file(&name).await {
+            Ok(Some(id)) => runs.push(id),
+            Ok(None) => {}
+            Err(Error(code, message)) => {
+                if status.is_success() || code.is_server_error() {
+                    status = code;
+                }
+                errors.push(json!({"workflow":name,"status":code.as_u16(),"message":message}));
+            }
         }
     }
-    Ok(Json(json!({"dispatched":runs.len(),"run_ids":runs})))
+    Ok((
+        status,
+        Json(json!({"dispatched":runs.len(),"run_ids":runs,"errors":errors})),
+    ))
 }
 
 pub(crate) fn workflow_name(name: &str) -> bool {
