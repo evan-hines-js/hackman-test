@@ -2,7 +2,7 @@ name: Supersede a running workflow
 on: push
 concurrency:
   group: qualification-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.sha != '1111111111111111111111111111111111111111' }}
 jobs:
   job:
     runs-on: self-hosted

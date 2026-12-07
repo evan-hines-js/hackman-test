@@ -205,14 +205,22 @@ pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> 
         .and_then(|text| text.trim().strip_prefix("${{"))
         .and_then(|text| text.strip_suffix("}}"))
         .ok_or_else(|| anyhow::anyhow!("expected a boolean or an Actions expression"))?;
-    let mut expr = Expr::parse(expression.trim())?;
-    let has_status_check =
-        bind_context(&mut expr, &[("github", github), ("matrix", matrix)], None)?;
-    ensure!(!has_status_check, "job settings cannot use status checks");
-    match expr.consteval() {
-        Some(github_actions_expressions::Evaluation::Boolean(b)) => Ok(b),
+    match setting(expression, &[("github", github), ("matrix", matrix)])? {
+        github_actions_expressions::Evaluation::Boolean(b) => Ok(b),
         _ => bail!("job setting requires a boolean result"),
     }
+}
+
+pub(crate) fn setting(
+    expression: &str,
+    contexts: &[(&str, &Value)],
+) -> Result<github_actions_expressions::Evaluation> {
+    let mut expr = Expr::parse(expression.trim())?;
+    ensure!(
+        !bind_context(&mut expr, contexts, None)?,
+        "settings cannot use status checks"
+    );
+    expr.consteval().context("unsupported Actions setting")
 }
 
 /// Bind values and report any explicit status check in the authored syntax tree.

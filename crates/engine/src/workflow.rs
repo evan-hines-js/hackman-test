@@ -226,14 +226,23 @@ struct Defaults {
     run: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PendingQueue {
+    #[default]
+    Single,
+    Max,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all_fields = "kebab-case")]
 pub(crate) enum Concurrency {
     Group(String),
     Options {
         group: String,
+        cancel_in_progress: Option<Value>,
         #[serde(default)]
-        cancel_in_progress: bool,
+        queue: PendingQueue,
     },
 }
 
@@ -244,42 +253,50 @@ impl Concurrency {
         workflow: &str,
         inputs: &Map,
     ) -> Result<crate::queue::RunGroup> {
-        let (source, replace) = match self {
-            Self::Group(group) => (group, false),
-            Self::Options {
-                group,
-                cancel_in_progress,
-            } => (group, *cancel_in_progress),
-        };
+        use crate::queue::{GroupPolicy, RunGroup};
         let repo = event["repo"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("concurrency requires a repository"))?;
-        let mut rest = source.as_str();
-        let mut key = String::new();
-        while let Some((text, expression)) = rest.split_once("${{") {
-            key.push_str(text);
-            let (expression, remaining) = expression
-                .split_once("}}")
-                .ok_or_else(|| anyhow::anyhow!("unclosed concurrency expression"))?;
-            let expression = expression.trim();
-            let val = match expression {
-                "github.workflow" => workflow.into(),
-                "github.repository" => repo.into(),
-                "github.ref" | "github.sha" | "github.actor" => scalar(&event[&expression[7..]]),
-                _ if expression.starts_with("inputs.") => {
-                    inputs.get(&expression[7..]).map(scalar).unwrap_or_default()
-                }
-                _ => anyhow::bail!("unsupported concurrency expression {expression}"),
-            };
-            key.push_str(&val);
-            rest = remaining;
-        }
-        key.push_str(rest);
+        let mut github = github_event_context(event, repo);
+        github["workflow"] = workflow.into();
+        let input_values = serde_json::to_value(inputs)?;
+        let contexts = [("github", &github), ("inputs", &input_values)];
+        let (source, queue, cancel) = match self {
+            Self::Group(group) => (group, PendingQueue::Single, None),
+            Self::Options {
+                group,
+                queue,
+                cancel_in_progress,
+            } => (group, *queue, cancel_in_progress.as_ref()),
+        };
+        let replace = match cancel {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(Value::String(value)) => {
+                let expr = crate::template::expression(value)?.ok_or_else(|| {
+                    anyhow::anyhow!("cancel-in-progress requires a boolean or expression")
+                })?;
+                crate::job_condition::setting(&expr, &contexts)?.as_boolean()
+            }
+            _ => anyhow::bail!("cancel-in-progress requires a boolean or expression"),
+        };
+        let policy = match (queue, replace) {
+            (PendingQueue::Max, true) => anyhow::bail!("queue: max cannot cancel in-progress runs"),
+            (PendingQueue::Max, false) => GroupPolicy::Queue,
+            (PendingQueue::Single, true) => GroupPolicy::ReplaceActive,
+            (PendingQueue::Single, false) => GroupPolicy::ReplacePending,
+        };
+        let key = match crate::template::expression(source)? {
+            Some(expr) => crate::job_condition::setting(&expr, &contexts)?
+                .sema()
+                .to_string(),
+            None => source.clone(),
+        };
         ensure!(!key.is_empty(), "empty concurrency group");
-        Ok(crate::queue::RunGroup {
+        Ok(RunGroup {
             repository: repo.to_lowercase(),
             name: key.to_lowercase(),
-            replace,
+            policy,
             order: 0,
         })
     }

@@ -99,13 +99,17 @@ impl Org {
         }
     }
     fn run(&self) -> Option<Run> {
+        self.named_run("run")
+    }
+
+    fn named_run(&self, id: &str) -> Option<Run> {
         use brando::actor::Queried;
         let rows = HeldRows::of(self.rows.clone());
         match Queue::read(
             &state::items(&rows),
             &Inspect {
                 org: String::new(),
-                selection: Selection::Run("run".into()),
+                selection: Selection::Run(id.into()),
             },
         ) {
             View::Run(run) => run.map(|r| *r),
@@ -352,6 +356,84 @@ async fn queue_world_preserves_leases_and_terminal_results_across_replay() {
             .pinned
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn workflow_concurrency_keeps_the_documented_pending_set_across_replay() {
+    let event = serde_json::json!({"repo":"octo/demo","ref":"refs/heads/main"});
+    for (options, count, winners) in [
+        ("queue: max", 102, (0..101).collect::<Vec<_>>()),
+        ("queue: single", 3, vec![0, 2]),
+        (
+            "cancel-in-progress: ${{ github.ref_name == 'main' }}",
+            3,
+            vec![2],
+        ),
+    ] {
+        let source = format!(
+            "on: push\nconcurrency:\n  group: ci-${{{{ github.ref_name }}}}\n  {options}\njobs: {{task: {{runs-on: self-hosted, steps: [{{run: echo}}]}}}}"
+        );
+        let plan = brokkr_engine::process::CompiledWorkflow::parse(&source)
+            .unwrap()
+            .prepare(&event, |data| async move {
+                Ok(brokkr_engine::artifacts::Chunk {
+                    sha: brando_crypto::sha256_hex(&data),
+                    bytes: data.len() as u64,
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(plan.group.as_ref().unwrap().name, "ci-main");
+        let mut world = QueueWorld::default();
+        // Reverse lexical order so the next claim must follow admission order.
+        let name = |index: usize| format!("build-{:03}", 200 - index);
+        for i in 0..count {
+            world
+                .issue(
+                    0,
+                    Operation::Start {
+                        run: name(i),
+                        plan: Box::new(plan.clone()),
+                    },
+                )
+                .unwrap();
+        }
+        world.step(&Action::Restart).await.unwrap();
+        for i in 0..count {
+            let cancelled = !winners.contains(&i);
+            let run = world.orgs[0].named_run(&name(i)).unwrap();
+            assert_eq!(
+                run.outcome(),
+                cancelled.then_some(Outcome::Cancelled),
+                "{options} {i}"
+            );
+        }
+        for i in winners {
+            world.step(&Action::Poll(0, 0)).await.unwrap();
+            let run = world.orgs[0].named_run(&name(i)).unwrap();
+            assert_eq!(run.jobs[0].lease.as_ref().unwrap().runner, "0");
+            world.step(&Action::Poll(0, 1)).await.unwrap();
+            assert!(
+                !world.orgs[0]
+                    .log
+                    .iter()
+                    .any(|fact| matches!(fact, Event::Leased { lease, .. } if lease.runner == "1"))
+            );
+            world
+                .issue(
+                    0,
+                    Operation::Finish {
+                        job: JobId {
+                            run: name(i),
+                            index: 0,
+                        },
+                        result: Outcome::Success,
+                        outputs: BTreeMap::new(),
+                    },
+                )
+                .unwrap();
+        }
+    }
 }
 
 #[tokio::test]

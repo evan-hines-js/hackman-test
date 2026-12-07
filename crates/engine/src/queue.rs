@@ -171,11 +171,18 @@ impl Job {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, HeldSize)]
+pub enum GroupPolicy {
+    ReplacePending,
+    ReplaceActive,
+    Queue,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, HeldSize)]
 pub struct RunGroup {
     pub repository: String,
     pub name: String,
-    pub replace: bool,
+    pub policy: GroupPolicy,
     pub order: u64,
 }
 
@@ -715,10 +722,22 @@ fn advance_definition(
     input: &Input,
     now: i64,
 ) -> Result<Then<Queue>> {
+    Ok(record_changes(
+        round,
+        id,
+        process_changes(definition, tokens, input, now)?,
+        now,
+    ))
+}
+
+fn process_changes(
+    definition: &niro::Definition,
+    tokens: &Tokens,
+    input: &Input,
+    now: i64,
+) -> Result<Vec<Change>> {
     let at = Instant::from_unix_millis(now).context("invalid instant")?;
-    let changes = decide(definition, tokens, input, at, Rounds::default())
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    Ok(record_changes(round, id, changes, now))
+    decide(definition, tokens, input, at, Rounds::default()).map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 fn record_changes(mut round: Then<Queue>, id: &str, changes: Vec<Change>, now: i64) -> Then<Queue> {
@@ -823,6 +842,7 @@ fn start_run(
         "organization run capacity reached"
     );
     let mut round = Then::new();
+    let mut overflow = false;
     if let Some(group) = &mut value.group {
         let mut active: Vec<_> = items
             .each(State::RUN)
@@ -839,28 +859,41 @@ fn start_run(
         if let Some((last, _, _)) = active.last() {
             group.order = last.checked_add(1).context("concurrency order exhausted")?;
         }
-        // Keep the oldest active member unless the caller requested replacement.
-        // Any previous pending member is superseded in the same durable decision.
-        for (_, id, run) in active.into_iter().skip(usize::from(!group.replace)) {
-            round = cancel_run(round, &id, run, now)?;
+        match group.policy {
+            GroupPolicy::Queue => {
+                // One active run plus at most 100 pending runs.
+                overflow = active.len() > 100;
+            }
+            GroupPolicy::ReplacePending | GroupPolicy::ReplaceActive => {
+                let keep = usize::from(group.policy == GroupPolicy::ReplacePending);
+                for (_, id, run) in active.into_iter().skip(keep) {
+                    round = cancel_run(round, &id, run, now)?;
+                }
+            }
         }
     }
     let round = round.fact(Event::Submitted {
         run: run.clone(),
         value: Box::new(value.clone()),
     });
-    Ok((
-        advance_definition(
-            round,
-            run,
-            definition,
-            &value.tokens,
-            &runtime::start(value.jobs.len())?,
-            now,
-        )?,
-        Reply::Done,
-    ))
+    let changes = process_changes(
+        definition,
+        &value.tokens,
+        &runtime::start(value.jobs.len())?,
+        now,
+    )?;
+    if overflow {
+        for change in &changes {
+            value.tokens.fold(change);
+        }
+    }
+    let mut round = record_changes(round, run, changes, now);
+    if overflow {
+        round = cancel_run(round, run, &value, now)?;
+    }
+    Ok((round, Reply::Done))
 }
+
 fn decision(items: &Items<State>, op: &Operation, now: i64) -> Result<(Then<Queue>, Reply)> {
     let get = |id: &String| items.get(State::RUN, id).context("unknown run");
     match op {
@@ -984,14 +1017,19 @@ fn finish_lease(
     Ok((finished(run, job, result, outputs, now)?, Reply::Done))
 }
 fn cancel(id: &str, run: &Run, now: i64) -> Result<(Then<Queue>, Reply)> {
-    Ok((cancel_run(Then::new(), id, run, now)?, Reply::Done))
+    let round = if run.outcome().is_some() {
+        Then::new()
+    } else {
+        cancel_run(Then::new(), id, run, now)?
+    };
+    Ok((round, Reply::Done))
 }
 
 fn cancel_run(round: Then<Queue>, id: &str, run: &Run, now: i64) -> Result<Then<Queue>> {
-    if run.outcome().is_some() {
+    let mut round = round.fact(Event::Cancelled(id.into()));
+    if run.tokens.state() != InstanceState::Active {
         return Ok(round);
     }
-    let mut round = round.fact(Event::Cancelled(id.into()));
     for (index, job) in run.jobs.iter().enumerate() {
         if let Some(lease) = &job.lease {
             round = round.fact(Event::StopQueued {
