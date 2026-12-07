@@ -60,9 +60,13 @@ def kubernetes(tenant, token):
     name = "playlet-" + uuid4().hex[:12]
     meta = runner_metadata(name, {"app": "conformance-runner", "brokkr.io/backend": "playlet"})
     spec = pod_spec({"secret": {"secretName": name, "defaultMode": 0o440}}, {"emptyDir": {}}, 30)
+    gateway = spec["initContainers"][0]
+    if cache := os.getenv("BROKKR_QUALIFICATION_IMAGE_CACHE_CLAIM"):
+        spec["volumes"].append({"name": "image-cache", "persistentVolumeClaim": {"claimName": cache}})
+        gateway["volumeMounts"].append({"name": "image-cache", "mountPath": "/state/vm/images"})
     # The gateway's KVM resource request restricts placement to nodes serving the device.
     spec["nodeSelector"] = {"kubernetes.io/arch": "amd64", "pledge.io/workers": "true"}
-    spec["initContainers"][0]["resources"]["requests"]["ephemeral-storage"] = "6Gi"
+    gateway["resources"]["requests"]["ephemeral-storage"] = "6Gi"
     spec["topologySpreadConstraints"] = [{
         "topologyKey": "kubernetes.io/hostname", "maxSkew": 2, "whenUnsatisfiable": "DoNotSchedule",
         "labelSelector": {"matchLabels": meta["labels"]},

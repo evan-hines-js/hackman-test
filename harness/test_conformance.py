@@ -4,6 +4,24 @@ from conformance import match
 
 
 class PlayletPoolTest(unittest.TestCase):
+    def test_disposable_worker_shares_only_gateway_base_images(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from playlet_runner import kubernetes
+
+        tenant = SimpleNamespace(origin="http://broker", org="octo")
+        with patch.dict("os.environ", BROKKR_QUALIFICATION_IMAGE_CACHE_CLAIM="test-images"), \
+             patch("lab_run.kubectl") as kube:
+            with kubernetes(tenant, "test-registration"):
+                spec = json.loads(kube.call_args.kwargs["input"])["spec"]
+        volume = next(v for v in spec["volumes"] if "persistentVolumeClaim" in v)
+        self.assertEqual(volume["persistentVolumeClaim"]["claimName"], "test-images")
+        mounts = [(c["name"], m["mountPath"]) for c in spec["initContainers"] + spec["containers"]
+                  for m in c["volumeMounts"] if m["name"] == volume["name"]]
+        self.assertEqual(mounts, [("gateway", "/state/vm/images")])
+        self.assertIn({"name": "state", "emptyDir": {}}, spec["volumes"])
+
     def test_vm_identity_matches_the_gateway_primary_identity(self):
         from playlet_pool import gateway_config, pod_spec
 
