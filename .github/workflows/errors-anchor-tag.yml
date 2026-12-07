@@ -1,0 +1,6 @@
+on: push
+jobs:
+  bad-anchor-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - run: &echo hi
