@@ -225,6 +225,34 @@ jobs:
 }
 
 #[test]
+fn inverted_success_uses_the_completed_join_after_replay() {
+    use brokkr_engine::runtime::{complete, start};
+    let yaml = r#"
+jobs:
+  build:
+    runs-on: linux
+    strategy: {matrix: {edition: [one, two]}}
+    steps: [{run: build}]
+  report:
+    needs: build
+    if: ${{ !fromJSON(toJSON(success())) }}
+    runs-on: linux
+    steps: [{run: report}]
+"#;
+    let jobs = Workflow::parse(yaml).unwrap().plan().unwrap();
+    let process = Process::compile(&jobs).unwrap();
+    for (first, second) in [(false, true), (true, false), (true, true)] {
+        let mut execution = Simulation::new(&process);
+        execution.apply(start(3).unwrap(), 0).unwrap();
+        execution.apply(complete(0, first).unwrap(), 1).unwrap();
+        execution.restore();
+        assert!(!execution.open(2).unwrap());
+        execution.apply(complete(1, second).unwrap(), 2).unwrap();
+        assert_eq!(execution.open(2).unwrap(), !(first && second));
+    }
+}
+
+#[test]
 fn always_job_waits_for_failed_and_skipped_dependencies() {
     use brokkr_engine::runtime::{complete, start};
     let jobs = Workflow::parse(include_str!(

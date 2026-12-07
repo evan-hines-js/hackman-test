@@ -12,6 +12,8 @@ use std::ops::Range;
 pub(crate) enum JobGate {
     Never,
     Succeeded(BTreeSet<usize>),
+    AnyUnsuccessful(BTreeSet<usize>),
+    And(Box<Self>, Box<Self>),
 }
 
 impl JobGate {
@@ -20,21 +22,32 @@ impl JobGate {
     }
 
     pub fn and(self, other: &Self) -> Self {
+        if other == &Self::always() || &self == other {
+            return self;
+        }
+        if self == Self::always() {
+            return other.clone();
+        }
         match (self, other) {
             (Self::Succeeded(mut required), Self::Succeeded(parent)) => {
                 required.extend(parent);
                 Self::Succeeded(required)
             }
-            _ => Self::Never,
+            (Self::Never, _) | (_, Self::Never) => Self::Never,
+            (left, right) => Self::And(Box::new(left), Box::new(right.clone())),
         }
     }
 
-    pub fn rebase(&self, members: impl Fn(usize) -> BTreeSet<usize>) -> Self {
+    pub fn rebase(&self, members: &impl Fn(usize) -> BTreeSet<usize>) -> Self {
         match self {
             Self::Never => Self::Never,
             Self::Succeeded(ids) => {
                 Self::Succeeded(ids.iter().copied().flat_map(members).collect())
             }
+            Self::AnyUnsuccessful(ids) => {
+                Self::AnyUnsuccessful(ids.iter().copied().flat_map(members).collect())
+            }
+            Self::And(left, right) => left.rebase(members).and(&right.rebase(members)),
         }
     }
 
@@ -47,6 +60,14 @@ impl JobGate {
                 .map(|i| format!("ok{i} = true"))
                 .collect::<Vec<_>>()
                 .join(" and "),
+            Self::AnyUnsuccessful(ids) => ids
+                .iter()
+                .map(|i| format!("ok{i} = false"))
+                .collect::<Vec<_>>()
+                .join(" or "),
+            Self::And(left, right) => {
+                format!("({}) and ({})", left.expression(), right.expression())
+            }
         }
     }
 }
@@ -75,7 +96,7 @@ pub(crate) fn condition(
     if inner.is_empty() {
         return Ok(implicit());
     }
-    let mut expr = match Expr::parse(inner) {
+    let expr = match Expr::parse(inner) {
         Ok(expr) => expr,
         Err(github_actions_expressions::Error::Call(
             github_actions_expressions::call::Error::Arity(Function::Success, _),
@@ -84,21 +105,36 @@ pub(crate) fn condition(
         }
         Err(error) => return Err(error.into()),
     };
-    if matches!(&expr.inner, Expr::Call(call) if call.func == Function::Success) {
-        return Ok(implicit());
+    // All zero-argument success() calls in one job observe the same result.
+    // Fold the authored expression for the two possible outcomes of its join.
+    let evaluate = |mut bound: SpannedExpr, success| -> Result<(bool, bool)> {
+        let status = bind_context(&mut bound, &[("github", github)], Some(success))?;
+        let value = bound
+            .consteval()
+            .with_context(|| format!("unsupported job condition {text}"))?;
+        Ok((value.as_boolean(), status))
+    };
+    let (on_success, explicit) = evaluate(expr, true)?;
+    if !explicit {
+        return Ok(if on_success {
+            implicit()
+        } else {
+            JobGate::Never
+        });
     }
-    let has_status_check = bind_context(&mut expr, &[("github", github)])?;
-    let value = expr
-        .consteval()
-        .ok_or_else(|| anyhow::anyhow!("unsupported job condition {text}"))?;
-    // An explicit status check suppresses the implicit success() dependency gate.
-    let run = value.as_boolean();
-    Ok(if !run {
-        JobGate::Never
-    } else if has_status_check {
-        JobGate::always()
-    } else {
-        implicit()
+    let on_other = evaluate(Expr::parse(inner)?, false)?.0;
+    Ok(match (on_success, on_other) {
+        (true, true) => JobGate::always(),
+        (false, false) => JobGate::Never,
+        (true, false) => implicit(),
+        (false, true) => {
+            let ids: BTreeSet<_> = dependencies.values().cloned().flatten().collect();
+            if ids.is_empty() {
+                JobGate::Never
+            } else {
+                JobGate::AnyUnsuccessful(ids)
+            }
+        }
     })
 }
 
@@ -138,7 +174,7 @@ fn named_success(
             ',' if !quoted && depth == 0 => {
                 let mut arg = Expr::parse(args[start..index].trim())?;
                 ensure!(
-                    !bind_context(&mut arg, &[("github", github)])?,
+                    !bind_context(&mut arg, &[("github", github)], None)?,
                     "status check in job name"
                 );
                 let Some(github_actions_expressions::Evaluation::String(name)) = arg.consteval()
@@ -170,7 +206,8 @@ pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> 
         .and_then(|text| text.strip_suffix("}}"))
         .ok_or_else(|| anyhow::anyhow!("expected a boolean or an Actions expression"))?;
     let mut expr = Expr::parse(expression.trim())?;
-    let has_status_check = bind_context(&mut expr, &[("github", github), ("matrix", matrix)])?;
+    let has_status_check =
+        bind_context(&mut expr, &[("github", github), ("matrix", matrix)], None)?;
     ensure!(!has_status_check, "job settings cannot use status checks");
     match expr.consteval() {
         Some(github_actions_expressions::Evaluation::Boolean(b)) => Ok(b),
@@ -179,7 +216,11 @@ pub(crate) fn boolean_setting(value: &Value, github: &Value, matrix: &Value) -> 
 }
 
 /// Bind values and report any explicit status check in the authored syntax tree.
-fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Result<bool> {
+fn bind_context(
+    expr: &mut SpannedExpr<'_>,
+    contexts: &[(&str, &Value)],
+    success: Option<bool>,
+) -> Result<bool> {
     let mut has_status_check = false;
     match &mut expr.inner {
         Expr::Context(context) => {
@@ -222,10 +263,16 @@ fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Resu
             });
         }
         Expr::BinExpr(op) => {
-            has_status_check = bind_context(&mut op.lhs, contexts)?;
-            has_status_check |= bind_context(&mut op.rhs, contexts)?;
+            has_status_check = bind_context(&mut op.lhs, contexts, success)?;
+            has_status_check |= bind_context(&mut op.rhs, contexts, success)?;
         }
-        Expr::UnExpr { expr, .. } => has_status_check = bind_context(expr, contexts)?,
+        Expr::UnExpr { expr, .. } => has_status_check = bind_context(expr, contexts, success)?,
+        Expr::Call(call) if call.func == Function::Success => {
+            expr.inner = Expr::Literal(Literal::Boolean(
+                success.context("success is only defined in a job guard")?,
+            ));
+            has_status_check = true;
+        }
         Expr::Call(call) if call.func == Function::Always => {
             expr.inner = Expr::Literal(Literal::Boolean(true));
             has_status_check = true;
@@ -244,7 +291,7 @@ fn bind_context(expr: &mut SpannedExpr<'_>, contexts: &[(&str, &Value)]) -> Resu
                 "unsupported function in job condition"
             );
             for arg in &mut call.args {
-                has_status_check |= bind_context(arg, contexts)?;
+                has_status_check |= bind_context(arg, contexts, success)?;
             }
         }
         _ => {}

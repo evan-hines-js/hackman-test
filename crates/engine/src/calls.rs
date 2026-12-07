@@ -525,7 +525,7 @@ fn bind_needs(
     job.needs.dedup();
     job.condition = job
         .condition
-        .rebase(|i| finished[&i].1.indices.clone())
+        .rebase(&|i| finished[&i].1.indices.clone())
         .and(gate);
     dependencies
 }
