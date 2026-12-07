@@ -1,2 +1,0 @@
-rejected-valid job-snapshot-mapping.yml
-rejected-valid job-snapshot-simple.yml

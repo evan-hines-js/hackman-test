@@ -2292,5 +2292,45 @@
                 }
             ]
         }
+    },
+  "00101_snapshot_image": {
+    "event": {
+      "actor": "brokkr",
+      "name": "push",
+      "ref": "refs/heads/main",
+      "repo": "octo/demo",
+      "sha": "0000000000000000000000000000000000000000"
+    },
+    "expect": {
+      "run": {
+        "conclusion": "failure"
+      },
+      "jobs": [
+        {
+          "name": "build",
+          "conclusion": "failure"
+        }
+      ]
     }
+  },
+  "00102_snapshot_condition": {
+    "event": {
+      "actor": "brokkr",
+      "name": "push",
+      "ref": "refs/heads/main",
+      "repo": "octo/demo",
+      "sha": "0000000000000000000000000000000000000000"
+    },
+    "expect": {
+      "run": {
+        "conclusion": "failure"
+      },
+      "jobs": [
+        {
+          "name": "build",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  }
 }

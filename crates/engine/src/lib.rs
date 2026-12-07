@@ -16,4 +16,5 @@ pub mod template;
 pub mod workflow;
 pub mod workspace;
 
+mod workflow_snapshot;
 mod workflow_yaml;

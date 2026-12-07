@@ -1,4 +1,5 @@
 use crate::template::validate_map;
+pub use crate::workflow_snapshot::ImageSnapshot;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -140,6 +141,7 @@ struct Job {
     condition: Option<Value>,
     runs_on: Option<RunsOn>,
     environment: Option<AuthoredEnvironment>,
+    snapshot: Option<ImageSnapshot>,
     concurrency: Option<Concurrency>,
     container: Option<ContainerSpec>,
     #[serde(default)]
@@ -475,6 +477,8 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ImageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<JobEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +623,10 @@ impl Job {
                 && self.defaults.is_none()
                 && self.permissions.is_none(),
             "agent tasks accept name, needs, and timeout-minutes"
+        );
+        ensure!(
+            self.snapshot.is_none(),
+            "image snapshots require a runner job"
         );
         if let Some(source) = &task.context {
             ensure!(
@@ -923,6 +931,7 @@ impl Workflow {
             .transpose()?
             .unwrap_or_default();
         Ok(JobSpec {
+            snapshot: job.snapshot.clone(),
             environment: job
                 .environment
                 .as_ref()
@@ -939,6 +948,7 @@ impl Workflow {
                         && job.outputs.is_empty()
                         && job.defaults.is_none()
                         && job.environment.is_none()
+                        && job.snapshot.is_none()
                         && job.container.is_none()
                         && job.services.is_empty()
                         && job.timeout_minutes.is_none()

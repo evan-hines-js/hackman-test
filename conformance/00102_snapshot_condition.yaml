@@ -1,0 +1,10 @@
+on: push
+jobs:
+  build:
+    runs-on: self-hosted
+    steps:
+      - run: echo hi
+    snapshot:
+      image-name: custom-image
+      version: 1.*
+      if: ${{ github.event_name == 'something' }}

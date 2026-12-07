@@ -256,6 +256,13 @@ pub fn build(
         vec![mapping(&json!({"run":spec.defaults}))?]
     };
     let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":local_job,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Result<Vec<_>>>()?});
+    if let Some(snapshot) = &spec.snapshot {
+        // A condition is evaluated by the runner at the post-job boundary.
+        // Encode it as literal expression text, so step outputs remain available.
+        msg["snapshot"] = mapping(&serde_json::to_value(snapshot)?)?;
+        msg["variables"]["actions_snapshot_preflight_image_gen_pool_check"] =
+            json!({"value":"true","isSecret":false});
+    }
     if let Some(target) = &spec.environment {
         msg["actionsEnvironment"] = json!({"name":target.name, "url":target.deployment.as_ref().and_then(|d| d.url.as_ref())});
     }
