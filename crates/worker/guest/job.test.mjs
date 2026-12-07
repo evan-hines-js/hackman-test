@@ -76,3 +76,32 @@ test("insert rejects non-mappings and case-insensitive duplicate keys", t => {
     assert.ok(!result.records[0].log.includes("SHOULD_NOT_RUN"));
   }
 });
+
+test("recording a confirmed timeout never re-executes the command", t => {
+  for (const tolerate of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hackman-timeout-"));
+    t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+    const job = {
+      contextData:{github:{event:{}}}, variables:{},
+      steps:[script("slow", "touch duplicated", {continueOnError:tolerate}), script("follow", "echo follow")],
+    };
+    let state;
+    function send(command) {
+      const run = spawnSync(process.execPath, [fileURLToPath(new URL("./playlet.mjs",import.meta.url)), "workflow"], {
+        env:{...process.env,GITHUB_WORKSPACE:dir,RUNNER_TEMP:dir},
+        input:JSON.stringify({task_id:"demo",input:{job,command,state}}), encoding:"utf8",
+      });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout.trimEnd().split("\n").at(-1)).data;
+    }
+    state = send({kind:"prepare"}).state;
+    state = send({kind:"timeout",index:0}).state;
+    assert.equal(state.steps.slow.outcome, "failure");
+    assert.equal(state.steps.slow.conclusion, tolerate ? "success" : "failure");
+    state = send({kind:"step",index:1}).state;
+    const result = send({kind:"finish"});
+    assert.equal(fs.existsSync(path.join(dir,"duplicated")),false);
+    assert.equal(result.records[1].result, tolerate ? "Succeeded" : "Skipped");
+    assert.equal(result.result, tolerate ? "Succeeded" : "Failed");
+  }
+});

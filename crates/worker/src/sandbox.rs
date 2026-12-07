@@ -117,6 +117,7 @@ pub async fn run(
 enum JobCommand {
     Prepare,
     Step { index: usize },
+    Timeout { index: usize },
     Finish,
 }
 
@@ -158,7 +159,15 @@ async fn run_steps(
             .timeout(steps, timeout)
             .map_err(playlet::RunError::Dispatch)?;
         let request = json!({"job":job, "command":phase, "state":state});
-        let mut reply = command(session, &format!("{id}/{sequence}"), &request, limit).await?;
+        let call_id = format!("{id}/{sequence}");
+        let mut reply = match (command(session, &call_id, &request, limit).await, phase) {
+            (Err(playlet::RunError::CommandTimedOut), JobCommand::Step { index }) => {
+                let record =
+                    json!({"job":job, "command":JobCommand::Timeout { index }, "state":state});
+                command(session, &format!("{call_id}/timeout"), &record, timeout).await?
+            }
+            (result, _) => result?,
+        };
         state = reply
             .get_mut("state")
             .filter(|s| s.is_object())

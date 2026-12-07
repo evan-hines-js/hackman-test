@@ -45,6 +45,18 @@ ctx.secrets = Object.fromEntries(
 ctx.steps = Object.assign(Object.create(null), continuation?.steps);
 const masks = new Set(Object.values(ctx.secrets).filter(Boolean));
 for (const secret of continuation?.masks || []) masks.add(secret);
+const maskJournal = path.join(runnerTemp, "step-masks.jsonl");
+if (managed && state) {
+  for (const line of fs.readFileSync(maskJournal, "utf8").split("\n").filter(Boolean))
+    masks.add(JSON.parse(line));
+} else if (managed) {
+  fs.writeFileSync(maskJournal, "", {flag:"wx", mode:0o600});
+}
+function registerMask(text) {
+  if (!text || masks.has(text)) return;
+  if (managed) fs.appendFileSync(maskJournal, JSON.stringify(text) + "\n");
+  masks.add(text);
+}
 const environment = {
   PATH: "/usr/local/bin:/usr/bin:/bin",
   HOME: home,
@@ -204,7 +216,7 @@ function event(record) {
 function logLine(channel, line) {
   if (line.startsWith("::add-mask::")) {
     const value = line.slice(12).replace(/\r?\n$/, "").replaceAll("%0A","\n").replaceAll("%0D","\r").replaceAll("%25","%");
-    if (value) masks.add(value);
+    registerMask(value);
     return;
   }
   let text = mask(line);
@@ -669,12 +681,13 @@ async function prepareJob() {
     }
   }
 }
-async function runStep(step) {
+async function runStep(step, timedOut = false) {
   const pre = setup.get(step.id);
   const record = { id: step.id, result: "Skipped", log: mask(pre?.result.log || "") };
   records.push(record);
   try {
     ctx.env = { ...jobEnv, ...environment };
+    if (timedOut) throw Error("Step timed out");
     if (setupError) throw Error(setupError);
     if (pre && pre.result.status !== 0) throw Error(pre.result.log);
     if (!truthy(evaluate(step.condition))) return;
@@ -708,7 +721,7 @@ async function runStep(step) {
         : await action(step, inputs, env, record);
     for (const line of result.log.split("\n"))
       if (line.startsWith("::add-mask::") && line.length > 12)
-        masks.add(line.slice(12));
+        registerMask(line.slice(12));
     record.log += mask(result.log);
     const ok = result.status === 0;
     record.result =
@@ -781,11 +794,12 @@ async function dispatch() {
       if (state) throw Error("Unexpected state on job preparation");
       await prepareJob();
       break;
+    case "timeout":
     case "step": {
       const index = request.command.index;
       if (!state || !Number.isInteger(index) || index !== records.length || !job.steps[index])
         throw Error("Step does not follow the completed job prefix");
-      await runStep(job.steps[index]);
+      await runStep(job.steps[index], request.command.kind === "timeout");
       break;
     }
     case "finish":
