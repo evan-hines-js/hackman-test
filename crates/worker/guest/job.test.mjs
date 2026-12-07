@@ -52,3 +52,27 @@ test("separate command calls preserve workspace, outputs and failure conditions"
   assert.equal(result.result,"Succeeded");
   assert.deepEqual(result.records.map(r => r.result),["Succeeded","Succeeded","Succeeded"]);
 });
+
+test("insert rejects non-mappings and case-insensitive duplicate keys", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hackman-insert-"));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  for (const [expr, error] of [
+    ["fromJSON('[1]')", "insert requires a mapping"],
+    ["fromJSON('{\"shared\":\"second\"}')", "Duplicate Actions mapping key"],
+  ]) {
+    const environment = {type:2, map:[
+      {key:"SHARED", value:"first"},
+      {key:{type:4, directive:"insert"}, value:{type:3, expr}},
+    ]};
+    const job = {contextData:{github:{event:{}}}, variables:{},
+      steps:[script("guard", "echo SHOULD_NOT_RUN", {environment})]};
+    const reply = spawnSync(process.execPath, [fileURLToPath(new URL("./job.mjs", import.meta.url))], {
+      env:{...process.env, GITHUB_WORKSPACE:dir, RUNNER_TEMP:dir}, input:JSON.stringify(job), encoding:"utf8",
+    });
+    assert.equal(reply.status, 0, reply.stderr);
+    const result = JSON.parse(reply.stdout);
+    assert.equal(result.result, "Failed");
+    assert.ok(result.records[0].log.includes(error), result.records[0].log);
+    assert.ok(!result.records[0].log.includes("SHOULD_NOT_RUN"));
+  }
+});

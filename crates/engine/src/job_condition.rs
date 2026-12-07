@@ -11,7 +11,7 @@ pub(crate) fn condition(value: Option<&Value>, github: &Value) -> Result<Option<
         Some(Value::String(text)) => text.trim(),
         _ => bail!("invalid job condition"),
     };
-    let template = crate::workflow::template_expression(text)?;
+    let template = crate::template::expression(text)?;
     let inner = template.as_deref().unwrap_or(text);
     if inner.is_empty() {
         return Ok(None);

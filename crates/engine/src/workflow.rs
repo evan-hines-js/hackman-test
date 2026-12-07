@@ -1,3 +1,4 @@
+use crate::template::{next_interpolation, validate_map};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,50 +22,6 @@ pub fn github_event_context(event: &Value, repository: &str) -> Value {
         "sha": event["sha"], "actor": event["actor"],
         "server_url": event["server_url"].as_str().unwrap_or("https://github.com"),
     })
-}
-
-/// Split the next Actions interpolation, preserving braces inside quoted expression strings.
-pub fn next_interpolation(source: &str) -> Result<Option<(&str, &str, &str)>> {
-    let Some((literal, rest)) = source.split_once("${{") else {
-        return Ok(None);
-    };
-    let mut quoted = false;
-    for (index, ch) in rest.char_indices() {
-        if ch == '\'' {
-            quoted = !quoted;
-        } else if !quoted && rest[index..].starts_with("}}") {
-            let expression = rest[..index].trim();
-            ensure!(!expression.is_empty(), "empty Actions expression");
-            return Ok(Some((literal, expression, &rest[index + 2..])));
-        }
-    }
-    anyhow::bail!("unterminated Actions expression")
-}
-
-/// Compile Actions template syntax to the expression understood by both planning and runners.
-pub fn template_expression(source: &str) -> Result<Option<std::borrow::Cow<'_, str>>> {
-    let mut rest = source;
-    let mut format = String::new();
-    let mut args = Vec::new();
-    while let Some((literal, expr, suffix)) = next_interpolation(rest)? {
-        if literal.is_empty() && args.is_empty() && suffix.is_empty() {
-            return Ok(Some(expr.into()));
-        }
-        format.push_str(&escape(literal));
-        format.push_str(&format!("{{{}}}", args.len()));
-        args.push(expr);
-        rest = suffix;
-    }
-    if args.is_empty() {
-        return Ok(None);
-    }
-    format.push_str(&escape(rest));
-    Ok(Some(
-        format!("format('{format}', {})", args.join(", ")).into(),
-    ))
-}
-fn escape(s: &str) -> String {
-    s.replace('\'', "''").replace('{', "{{").replace('}', "}}")
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -374,6 +331,8 @@ pub struct JobSpec {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub inputs: Map,
     pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub workflow_env: Map,
     pub env: Map,
     pub defaults: BTreeMap<String, String>,
     pub outputs: Map,
@@ -551,14 +510,10 @@ fn validate_interface_sections(
 
 fn validate_step_expressions(source: &str, bare_condition: bool) -> Result<()> {
     use github_actions_expressions::Expr;
-    if bare_condition && !source.contains("${{") && !source.trim().is_empty() {
+    if let Some(expr) = crate::template::expression(source)? {
+        Expr::parse(&expr)?;
+    } else if bare_condition && !source.trim().is_empty() {
         Expr::parse(source.trim())?;
-        return Ok(());
-    }
-    let mut remaining = source;
-    while let Some((_, expression, suffix)) = next_interpolation(remaining)? {
-        Expr::parse(expression)?;
-        remaining = suffix;
     }
     Ok(())
 }
@@ -569,13 +524,16 @@ fn validate_steps(steps: &[Step]) -> Result<()> {
     });
     let mut step_ids = BTreeSet::new();
     for step in steps {
+        validate_map(&step.env)?;
         if let Some(id) = &step.id {
             validate_id(id, &mut step_ids)?;
         }
         if let StepOperation::Uses {
-            uses: reference, ..
+            uses: reference,
+            with,
         } = &step.operation
         {
+            validate_map(with)?;
             let local = reference.strip_prefix("./").is_some_and(|p| !p.is_empty());
             let image = reference.strip_prefix("docker://").is_some_and(|p| {
                 !p.is_empty() && !p.starts_with('-') && !p.contains(char::is_whitespace)
@@ -612,11 +570,14 @@ impl Workflow {
     pub(crate) fn plan_with_context(&self, github: &Value) -> Result<Vec<JobSpec>> {
         ensure!(!self.jobs.is_empty(), "workflow has no jobs");
         validate_event_interfaces(&self.on)?;
+        validate_map(&self.env)?;
         let mut specs = Vec::new();
         let mut groups = BTreeMap::new();
         let mut job_ids = BTreeSet::new();
         for (key, job) in &self.jobs {
             validate_id(key, &mut job_ids)?;
+            validate_map(&job.env)?;
+            validate_map(&job.outputs)?;
             validate_steps(&job.steps)?;
             if !job.is_call() && job.agent_task()?.is_none() {
                 ensure!(
@@ -659,8 +620,6 @@ impl Workflow {
     }
 
     fn spec(&self, key: &str, job: &Job, matrix: Map, github: &Value) -> Result<JobSpec> {
-        let mut env = self.env.clone();
-        env.extend(job.env.clone());
         let mut defaults = BTreeMap::new();
         for level in [self.defaults.as_ref(), job.defaults.as_ref()]
             .into_iter()
@@ -738,7 +697,8 @@ impl Workflow {
             matrix,
             inputs: Map::new(),
             steps: job.steps.clone(),
-            env,
+            workflow_env: self.env.clone(),
+            env: job.env.clone(),
             defaults,
             outputs: job.outputs.clone(),
             id_token: perm.is_some_and(crate::permissions::Permissions::permits_oidc),

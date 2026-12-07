@@ -12,6 +12,7 @@ pub mod provenance;
 pub mod queue;
 pub mod runner_group;
 pub mod runtime;
+pub mod template;
 pub mod workflow;
 pub mod workspace;
 

@@ -3,7 +3,8 @@
 use anyhow::Result;
 use brokkr_engine::{
     queue::{Assignment, JobId},
-    workflow::{JobSpec, Step, StepOperation, scalar, template_expression},
+    template::{self, Scalar},
+    workflow::{JobSpec, Step, StepOperation, scalar},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -22,22 +23,31 @@ pub fn number(id: &JobId, cancel: bool) -> i64 {
     i64::from_be_bytes(bytes) * 2 + 1 + i64::from(cancel)
 }
 
-pub fn token(s: &str) -> Value {
-    match template_expression(s) {
-        Ok(Some(expr)) => json!({"type":3,"expr":expr}),
-        _ => json!(s),
-    }
+fn token(s: &str) -> Result<Value> {
+    Ok(match template::expression(s)? {
+        Some(expr) => json!({"type":3,"expr":expr}),
+        None => json!(s),
+    })
 }
-fn mapping(v: &Value) -> Value {
-    match v {
+fn mapping(v: &Value) -> Result<Value> {
+    Ok(match v {
         Value::Object(map) => {
-            json!({"type":2,"map":map.iter().map(|(k,v)|json!({"key":k,"value":mapping(v)})).collect::<Vec<_>>()})
+            let mut entries = Vec::with_capacity(map.len());
+            for (key, value) in map {
+                let key = match template::parse(key)? {
+                    Scalar::Literal(s) => json!(s),
+                    Scalar::Expression(expr) => json!({"type":3,"expr":expr}),
+                    Scalar::Insert => json!({"type":4,"directive":"insert"}),
+                };
+                entries.push(json!({"key":key,"value":mapping(value)?}));
+            }
+            json!({"type":2,"map":entries})
         }
         Value::Array(items) => {
-            json!({"type":1,"seq":items.iter().map(mapping).collect::<Vec<_>>()})
+            json!({"type":1,"seq":items.iter().map(mapping).collect::<Result<Vec<_>>>()?})
         }
-        _ => token(&scalar(v)),
-    }
+        _ => token(&scalar(v))?,
+    })
 }
 fn context(v: &Value) -> Value {
     match v {
@@ -48,18 +58,18 @@ fn context(v: &Value) -> Value {
         _ => v.clone(),
     }
 }
-fn condition(v: Option<&Value>) -> String {
+fn condition(v: Option<&Value>) -> Result<String> {
     let Some(s) = v.map(scalar) else {
-        return "success()".into();
+        return Ok("success()".into());
     };
     let expr = s.trim();
-    let template = template_expression(expr).ok().flatten();
+    let template = template::expression(expr)?;
     let expr = template.as_deref().unwrap_or(expr);
-    if has_status_function(expr) {
+    Ok(if has_status_function(expr) {
         expr.into()
     } else {
         format!("success() && ({expr})")
-    }
+    })
 }
 fn has_status_function(expr: &str) -> bool {
     let mut quoted = false;
@@ -107,7 +117,7 @@ fn reference(uses: &str) -> Value {
     );
     json!({"type":"repository","repositoryType":"GitHub","name":name,"ref":rev,"path":parts.next().unwrap_or_default()})
 }
-fn step(id: &JobId, index: usize, s: &Step) -> Value {
+fn step(id: &JobId, index: usize, s: &Step) -> Result<Value> {
     let number = index + 1;
     let (reference, inputs) = match &s.operation {
         StepOperation::Uses { uses, with } => (reference(uses), json!(with)),
@@ -127,14 +137,20 @@ fn step(id: &JobId, index: usize, s: &Step) -> Value {
         }
     };
     let name = s.display_name();
-    let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"type":"action","name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"condition":condition(s.condition.as_ref()),"continueOnError":s.continue_on_error,"displayNameToken":token(&name),"reference":reference,"inputs":mapping(&inputs)});
+    let display_name = if s.name.is_some() {
+        token(&name)?
+    } else {
+        // The generated title can end in the middle of a multiline expression.
+        token(&name).unwrap_or_else(|_| json!(name))
+    };
+    let mut v = json!({"id":guid(id,&format!("step{number}")).to_string(),"type":"action","name":format!("step_{number}"),"contextName":s.id.clone().unwrap_or_else(||format!("step_{number}")),"condition":condition(s.condition.as_ref())?,"continueOnError":s.continue_on_error,"displayNameToken":display_name,"reference":reference,"inputs":mapping(&inputs)?});
     if let Some(minutes) = s.timeout_minutes {
         v["timeoutInMinutes"] = json!(minutes);
     }
     if !s.env.is_empty() {
-        v["environment"] = mapping(&json!(s.env));
+        v["environment"] = mapping(&json!(s.env))?;
     }
-    v
+    Ok(v)
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -225,22 +241,22 @@ pub fn build(
     if needs.is_empty() {
         context_data.as_object_mut().map(|m| m.remove("needs"));
     }
-    let env = if spec.env.is_empty() {
-        vec![]
-    } else {
-        vec![mapping(&json!(spec.env))]
-    };
+    let env = [&spec.workflow_env, &spec.env]
+        .into_iter()
+        .filter(|layer| !layer.is_empty())
+        .map(|layer| mapping(&json!(layer)))
+        .collect::<Result<Vec<_>>>()?;
     let defaults = if spec.defaults.is_empty() {
         vec![]
     } else {
-        vec![mapping(&json!({"run":spec.defaults}))]
+        vec![mapping(&json!({"run":spec.defaults}))?]
     };
-    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":local_job,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Vec<_>>()});
+    let mut msg = json!({"messageType":"PipelineAgentJobRequest","plan":{"scopeIdentifier":"00000000-0000-0000-0000-000000000001","planType":"Build","version":8,"planId":guid(id,"plan").to_string()},"timeline":{"id":guid(id,"timeline").to_string()},"jobId":guid(id,"job").to_string(),"jobName":local_job,"jobDisplayName":spec.name,"requestId":number(id,false),"resources":{"endpoints":[{"id":"00000000-0000-0000-0000-000000000000","name":"SystemVssConnection","url":base,"authorization":{"scheme":"OAuth","parameters":{"AccessToken":access}},"data":{}}]},"variables":variables,"contextData":context_data,"environmentVariables":env,"defaults":defaults,"steps":spec.steps.iter().enumerate().map(|(i,s)|step(id,i,s)).collect::<Result<Vec<_>>>()?});
     if let Some(image) = &spec.container {
-        msg["jobContainer"] = mapping(&json!(image));
+        msg["jobContainer"] = mapping(&json!(image))?;
     }
     if !spec.services.is_empty() {
-        msg["jobServiceContainers"] = mapping(&json!(spec.services));
+        msg["jobServiceContainers"] = mapping(&json!(spec.services))?;
     }
     msg["brokkrTimeoutSeconds"] = json!(spec.timeout_seconds);
     if let Some(task) = &spec.agent {
@@ -276,7 +292,7 @@ pub fn build(
         });
     }
     if !spec.outputs.is_empty() {
-        msg["jobOutputs"] = mapping(&json!(spec.outputs));
+        msg["jobOutputs"] = mapping(&json!(spec.outputs))?;
     }
     Ok(msg)
 }

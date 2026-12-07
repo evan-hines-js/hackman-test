@@ -1,0 +1,34 @@
+name: Mapping insertion and environment precedence
+on: push
+env:
+  ${{ insert }}:
+    WORKFLOW_VALUE: inherited
+    SHARED: workflow
+jobs:
+  producer:
+    runs-on: self-hosted
+    outputs:
+      settings: ${{ steps.make.outputs.settings }}
+    steps:
+      - id: make
+        run: echo 'settings={"JOB_VALUE":"from-producer","SHARED":"job"}' >> "$GITHUB_OUTPUT"
+  consumer:
+    needs: producer
+    runs-on: self-hosted
+    env:
+      ${{ insert }}: ${{ fromJSON(needs.producer.outputs.settings) }}
+    steps:
+      - name: Check job environment
+        run: |
+          test "$WORKFLOW_VALUE" = inherited
+          test "$JOB_VALUE" = from-producer
+          test "$SHARED" = job
+      - name: Check step environment
+        env:
+          ${{ insert }}:
+            SHARED: step
+            PREVIOUS: ${{ env.SHARED }}
+        run: |
+          test "$PREVIOUS" = job
+          test "$SHARED" = step
+          echo "Verified mapping insertion across workflow, job and step"

@@ -152,9 +152,38 @@ function evaluate(source) {
 function value(v) {
   if (v?.type === 3) return evaluate(v.expr).coerceString();
   if (v?.type === 1) return v.seq.map(value);
-  if (v?.type === 2)
-    return Object.fromEntries(v.map.map((e) => [e.key, value(e.value)]));
+  if (v?.type === 2) {
+    const result = Object.create(null);
+    const keys = new Set();
+    function add(key, item) {
+      const folded = key.toUpperCase();
+      if (keys.has(folded)) throw Error(`Duplicate Actions mapping key: ${key}`);
+      keys.add(folded);
+      result[key] = item;
+    }
+    for (const entry of v.map) {
+      if (entry.key?.type !== 4) {
+        add(value(entry.key), value(entry.value));
+        continue;
+      }
+      if (entry.value?.type === 2) {
+        for (const [key, item] of Object.entries(value(entry.value))) add(key, item);
+      } else {
+        const inserted = entry.value?.type === 3 && evaluate(entry.value.expr);
+        if (!(inserted instanceof data.Dictionary)) throw Error("insert requires a mapping");
+        for (const {key, value: item} of inserted.pairs()) add(key, expressionValue(item));
+      }
+    }
+    return result;
+  }
   return v;
+}
+// An inserted dictionary contributes data. Its strings are never parsed as templates.
+function expressionValue(item) {
+  if (item instanceof data.Array) return item.values().map(expressionValue);
+  if (item instanceof data.Dictionary)
+    return Object.fromEntries(item.pairs().map(({key, value}) => [key, expressionValue(value)]));
+  return item.coerceString();
 }
 function template(s) {
   return String(s).replace(/\$\{\{\s*(.*?)\s*\}\}/gs, (_, expr) =>
@@ -592,11 +621,12 @@ async function shell(script, shell, cwd, env) {
     env,
   );
 }
-const jobEnv = Object.assign(
-  {},
-  ...(job.environmentVariables || []).map(value),
-  continuation?.env || {},
-);
+const jobEnv = Object.create(null);
+for (const layer of job.environmentVariables || []) {
+  ctx.env = {...jobEnv};
+  Object.assign(jobEnv, value(layer));
+}
+Object.assign(jobEnv, continuation?.env);
 const defaults =
   Object.assign({}, ...(job.defaults || []).map(value)).run || {};
 // Published JavaScript actions can register a job setup hook. Each use owns its

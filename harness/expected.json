@@ -1789,5 +1789,22 @@
                 "status": "completed"
             }
         }
+    },
+    "00091_mapping_insert": {
+        "event": {
+            "actor": "brokkr",
+            "name": "push",
+            "ref": "refs/heads/main",
+            "repo": "octo/demo"
+        },
+        "expect": {
+            "logs_contain": [
+                "Verified mapping insertion across workflow, job and step"
+            ],
+            "run": {
+                "conclusion": "success",
+                "status": "completed"
+            }
+        }
     }
 }

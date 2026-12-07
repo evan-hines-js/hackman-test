@@ -1,5 +1,4 @@
 accepted-invalid errors-anchor-tag.yml
-accepted-invalid errors-insert.yml
 rejected-valid background-steps.yml
 rejected-valid coercion-to-string.yml
 rejected-valid concurrency.yml
